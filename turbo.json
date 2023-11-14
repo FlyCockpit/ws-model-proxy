@@ -4,16 +4,29 @@
   "agentGuidance": false,
   "tasks": {
     "build": {
-      "dependsOn": ["^build"],
-      "env": ["BUILD_VERSION"],
-      "inputs": ["$TURBO_DEFAULT$", ".env*"],
-      "outputs": ["dist/**"]
+      "dependsOn": [
+        "^build"
+      ],
+      "env": [
+        "BUILD_VERSION"
+      ],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        ".env*"
+      ],
+      "outputs": [
+        "dist/**"
+      ]
     },
     "lint": {
-      "dependsOn": ["^lint"]
+      "dependsOn": [
+        "^lint"
+      ]
     },
     "test": {
-      "dependsOn": ["^build"],
+      "dependsOn": [
+        "^build"
+      ],
       "inputs": [
         "src/**/*.ts",
         "src/**/*.tsx",
@@ -23,7 +36,10 @@
       ]
     },
     "check-types": {
-      "dependsOn": ["^check-types"]
+      "dependsOn": [
+        "^check-types",
+        "@ws-model-proxy/db#db:generate"
+      ]
     },
     "dev": {
       "cache": false,
@@ -52,7 +68,9 @@
       "cache": false
     },
     "db:validate": {
-      "passThroughEnv": ["SCHEMA_VALIDATION_DATABASE_URL"],
+      "passThroughEnv": [
+        "SCHEMA_VALIDATION_DATABASE_URL"
+      ],
       "inputs": [
         "prisma/schema/**/*.prisma",
         "prisma/schema-hardening.sql",
