@@ -94,8 +94,8 @@
     "@aws-sdk/client-s3": "catalog:"
   },
   "devDependencies": {
-    "@babel/parser": "^8.1.6",
-    "@biomejs/biome": "^2.6.10",
+    "@babel/parser": "^8.1.7",
+    "@biomejs/biome": "^2.6.11",
     "@inquirer/prompts": "^8.8.2",
     "@types/node": "catalog:",
     "@ws-model-proxy/config": "workspace:*",
