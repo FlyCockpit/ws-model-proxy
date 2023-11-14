@@ -14,8 +14,8 @@ import { withLockSlot } from "./lock-slots.js";
 import { admitResetSpend, deleteResetLinks } from "./password-reset-links.js";
 import {
   assertPasswordWriteLocked,
-  changePasswordRevocationContext,
   isResetPasswordWrite,
+  passwordChangeWriteContext,
   passwordWriteLockKey,
 } from "./password-write-lock.js";
 
@@ -179,26 +179,44 @@ export function createCredentialSetupAdapter(database = prisma) {
             "password" in args.update &&
             args.update.password !== undefined
           ) {
-            const changeRevoke = changePasswordRevocationContext();
-            if (changeRevoke) {
+            const change = passwordChangeWriteContext();
+            if (change) {
+              // A change that asked to sign other devices out also revokes the
+              // standing credentials; a plain one only kills its pending reset
+              // links. Both commit with the password write, under the fence.
+              const revoke = change.revokeOtherSessions;
               if (tx) {
-                await fenceOwners(tx, [changeRevoke.userId]);
+                await fenceOwners(tx, [change.userId]);
                 const updated = await inner.update<T>(args);
-                await revokeUserCredentialsInTx(tx, changeRevoke.userId, {
-                  keepSessionId: changeRevoke.keepSessionId,
-                  preserveMachines: true,
-                });
+                if (revoke) {
+                  await revokeUserCredentialsInTx(tx, change.userId, {
+                    keepSessionId: change.sessionId,
+                    preserveMachines: true,
+                    resetLinksCreatedAtLte: change.resetLinksCreatedAtLte,
+                  });
+                } else {
+                  await deleteResetLinks(tx, change.userId, {
+                    createdAtLte: change.resetLinksCreatedAtLte,
+                  });
+                }
                 return updated;
               }
               // runCapacityOrderedTransaction acquires the nested lock slot reserved
               // by withPasswordWriteLock; never double-acquire a slot here.
               return runCapacityOrderedTransaction(database, async (client) => {
-                await fenceOwners(client, [changeRevoke.userId]);
+                await fenceOwners(client, [change.userId]);
                 const updated = await make(client).update<T>(args);
-                await revokeUserCredentialsInTx(client, changeRevoke.userId, {
-                  keepSessionId: changeRevoke.keepSessionId,
-                  preserveMachines: true,
-                });
+                if (revoke) {
+                  await revokeUserCredentialsInTx(client, change.userId, {
+                    keepSessionId: change.sessionId,
+                    preserveMachines: true,
+                    resetLinksCreatedAtLte: change.resetLinksCreatedAtLte,
+                  });
+                } else {
+                  await deleteResetLinks(client, change.userId, {
+                    createdAtLte: change.resetLinksCreatedAtLte,
+                  });
+                }
                 return updated;
               });
             }

@@ -25,8 +25,14 @@ import { afterUserUpdate, noteVerificationWrite } from "./account-activation";
 import { getAdminInviteLocale } from "./admin-invite-locale";
 import { finishAdminPasswordReset, secureAdminPasswordReset } from "./admin-password-reset";
 import { sanitizedApiErrorLogLine } from "./api-error-logging";
+import { authEmailDispatcher } from "./auth-email-dispatcher";
 import { resolveAuthLogCall } from "./auth-logger-bridge";
-import { passwordChangeRevocationTarget, revokeUserCredentials } from "./credential-revocation";
+import {
+  passwordChangeRevocationTarget,
+  revokeResetLinksOnPasswordChange,
+  revokeUserCredentials,
+  successfulPasswordChangeTarget,
+} from "./credential-revocation";
 import { createCredentialSetupAdapter } from "./credential-setup-adapter";
 import { refuseUnexpectedIdentity } from "./expected-identity";
 import { refuseImpersonationByInactiveAdmin } from "./impersonation-actor-fence";
@@ -53,6 +59,7 @@ import {
   guardPasswordAccountCreate,
   guardPasswordAccountUpdate,
   markChangePasswordRevokeOtherSessions,
+  passwordWriteLockAcquiredAt,
 } from "./password-write-lock";
 import { hasProvedEmail, recordProvedEmail } from "./proved-email";
 import { notifySessionEnded, sessionEndCause } from "./session-ended-listeners";
@@ -418,17 +425,21 @@ export const auth = betterAuth({
     // Not awaited (as the reset mail): the sign-up and resend answers must not depend on the
     // delivery, since only a free address (sign-up) or a registered one (resend) gets a mail, so
     // SMTP latency or a failure would tell the two apart. A failure is logged; the person can ask
-    // for the mail again.
+    // for the mail again. Delivery runs through the bounded auth-email dispatcher
+    // (./auth-email-dispatcher), so a shutdown can wait for queued mails.
     sendVerificationEmail: async ({ user, url }) => {
-      void Promise.resolve()
-        .then(() => deliverVerificationEmail(user, url))
-        .catch((error: unknown) => {
+      // The task catches its own failure (the log line below), so it never rejects and the
+      // dispatcher's onError is not needed; a dropped mail (queue full or draining) is logged
+      // by the dispatcher and the person asks for the mail again.
+      void authEmailDispatcher.enqueue(() =>
+        deliverVerificationEmail(user, url).catch((error: unknown) => {
           console.error(
             "verification email send failed",
             `user=${user.id}`,
             error instanceof Error ? error.name : "error",
           );
-        });
+        }),
+      );
     },
     sendOnSignUp: emailConfigured,
     // Re-send when an unverified user tries to sign in (only meaningful with
@@ -554,13 +565,28 @@ export const auth = betterAuth({
         await acceptCommittedResetInvitesQuietly(reset.user);
         if (reset.failure) throw reset.failure.error;
       }
-      const userId = passwordChangeRevocationTarget({
+      const change = passwordChangeRevocationTarget({
         path: ctx.path,
         body: ctx.body,
         returned: ctx.context.returned,
       });
-      if (userId)
-        await revokeUserCredentials(userId.userId, { keepSessionToken: userId.keepSessionToken });
+      if (change)
+        await revokeUserCredentials(change.userId, {
+          keepSessionToken: change.keepSessionToken,
+          resetLinksCreatedAtLte: passwordWriteLockAcquiredAt(),
+        });
+      // A plain change (no sign-out) revokes no standing credentials, but its
+      // pending reset links go too (defense in depth: the adapter already
+      // deleted them atomically with the password write; this is idempotent).
+      const plainChange = successfulPasswordChangeTarget({
+        path: ctx.path,
+        returned: ctx.context.returned,
+      });
+      if (plainChange && !change) {
+        const acquiredAt = passwordWriteLockAcquiredAt();
+        if (acquiredAt)
+          await revokeResetLinksOnPasswordChange(plainChange.userId, { createdAtLte: acquiredAt });
+      }
       await releaseClaimOfFailedSignUp(ctx);
       const totpResponse = rewriteTwoFactorTotpUriResponse(ctx, {
         issuer: twoFactorIssuer,

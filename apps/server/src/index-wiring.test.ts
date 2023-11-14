@@ -42,6 +42,13 @@ describe("index.ts relay maintenance wiring", () => {
     expect(source).toMatch(/installServerShutdown\(\{[\s\S]*?flushAgentAudit:\s*flushNodeAudit\b/);
   });
 
+  it("passes the real auth-email drain to the shutdown, so queued mails outlive the signal", () => {
+    expect(source).toMatch(
+      /import \{ drainAuthEmails \} from "@ws-model-proxy\/auth\/auth-email-dispatcher";/,
+    );
+    expect(source).toMatch(/installServerShutdown\(\{[\s\S]*?\bdrainAuthEmails\b/);
+  });
+
   it("keeps the relay maintenance stop in the shutdown periodic-job list", () => {
     expect(source).toMatch(/periodicJobStops:\s*\[[\s\S]*?\bstopRelayMaintenance\b/);
   });

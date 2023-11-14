@@ -92,6 +92,9 @@
     },
     "./model-resource-policy": {
       "default": "./src/model-resource-policy.ts"
+    },
+    "./auth-email-dispatcher": {
+      "default": "./src/auth-email-dispatcher.ts"
     }
   },
   "scripts": {

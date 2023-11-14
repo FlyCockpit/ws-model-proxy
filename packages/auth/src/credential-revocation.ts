@@ -4,6 +4,7 @@ import { fenceOwners, runCapacityOrderedTransaction } from "@ws-model-proxy/db/c
 import { NODE_REVOCATION_NOTIFY_CHANNEL } from "@ws-model-proxy/db/postgres-notifications";
 import { hashPassword } from "better-auth/crypto";
 import { notifyMachineCredentialsRevoked } from "./machine-credential-listeners";
+import { deleteResetLinks } from "./password-reset-links";
 import { notifyUserBanned } from "./user-ban-listeners";
 
 /**
@@ -23,11 +24,14 @@ export async function revokeUserCredentialsInTx(
     keepSessionId,
     preserveMachines = keepSessionToken !== undefined || keepSessionId !== undefined,
     now = new Date(),
+    resetLinksCreatedAtLte,
   }: {
     keepSessionToken?: string;
     keepSessionId?: string;
     preserveMachines?: boolean;
     now?: Date;
+    /** Delete the user's pending reset links minted up to this moment (a password change's lock grant). */
+    resetLinksCreatedAtLte?: Date;
   } = {},
 ): Promise<{ revokedCredentialIds: string[] }> {
   // Auth has no secondary session storage and cookieCache is disabled (index.ts).
@@ -117,6 +121,12 @@ export async function revokeUserCredentialsInTx(
       decidedAt: now,
     },
   });
+  // ONLY when the caller fenced it (a password change: its lock's grant time).
+  // Revoking on recovery/quarantine/admin sweeps without the fence would kill
+  // the very reset link /reset-password is about to spend.
+  if (resetLinksCreatedAtLte !== undefined) {
+    await deleteResetLinks(tx, userId, { createdAtLte: resetLinksCreatedAtLte });
+  }
   return { revokedCredentialIds };
 }
 
@@ -135,12 +145,15 @@ export async function revokeUserCredentialsInTx(
  */
 export async function revokeUserCredentials(
   userId: string,
-  { keepSessionToken }: { keepSessionToken?: string } = {},
+  {
+    keepSessionToken,
+    resetLinksCreatedAtLte,
+  }: { keepSessionToken?: string; resetLinksCreatedAtLte?: Date } = {},
 ): Promise<void> {
   try {
     const { revokedCredentialIds } = await runCapacityOrderedTransaction(prisma, async (tx) => {
       await fenceOwners(tx, [userId]);
-      return revokeUserCredentialsInTx(tx, userId, { keepSessionToken });
+      return revokeUserCredentialsInTx(tx, userId, { keepSessionToken, resetLinksCreatedAtLte });
     });
     // Reuse the ban announcement to end this user's open streams and relay work.
     // This announces lost access only; it does not ban the user.
@@ -165,6 +178,22 @@ export async function revokeUserCredentials(
   }
 }
 
+/**
+ * The target of EVERY successful password change (a `/change-password` that
+ * answered with the changed user), whatever it asked to revoke. The selective
+ * adapter commits the write's own revocation; this after-hook only repeats it
+ * as defense in depth, so a null here means an unrelated request.
+ */
+export function successfulPasswordChangeTarget(ctx: {
+  path?: string;
+  returned?: unknown;
+}): { userId: string } | null {
+  if (ctx.path !== "/change-password") return null;
+  if (!isRecord(ctx.returned) || !isRecord(ctx.returned.user)) return null;
+  const id = ctx.returned.user.id;
+  return typeof id === "string" && id.length > 0 ? { userId: id } : null;
+}
+
 /** Only a successful password change that requested sign-out may revoke credentials. */
 export function passwordChangeRevocationTarget(ctx: {
   path?: string;
@@ -179,6 +208,35 @@ export function passwordChangeRevocationTarget(ctx: {
   return typeof id === "string" && id.length > 0 && typeof token === "string" && token.length > 0
     ? { userId: id, keepSessionToken: token }
     : null;
+}
+
+/**
+ * The narrow password-change sweep: ONLY the user's pending reset links that
+ * existed when the change's password-write lock was granted, under the owner
+ * fence, in its own capacity-ordered transaction. A plain change (no "sign out
+ * other devices") runs this instead of the full revocation; after a full one
+ * it repeats nothing (the links are already gone) and stays idempotent.
+ *
+ * Fails loudly: a link that survives its password change can still reset the
+ * account to an attacker-chosen password.
+ */
+export async function revokeResetLinksOnPasswordChange(
+  userId: string,
+  { createdAtLte }: { createdAtLte?: Date } = {},
+): Promise<void> {
+  try {
+    await runCapacityOrderedTransaction(prisma, async (tx) => {
+      await fenceOwners(tx, [userId]);
+      await deleteResetLinks(tx, userId, createdAtLte === undefined ? {} : { createdAtLte });
+    });
+  } catch (error) {
+    console.error(
+      "[auth] SECURITY: password-change reset-link revocation failed; a pending reset link may still be live",
+      `user=${userId}`,
+      error instanceof Error ? (error.constructor?.name ?? "Error") : typeof error,
+    );
+    throw error;
+  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

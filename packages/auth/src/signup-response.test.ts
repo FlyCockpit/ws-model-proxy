@@ -187,11 +187,18 @@ const emails = () => (memory.tables.user ?? []).map((row) => row.email).sort();
 describe("sign-up response is the same for free and registered addresses", {
   timeout: 30_000,
 }, () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     memory.reset();
     sendEmail.mockReset();
     getSignupAccessState.mockReset();
     getSignupAccessState.mockResolvedValue(OPEN);
+    // The verification mail is queued on the auth-email dispatcher's macrotask, so a mail
+    // enqueued by the previous test (its response was never awaited) delivers here, on this
+    // still-fresh mock, instead of inside this test's own mail counts. Nothing may be pending
+    // on SMTP at a boundary (a test below parks a delivery on a never-answering SMTP), so this
+    // is a plain macrotask yield, not a dispatcher drain.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    sendEmail.mockClear();
   });
 
   it("answers a new and an existing address byte-identically (SMTP on)", async () => {

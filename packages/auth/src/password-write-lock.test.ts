@@ -353,3 +353,115 @@ describe("withPasswordWriteLock", () => {
     });
   });
 });
+
+describe("password-write lock grant time", () => {
+  beforeEach(() => {
+    // The change's session re-check inside the lock must pass.
+    db.sessionFindFirst.mockResolvedValue({ id: "s1" });
+  });
+
+  it("sets acquiredAt once when the lock is granted, before the handler runs", async () => {
+    const { passwordWriteLockAcquiredAt } = await import("./password-write-lock");
+    const before = new Date();
+    const seen: { acquiredAt?: Date; held: boolean }[] = [];
+    await withPasswordWriteLock(
+      "/change-password",
+      post("/change-password", {}),
+      async () => {
+        seen.push({ acquiredAt: passwordWriteLockAcquiredAt(), held: passwordWriteLockHeld() });
+        return ok();
+      },
+      { getSession: async () => ({ user: { id: "u1" }, session: { id: "s1" } }) },
+    );
+    const at = seen[0]?.acquiredAt;
+    expect(at).toBeInstanceOf(Date);
+    expect(at!.getTime()).toBeGreaterThanOrEqual(before.getTime());
+    expect(at!.getTime()).toBeLessThanOrEqual(Date.now());
+    expect(seen[0]?.held).toBe(true);
+    // Outside the request there is no grant time at all.
+    expect(passwordWriteLockAcquiredAt()).toBeUndefined();
+  });
+
+  it("retains acquiredAt after the lock lapsed, so a retrying write keeps its fence", async () => {
+    const { passwordWriteLockAcquiredAt, passwordWriteLockHeld } = await import(
+      "./password-write-lock"
+    );
+    // The lapse timer (25 s hold) must actually fire while the handler runs.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
+    try {
+      const seen: { acquiredAt?: Date; held: boolean }[] = [];
+      await withPasswordWriteLock(
+        "/change-password",
+        post("/change-password", {}),
+        async () => {
+          // The real path: a write still running after its hold expired.
+          vi.advanceTimersByTime(30_000);
+          seen.push({
+            acquiredAt: passwordWriteLockAcquiredAt(),
+            held: passwordWriteLockHeld(),
+          });
+          return ok();
+        },
+        { getSession: async () => ({ user: { id: "u1" }, session: { id: "s1" } }) },
+      );
+      // The held flag lapsed; the grant time did not.
+      expect(seen[0]?.held).toBe(false);
+      expect(seen[0]?.acquiredAt).toBeInstanceOf(Date);
+      // And once the request is over, there is no grant time at all.
+      expect(passwordWriteLockAcquiredAt()).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("exposes the grant time to the change context with and without revokeOtherSessions", async () => {
+    const { passwordChangeWriteContext, markChangePasswordRevokeOtherSessions } = await import(
+      "./password-write-lock"
+    );
+    const seen: unknown[] = [];
+    await withPasswordWriteLock(
+      "/change-password",
+      post("/change-password", { revokeOtherSessions: true }),
+      async () => {
+        markChangePasswordRevokeOtherSessions();
+        seen.push(passwordChangeWriteContext());
+        return ok();
+      },
+      { getSession: async () => ({ user: { id: "u1" }, session: { id: "s1" } }) },
+    );
+    expect(seen[0]).toEqual({
+      userId: "u1",
+      sessionId: "s1",
+      revokeOtherSessions: true,
+      resetLinksCreatedAtLte: expect.any(Date),
+    });
+    // Same shape without the sign-out mark (the plain change still revokes its links).
+    await withPasswordWriteLock(
+      "/change-password",
+      post("/change-password", {}),
+      async () => {
+        seen.push(passwordChangeWriteContext());
+        return ok();
+      },
+      { getSession: async () => ({ user: { id: "u1" }, session: { id: "s1" } }) },
+    );
+    expect(seen[1]).toEqual({
+      userId: "u1",
+      sessionId: "s1",
+      revokeOtherSessions: false,
+      resetLinksCreatedAtLte: expect.any(Date),
+    });
+    // Not a change: no context (a reset must never delete links this way).
+    await withPasswordWriteLock(
+      "/reset-password",
+      post("/reset-password", { token: "tk" }),
+      async () => {
+        seen.push(passwordChangeWriteContext());
+        return ok();
+      },
+      { getSession: noSession },
+    );
+    expect(seen[2]).toBeNull();
+    expect(passwordChangeWriteContext()).toBeNull();
+  });
+});

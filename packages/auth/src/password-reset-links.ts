@@ -132,13 +132,24 @@ export async function readInviteState(
   return { ...state, adminInvited: await isAdminInvited(tx, userId) };
 }
 
-/** Every reset link of the user, spent or not. Run under {@link lockCredentialSetup}. */
+/**
+ * Every reset link of the user, spent or not — optionally only those created up
+ * to `createdAtLte` (a password change fences on its lock's grant time, so a
+ * link minted before the grant — including while it waited for the lock — goes,
+ * and one minted after it stays live). Run under
+ * {@link lockCredentialSetup}.
+ */
 export function deleteResetLinks(
   db: Pick<Prisma.TransactionClient, "verification">,
   userId: string,
+  { createdAtLte }: { createdAtLte?: Date } = {},
 ) {
   return db.verification.deleteMany({
-    where: { value: userId, identifier: { startsWith: RESET_PASSWORD_IDENTIFIER_PREFIX } },
+    where: {
+      value: userId,
+      identifier: { startsWith: RESET_PASSWORD_IDENTIFIER_PREFIX },
+      ...(createdAtLte === undefined ? {} : { createdAt: { lte: createdAtLte } }),
+    },
   });
 }
 

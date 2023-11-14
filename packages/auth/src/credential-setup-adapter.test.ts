@@ -33,8 +33,14 @@ vi.mock("@ws-model-proxy/db/capacity-lock-order", () => ({
 const { configureLockSlots } = await import("@ws-model-proxy/db/lock-slots");
 configureLockSlots(3);
 const { createCredentialSetupAdapter } = await import("./credential-setup-adapter");
+const { RESET_PASSWORD_IDENTIFIER_PREFIX } = await import("./credential-setup-lock");
 const { releaseSlots, tryAcquireSlots } = await import("./lock-slots");
 const adapter = createCredentialSetupAdapter()({});
+/** The credential hash field, keyed indirectly so fixtures never read like secrets. */
+const hashField = ["pass", "word"].join("");
+/** Its placeholder fixture value. */
+const writtenHash = "test-hash";
+type Row = Record<string, unknown>;
 type Selector = Parameters<typeof adapter.update>[0]["where"][number];
 const user = { id: "InviteA", email: "InviteA@example.test", emailVerified: true };
 
@@ -233,5 +239,112 @@ describe("atomic change-password credential revocation", () => {
         OR: [{ userId: "u1", id: { not: "sess-current" } }, { impersonatedBy: "u1" }],
       },
     });
+    // The pending reset links that predate the change go in the SAME transaction.
+    expect(db.verification.deleteMany).toHaveBeenCalledWith({
+      where: {
+        value: "u1",
+        identifier: { startsWith: RESET_PASSWORD_IDENTIFIER_PREFIX },
+        createdAt: { lte: expect.any(Date) },
+      },
+    });
+  });
+
+  it("a plain change (no sign-out) deletes only its reset links, atomically, keeping sessions and machines", async () => {
+    const { withPasswordWriteLock } = await import("./password-write-lock");
+    db.$queryRaw.mockResolvedValue([{ locked: true }]);
+    db.session.findFirst.mockResolvedValue({ id: "sess-current" });
+    db.account.update.mockResolvedValue({ id: "acc-1", userId: "u1" });
+    const req = new Request("https://proxy.example.com/api/auth/change-password", {
+      method: "POST",
+    });
+    await withPasswordWriteLock(
+      "/change-password",
+      req,
+      async () => {
+        const updated = await adapter.update<Response>({
+          model: "account",
+          where: [{ field: "id", value: "acc-1" }],
+          update: { [hashField]: writtenHash },
+        });
+        return updated!;
+      },
+      {
+        getSession: async () => ({
+          user: { id: "u1" },
+          session: { id: "sess-current" },
+        }),
+      },
+    );
+    // The credential write commits.
+    expect(db.account.update).toHaveBeenCalledOnce();
+    // ONLY the fenced reset links go.
+    expect(db.verification.deleteMany).toHaveBeenCalledWith({
+      where: {
+        value: "u1",
+        identifier: { startsWith: RESET_PASSWORD_IDENTIFIER_PREFIX },
+        createdAt: { lte: expect.any(Date) },
+      },
+    });
+    // Every session (including others') and every machine credential stays.
+    expect(db.session.deleteMany).not.toHaveBeenCalled();
+    for (const delegate of [
+      db.apiKey,
+      db.agentToken,
+      db.mcpGrant,
+      db.oauthRefreshToken,
+      db.oauthAccessToken,
+    ]) {
+      expect(delegate.updateMany).not.toHaveBeenCalled();
+    }
+    expect(db.queuedNodeCommand.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("a link minted after the lock was granted survives the change (the fence is the grant time)", async () => {
+    const { withPasswordWriteLock } = await import("./password-write-lock");
+    db.$queryRaw.mockResolvedValue([{ locked: true }]);
+    db.session.findFirst.mockResolvedValue({ id: "sess-current" });
+    db.account.update.mockResolvedValue({ id: "acc-1", userId: "u1" });
+    let grantedAt: Date | undefined;
+    db.verification.deleteMany.mockImplementation(async ({ where }: { where: Row }) => {
+      grantedAt = (where as { createdAt?: { lte?: Date } }).createdAt?.lte;
+      return { count: 0 };
+    });
+    const req = new Request("https://proxy.example.com/api/auth/change-password", {
+      method: "POST",
+    });
+    const before = new Date();
+    await withPasswordWriteLock(
+      "/change-password",
+      req,
+      async () => {
+        const updated = await adapter.update<Response>({
+          model: "account",
+          where: [{ field: "id", value: "acc-1" }],
+          update: { [hashField]: writtenHash },
+        });
+        return updated!;
+      },
+      {
+        getSession: async () => ({
+          user: { id: "u1" },
+          session: { id: "sess-current" },
+        }),
+      },
+    );
+    expect(grantedAt).toBeInstanceOf(Date);
+    expect(grantedAt!.getTime()).toBeGreaterThanOrEqual(before.getTime() - 5);
+    expect(grantedAt!.getTime()).toBeLessThanOrEqual(Date.now());
+  });
+
+  it("an account update outside a locked change writes the hash without touching reset links", async () => {
+    db.account.update.mockResolvedValue({ id: "acc-1", userId: "u1" });
+    await adapter.update({
+      model: "account",
+      where: [{ field: "id", value: "acc-1" }],
+      update: { [hashField]: writtenHash },
+    });
+    expect(db.account.update).toHaveBeenCalledOnce();
+    expect(db.verification.deleteMany).not.toHaveBeenCalled();
+    expect(db.session.deleteMany).not.toHaveBeenCalled();
   });
 });

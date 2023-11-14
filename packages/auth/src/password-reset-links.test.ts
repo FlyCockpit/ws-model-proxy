@@ -37,6 +37,7 @@ const stub = vi.hoisted(() => {
 vi.mock("@ws-model-proxy/db", () => ({ default: stub.client }));
 
 const {
+  deleteResetLinks,
   isInvitePending,
   isResetLinkRedeemable,
   recordResetLinkMailed,
@@ -46,6 +47,8 @@ const {
 
 const NOW = new Date("2026-11-27T12:00:00.000Z");
 const LATER = new Date("2026-11-27T13:00:00.000Z");
+/** What deleteResetLinks takes: any client with a verification delegate. */
+const txLike = { verification: stub.client.verification } as never;
 const mailedId = (token: string) =>
   `reset-password-mailed:${createHash("sha256").update(token).digest("base64url")}`;
 const LOCK = 'lock ["00:owner:u1"]';
@@ -67,6 +70,31 @@ function verificationRows(rows: Record<string, { value: string; expiresAt?: Date
     return rows[where.identifier] ?? null;
   };
 }
+
+describe("deleteResetLinks", () => {
+  it("deletes every link of the user when no fence is given (existing callers unchanged)", async () => {
+    await deleteResetLinks(txLike, "u1");
+    expect(stub.calls).toEqual([
+      `verification.deleteMany ${JSON.stringify({
+        where: { value: "u1", identifier: { startsWith: "reset-password:" } },
+      })}`,
+    ]);
+  });
+
+  it("adds the createdAt fence only when one is provided", async () => {
+    const fence = new Date("2026-11-27T11:30:00.000Z");
+    await deleteResetLinks(txLike, "u1", { createdAtLte: fence });
+    expect(stub.calls).toEqual([
+      `verification.deleteMany ${JSON.stringify({
+        where: {
+          value: "u1",
+          identifier: { startsWith: "reset-password:" },
+          createdAt: { lte: fence },
+        },
+      })}`,
+    ]);
+  });
+});
 
 describe("recordResetLinkMailed", () => {
   it("records beside a live link, hashed, with the link's expiry, under the owner fence", async () => {
