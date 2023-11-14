@@ -243,7 +243,7 @@ function NodeText({ text, label }: { text: string; label: string }) {
       <p className="text-xs font-medium text-muted-foreground">{label}</p>
       <pre
         aria-label={label}
-        className="max-h-48 min-w-0 overflow-x-auto overflow-y-auto overscroll-contain rounded-md border bg-muted/40 p-2 font-mono text-xs whitespace-pre-wrap break-all"
+        className="max-h-48 min-w-0 overflow-x-auto overflow-y-auto overscroll-x-contain rounded-md border bg-muted/40 p-2 font-mono text-xs whitespace-pre-wrap break-all"
       >
         {text}
       </pre>

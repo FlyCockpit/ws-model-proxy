@@ -592,7 +592,7 @@ function TerminalNotice({
   return (
     <div
       className={cn(
-        "absolute inset-x-0 z-10 flex max-h-[50%] min-w-0 items-start gap-2 overflow-x-hidden overflow-y-auto overscroll-contain border-(--term-border) bg-(--term-chrome) py-1 ps-3 pe-1 text-(--term-fg) text-sm",
+        "absolute inset-x-0 z-10 flex max-h-[50%] min-w-0 items-start gap-2 overflow-x-hidden overflow-y-auto border-(--term-border) bg-(--term-chrome) py-1 ps-3 pe-1 text-(--term-fg) text-sm",
         placement === "top" ? "top-0 border-b" : "bottom-0 border-t",
       )}
       data-terminal-notice={placement}

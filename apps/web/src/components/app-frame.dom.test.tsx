@@ -78,6 +78,18 @@ describe("AppFrame with the chrome hidden", () => {
     expect(sidebar.classList.contains("md:flex")).toBe(true);
     expect(page.mounts).toBe(1);
   });
+
+  it("lets the sidebar chain vertical scroll into the page scroller around it", () => {
+    mount();
+    const sidebar = document.querySelector('[data-app-nav="sidebar"]');
+    if (!sidebar) throw new Error("no sidebar");
+    // It is a nested scroll box inside the shell <main>, not a standalone viewport pane.
+    expect(sidebar.classList.contains("overflow-y-auto")).toBe(true);
+    expect(sidebar.className).not.toContain("overscroll-contain");
+    expect(sidebar.className).not.toContain("overscroll-y-contain");
+    expect(sidebar.className).not.toContain("overscroll-none");
+    expect(sidebar.hasAttribute("data-overscroll-pane")).toBe(false);
+  });
 });
 
 describe("useHideAppChrome", () => {

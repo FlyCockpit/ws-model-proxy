@@ -5,6 +5,7 @@ import { createInstance } from "i18next";
 import type { ComponentProps } from "react";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { TerminalSize } from "@/lib/terminal-writer";
 import errorsEn from "@/locales/en-US/errors.json";
 import en from "@/locales/en-US/terminals.json";
 import errorsEs from "@/locales/es-MX/errors.json";
@@ -33,7 +34,11 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 const command = "printf a\n\tprintf b";
-async function mount(reason: "unsupported" | "typedFirst" | "unsafe" | "tooLarge", lang = "en-US") {
+async function mount(
+  reason: "unsupported" | "typedFirst" | "unsafe" | "tooLarge",
+  lang = "en-US",
+  follow: TerminalSize | null = null,
+) {
   const i18n = createInstance();
   await i18n.init({
     lng: lang,
@@ -48,7 +53,7 @@ async function mount(reason: "unsupported" | "typedFirst" | "unsafe" | "tooLarge
     tabId: null,
     label: "tab a",
     panelId: "panel-a",
-    follow: null,
+    follow,
     selecting: false,
     onDoneSelecting: vi.fn(() => {
       pane.selectionText = null;
@@ -204,4 +209,30 @@ it("keeps a dismissed command note dismissed after Select text and Done", async 
   fireEvent.click(screen.getByRole("button", { name: en.selectText.done }));
   expect(screen.queryByRole("status")).toBeNull();
   expect(screen.queryByRole("button", { name: en.copyCommand })).toBeNull();
+});
+
+// The pane sits inside the shell <main> scroller (restored, the terminals page scrolls below the
+// terminal), so its boxes chain vertical scroll like any other nested box. None is a standalone
+// viewport pane: the `data-overscroll-pane` marker would silence G12 without changing behaviour.
+it("blocks no vertical scroll chaining in any of its boxes", async () => {
+  const view = await mount("unsupported", "en-US", { cols: 80, rows: 24 });
+  const barrier = (element: Element | null) =>
+    element instanceof HTMLElement &&
+    /(?:^|\s)overscroll-(?:y-)?(?:contain|none)(?:\s|$)/.test(element.className);
+  const marked = document.querySelector("[data-overscroll-pane]");
+  expect(marked).toBeNull();
+  // Following: the two-axis box keeps horizontal containment only.
+  const follow = view.container.querySelector("#panel-a > div");
+  expect(follow?.className).toContain("overflow-x-auto");
+  expect(follow?.className).toContain("overflow-y-auto");
+  expect(follow?.className).toContain("overscroll-x-contain");
+  expect(barrier(follow)).toBe(false);
+  // The command note, then the Select text scroller.
+  const note = screen.getByRole("status").parentElement;
+  expect(note?.className).toContain("overflow-y-auto");
+  expect(barrier(note)).toBe(false);
+  view.selectText();
+  const region = screen.getByRole("region", { name: en.selectText.label });
+  expect(region.className).toContain("overflow-y-auto");
+  expect(barrier(region)).toBe(false);
 });

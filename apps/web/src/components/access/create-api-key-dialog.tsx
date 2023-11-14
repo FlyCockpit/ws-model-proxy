@@ -209,7 +209,7 @@ function CreateApiKeyForm({
                   {/* A long pool list scrolls in its own bounded box; the dialog never grows. */}
                   <div
                     data-scroll-region=""
-                    className="max-h-56 min-w-0 overflow-x-hidden overflow-y-auto overscroll-contain rounded-md border p-1"
+                    className="max-h-56 min-w-0 overflow-x-hidden overflow-y-auto rounded-md border p-1"
                   >
                     {pools.isPending ? (
                       <Skeleton className="h-11 w-full" />
