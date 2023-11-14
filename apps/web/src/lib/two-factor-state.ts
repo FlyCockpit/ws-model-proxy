@@ -246,7 +246,37 @@ export type DisableTwoFactorActivity =
 
 export type DisableTwoFactorState =
   | { kind: "closed" }
-  | { kind: "confirm"; password: string; activity: DisableTwoFactorActivity };
+  | {
+      kind: "confirm";
+      password: string;
+      activity: DisableTwoFactorActivity;
+      /**
+       * Why the last attempt failed, shown inline at the password box (the
+       * generic failure keeps the `couldNotDisable` toast instead). Cleared
+       * by the events that leave the failure behind: editing the password,
+       * starting a new attempt, reopening the dialog.
+       */
+      error: DisableTwoFactorError | null;
+    };
+
+export type DisableTwoFactorError =
+  | { kind: "invalid-password" }
+  | { kind: "rate-limited" }
+  | { kind: "generic" };
+
+/**
+ * i18n key for the inline error shown at the disable-password box, or null
+ * when the failure must not render inline. Only `invalid-password` and
+ * `rate-limited` have box copy; `generic` (server 500, timeout, any other
+ * throw) keeps the `couldNotDisable` toast alone, so it maps to null here
+ * rather than borrowing the rate-limited copy.
+ */
+export function disableInlineErrorKey(error: DisableTwoFactorError | null): string | null {
+  if (error === null) return null;
+  if (error.kind === "invalid-password") return "settings:security.disableInvalidPasswordMsg";
+  if (error.kind === "rate-limited") return "errors:friendly.rateLimited";
+  return null;
+}
 
 export type DisableTwoFactorEvent =
   | { type: "open" }
@@ -254,7 +284,7 @@ export type DisableTwoFactorEvent =
   | { type: "passwordChanged"; password: string }
   | { type: "disableStarted"; attempt: number }
   | { type: "disableSucceeded"; attempt: number }
-  | { type: "disableFailed"; attempt: number };
+  | { type: "disableFailed"; attempt: number; error: DisableTwoFactorError };
 
 export const initialDisableTwoFactorState: DisableTwoFactorState = { kind: "closed" };
 
@@ -273,7 +303,7 @@ export function disableTwoFactorTransition(
   switch (event.type) {
     case "open":
       if (state.kind !== "closed") return state;
-      return { kind: "confirm", password: "", activity: { kind: "idle" } };
+      return { kind: "confirm", password: "", activity: { kind: "idle" }, error: null };
     case "cancel":
       // A disable in flight cannot be taken back server-side, so the flow
       // stays put until it settles (success reloads the page).
@@ -281,17 +311,25 @@ export function disableTwoFactorTransition(
       return initialDisableTwoFactorState;
     case "passwordChanged":
       if (state.kind !== "confirm") return state;
-      return { ...state, password: event.password };
+      // Editing the password clears the inline failure next to the box.
+      return { ...state, password: event.password, error: null };
     case "disableStarted":
       if (state.kind !== "confirm" || state.activity.kind !== "idle" || !state.password) {
         return state;
       }
-      return { ...state, activity: { kind: "disabling", attempt: event.attempt } };
+      return {
+        ...state,
+        activity: { kind: "disabling", attempt: event.attempt },
+        // A fresh attempt starts with the previous failure gone (same event
+        // as passwordChanged here in practice: the box cannot be refilled
+        // while an error is showing without a passwordChanged first).
+        error: null,
+      };
     case "disableSucceeded":
       if (state.kind !== "confirm" || !isDisabling(state, event.attempt)) return state;
       return { ...state, activity: { kind: "done" } };
     case "disableFailed":
       if (state.kind !== "confirm" || !isDisabling(state, event.attempt)) return state;
-      return { ...state, activity: { kind: "idle" } };
+      return { ...state, activity: { kind: "idle" }, error: event.error };
   }
 }

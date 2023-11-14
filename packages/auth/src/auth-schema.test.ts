@@ -99,6 +99,17 @@ describe("TwoFactor 1.7.3 reconciliation", () => {
   });
 });
 
+describe("Verification cleanup lookups", () => {
+  const verification = modelBlock("Verification");
+
+  it("indexes value so cleanup sweeps by hashed value stay index-backed", () => {
+    // Sweeps (deleteUser / expired-verifications) look rows up by the hashed
+    // `value`, not by identifier — a repo-added index, pinned so it cannot
+    // silently disappear.
+    expect(verification).toContain("@@index([value])");
+  });
+});
+
 describe("OAuth/JWKS model set (dormant until WMP_MCP_ENABLED)", () => {
   it.each(oauthModels)("declares %s with its adapter model key", (name) => {
     const block = modelBlock(name);

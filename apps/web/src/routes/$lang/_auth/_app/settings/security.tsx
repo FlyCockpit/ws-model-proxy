@@ -20,11 +20,14 @@ import { useGuardedMachine } from "@/hooks/use-guarded-machine";
 import { useTotpEnrollment } from "@/hooks/use-totp-enrollment";
 import { authClient } from "@/lib/auth-client";
 import {
+  type DisableTwoFactorError,
   type DisableTwoFactorEvent,
   type DisableTwoFactorState,
+  disableInlineErrorKey,
   disableTwoFactorTransition,
   initialDisableTwoFactorState,
 } from "@/lib/two-factor-state";
+import { isRateLimit } from "@/utils/friendly-error";
 import { orpc } from "@/utils/orpc";
 
 export const Route = createFileRoute("/$lang/_auth/_app/settings/security")({
@@ -272,7 +275,34 @@ function Disable2FASection() {
     DisableTwoFactorState,
     DisableTwoFactorEvent
   >(initialDisableTwoFactorState, disableTwoFactorTransition);
-  const { t } = useTranslation(["settings", "auth", "common"]);
+  const { t } = useTranslation(["settings", "auth", "common", "errors"]);
+
+  /**
+   * Classify a refusal for the inline error at the password box. A wrong
+   * password (Better Auth `INVALID_PASSWORD`, or a 401) and a rate limit get
+   * specific copy right where the user is typing; anything else falls back to
+   * the generic `couldNotDisable` toast.
+   */
+  const classifyDisableError = (error: unknown): DisableTwoFactorError => {
+    const code = (error as { code?: unknown } | null | undefined)?.code;
+    if (
+      code === "INVALID_PASSWORD" ||
+      (error as { status?: unknown } | null | undefined)?.status === 401
+    ) {
+      return { kind: "invalid-password" };
+    }
+    if (isRateLimit(error)) return { kind: "rate-limited" };
+    return { kind: "generic" };
+  };
+
+  const focusPassword = () => {
+    const input = document.getElementById("disable-password");
+    if (!(input instanceof HTMLInputElement)) return;
+    input.focus();
+    // Selecting the typed value makes a correction an immediate overwrite
+    // instead of an append (the inline copy above the keys explains why).
+    input.select();
+  };
 
   const handleDisable = async () => {
     const before = current();
@@ -280,9 +310,16 @@ function Disable2FASection() {
     const attempt = nextAttempt();
     // Rejected while a disable is in flight or the password is empty.
     if (!send({ type: "disableStarted", attempt })) return;
-    const fail = () => {
-      if (send({ type: "disableFailed", attempt })) {
-        toast.error(t("settings:security.couldNotDisable"));
+    const fail = (error: unknown) => {
+      // A failed classification-free path keeps the generic toast copy.
+      const classified = classifyDisableError(error);
+      if (send({ type: "disableFailed", attempt, error: classified })) {
+        if (classified.kind === "generic") {
+          toast.error(t("settings:security.couldNotDisable"));
+        } else {
+          // Specific copy lands inline at the box; do not stack a toast on it.
+          focusPassword();
+        }
       }
     };
     try {
@@ -291,7 +328,7 @@ function Disable2FASection() {
       });
       if (result.error) {
         console.error("[settings.security.twoFactor.disable]", result.error);
-        fail();
+        fail(result.error);
         return;
       }
       send({ type: "disableSucceeded", attempt });
@@ -299,7 +336,7 @@ function Disable2FASection() {
       window.location.reload();
     } catch (err) {
       console.error("[settings.security.twoFactor.disable]", err);
-      fail();
+      fail(err);
     }
   };
 
@@ -312,6 +349,13 @@ function Disable2FASection() {
   }
 
   const isBusy = state.activity.kind !== "idle";
+  // Copy is derived from the classified kind via the pure helper, not the raw
+  // error (the machine is pure). Only `invalid-password` and `rate-limited`
+  // have inline copy: `generic` maps to null here and keeps the
+  // `couldNotDisable` toast, so it must not paint the box red or borrow the
+  // rate-limited copy. The rate-limited key is exactly what `friendly()`
+  // returns for a 429 without a Retry-After body, so the two paths agree.
+  const inlineErrorKey = disableInlineErrorKey(state.error);
   return (
     <div className="space-y-4 max-w-sm">
       <p className="text-sm text-muted-foreground">{t("settings:security.disablePrompt")}</p>
@@ -323,11 +367,18 @@ function Disable2FASection() {
           type="password"
           autoComplete="current-password"
           value={state.password}
+          aria-invalid={inlineErrorKey !== null}
+          aria-describedby={inlineErrorKey !== null ? "disable-password-error" : undefined}
           onChange={(e) => send({ type: "passwordChanged", password: e.target.value })}
           onKeyDown={(e) => {
             if (e.key === "Enter") handleDisable();
           }}
         />
+        {inlineErrorKey !== null && (
+          <p id="disable-password-error" role="alert" className="text-sm text-destructive">
+            {t(inlineErrorKey)}
+          </p>
+        )}
       </div>
       <div className="flex gap-2">
         <Button

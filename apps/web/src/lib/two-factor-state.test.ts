@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   type DisableTwoFactorEvent,
   type DisableTwoFactorState,
+  disableInlineErrorKey,
   disableTwoFactorTransition,
   initialDisableTwoFactorState,
   initialSignInTwoFactorState,
@@ -284,12 +285,23 @@ describe("totpEnrollmentTransition", () => {
 describe("disableTwoFactorTransition", () => {
   const typed = disable([{ type: "open" }, { type: "passwordChanged", password: "pw" }]);
   const disabling = disable([{ type: "disableStarted", attempt: 1 }], typed);
+  const wrongPwFailure: DisableTwoFactorEvent = {
+    type: "disableFailed",
+    attempt: 1,
+    error: { kind: "invalid-password" },
+  };
+  const rateLimitedFailure: DisableTwoFactorEvent = {
+    type: "disableFailed",
+    attempt: 1,
+    error: { kind: "rate-limited" },
+  };
 
   it("opens with an empty password and cancels back to closed", () => {
     expect(disable([{ type: "open" }])).toEqual({
       kind: "confirm",
       password: "",
       activity: { kind: "idle" },
+      error: null,
     });
     expect(disable([{ type: "cancel" }], typed)).toEqual({ kind: "closed" });
   });
@@ -312,8 +324,79 @@ describe("disableTwoFactorTransition", () => {
     expect(disableTwoFactorTransition(done, { type: "cancel" })).toBe(done);
   });
 
-  it("returns to idle (keeping the password) after a failure; ignores stale attempts", () => {
-    expect(disable([{ type: "disableFailed", attempt: 2 }], disabling)).toBe(disabling);
-    expect(disable([{ type: "disableFailed", attempt: 1 }], disabling)).toEqual(typed);
+  it("returns to idle (keeping the password) with the classified error; ignores stale attempts", () => {
+    expect(
+      disable([{ type: "disableFailed", attempt: 2, error: { kind: "generic" } }], disabling),
+    ).toBe(disabling);
+    expect(
+      disable([{ type: "disableFailed", attempt: 1, error: { kind: "generic" } }], disabling),
+    ).toEqual({ ...typed, error: { kind: "generic" } });
+  });
+
+  it("a failure carries its classified error next to the password box", () => {
+    expect(disable([wrongPwFailure], disabling)).toEqual({
+      kind: "confirm",
+      password: "pw",
+      activity: { kind: "idle" },
+      error: { kind: "invalid-password" },
+    });
+    expect(disable([rateLimitedFailure], disabling)).toEqual({
+      ...typed,
+      error: { kind: "rate-limited" },
+    });
+  });
+
+  it("bug: editing the password clears the inline error", () => {
+    const failed = disable([wrongPwFailure], disabling);
+    expect(disable([{ type: "passwordChanged", password: "pw2" }], failed)).toEqual({
+      kind: "confirm",
+      password: "pw2",
+      activity: { kind: "idle" },
+      error: null,
+    });
+  });
+
+  it("bug: a stale failure does not plant an error on a newer attempt", () => {
+    const restarted = disable([{ type: "disableStarted", attempt: 2 }], typed);
+    expect(
+      disable([{ type: "disableFailed", attempt: 1, error: { kind: "generic" } }], restarted),
+    ).toBe(restarted);
+  });
+
+  it("reopening after a failure starts clean", () => {
+    const failed = disable([wrongPwFailure], disabling);
+    expect(disable([{ type: "cancel" }, { type: "open" }], failed)).toEqual({
+      kind: "confirm",
+      password: "",
+      activity: { kind: "idle" },
+      error: null,
+    });
+  });
+
+  it("a new attempt clears a previous error", () => {
+    const failed = disable([wrongPwFailure], disabling);
+    expect(disable([{ type: "disableStarted", attempt: 2 }], failed)).toEqual({
+      kind: "confirm",
+      password: "pw",
+      activity: { kind: "disabling", attempt: 2 },
+      error: null,
+    });
+  });
+
+  describe("disableInlineErrorKey", () => {
+    it("bug: a generic failure renders NO inline error (no rate-limit copy, no aria-invalid)", () => {
+      // P1 regression pin: `generic` (server 500, timeout, unexpected throw)
+      // keeps the couldNotDisable toast alone — it must not borrow the
+      // rate-limited copy or paint the box red.
+      expect(disableInlineErrorKey({ kind: "generic" })).toBeNull();
+    });
+
+    it("maps invalid-password and rate-limited to their inline copy; null stays null", () => {
+      expect(disableInlineErrorKey({ kind: "invalid-password" })).toBe(
+        "settings:security.disableInvalidPasswordMsg",
+      );
+      expect(disableInlineErrorKey({ kind: "rate-limited" })).toBe("errors:friendly.rateLimited");
+      expect(disableInlineErrorKey(null)).toBeNull();
+    });
   });
 });

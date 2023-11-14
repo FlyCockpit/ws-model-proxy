@@ -130,6 +130,9 @@ model Verification {
   expiresAt  DateTime
 
   @@index([identifier])
+  // Cleanup sweeps (deleteUser / expired-verifications) look rows up by the
+  // hashed `value`, not by identifier — without this every sweep is a seq scan.
+  @@index([value])
   @@index([expiresAt])
   @@map("verification")
 }

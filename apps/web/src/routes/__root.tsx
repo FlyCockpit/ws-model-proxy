@@ -242,7 +242,11 @@ function RootComponent() {
             <ThemeColorSync />
             <Toaster />
             <FileDropGuard />
-            {import.meta.env.DEV && (
+            {/* Opt-in: plain `vite dev` stays devtool-free; set VITE_DEVTOOLS=1
+                to get the router + query inspectors. The static imports stay —
+                Vite tree-shakes the dead branch (and the devtools chunk) out of
+                production builds. */}
+            {import.meta.env.DEV && import.meta.env.VITE_DEVTOOLS === "1" && (
               <>
                 <TanStackRouterDevtools position="bottom-left" />
                 <ReactQueryDevtools position="bottom" buttonPosition="bottom-right" />

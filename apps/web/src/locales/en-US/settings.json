@@ -36,6 +36,7 @@
     "disable": "Disable 2FA",
     "disabling": "Disabling…",
     "couldNotDisable": "Couldn't disable 2FA. Try again.",
+    "disableInvalidPasswordMsg": "That password doesn't match. Check it and try again.",
     "disabledSuccess": "Two-factor authentication disabled",
     "changePasswordTitle": "Password",
     "changePasswordDescription": "Change your password and sign out other devices. This also revokes all API keys, agent tokens, and MCP/OAuth connections. Integrations using them will stop working; create new credentials and reconnect afterward.",

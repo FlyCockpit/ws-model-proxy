@@ -804,6 +804,17 @@ export const ENV_VARS: EnvVar[] = [
     source: "manual",
     example: "http://localhost:3000",
   },
+  {
+    key: "VITE_DEVTOOLS",
+    group: "web",
+    file: "web",
+    source: "manual",
+    example: "1",
+    comment: [
+      "Opt-in developer tooling: set to 1 in dev to render the TanStack",
+      "router/query devtools. Never set it in a production environment.",
+    ],
+  },
 ];
 
 // ---------------------------------------------------------------------------

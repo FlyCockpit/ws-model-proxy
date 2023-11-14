@@ -4,6 +4,7 @@ import type { MockInstance } from "vitest";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Context } from "../context";
+import { resetEmailTransportHealthForTest } from "../lib/email-transport-health";
 import { authRouter } from "./auth";
 
 vi.mock("@ws-model-proxy/db", async () => {
@@ -116,23 +117,62 @@ describe("authRouter", () => {
   });
 
   describe("verifyEmailTransport", () => {
-    it("is public — callable without a session", async () => {
+    // The procedure serves the shared 60s health cache; reset it between tests
+    // or the second test would see the first test's cached verdict.
+    beforeEach(resetEmailTransportHealthForTest);
+
+    const call = (services?: Context["services"]) =>
+      createRouterClient(authRouter, { context: { ...buildContext(null), services } });
+
+    it("is public — callable without a session, serving the cached health verdict", async () => {
       verifyTransportMock.mockResolvedValue(true);
-      const client = createRouterClient(authRouter, { context: buildContext(null) });
+      const client = call({ limitVerifyEmailTransport: async () => true });
 
-      const result = await client.verifyEmailTransport();
-
-      expect(result).toEqual({ ok: true });
+      await expect(client.verifyEmailTransport()).resolves.toEqual({ ok: true });
+      expect(verifyTransportMock).toHaveBeenCalledOnce();
     });
 
     it("reports ok=false when the SMTP transport is unreachable", async () => {
       verifyTransportMock.mockResolvedValue(false);
-      const client = createRouterClient(authRouter, { context: buildContext(null) });
+      const client = call({ limitVerifyEmailTransport: async () => true });
 
-      const result = await client.verifyEmailTransport();
-
-      expect(result).toEqual({ ok: false });
+      await expect(client.verifyEmailTransport()).resolves.toEqual({ ok: false });
       expect(verifyTransportMock).toHaveBeenCalledOnce();
+    });
+
+    it("serves the shared cache: a second call inside the window re-probes nothing", async () => {
+      verifyTransportMock.mockResolvedValue(true);
+      const client = call({ limitVerifyEmailTransport: async () => true });
+
+      await client.verifyEmailTransport();
+      await client.verifyEmailTransport();
+
+      expect(verifyTransportMock).toHaveBeenCalledOnce();
+    });
+
+    it("refuses fail-closed (SERVICE_UNAVAILABLE) when the limiter service is unwired", async () => {
+      verifyTransportMock.mockResolvedValue(true);
+      const client = call();
+
+      await expect(client.verifyEmailTransport()).rejects.toSatisfy((err: ORPCError) => {
+        expect(err).toBeInstanceOf(ORPCError);
+        expect(err.code).toBe("SERVICE_UNAVAILABLE");
+        return true;
+      });
+      // Unwired means no probe, no SMTP handshake at all.
+      expect(verifyTransportMock).not.toHaveBeenCalled();
+    });
+
+    it("rejects with TOO_MANY_REQUESTS when the caller is over its budget (no SMTP call)", async () => {
+      verifyTransportMock.mockResolvedValue(true);
+      const client = call({ limitVerifyEmailTransport: async () => false });
+
+      await expect(client.verifyEmailTransport()).rejects.toSatisfy((err: ORPCError) => {
+        expect(err).toBeInstanceOf(ORPCError);
+        expect(err.code).toBe("TOO_MANY_REQUESTS");
+        return true;
+      });
+      expect(verifyTransportMock).not.toHaveBeenCalled();
     });
   });
 });

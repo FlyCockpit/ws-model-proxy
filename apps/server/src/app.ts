@@ -147,6 +147,7 @@ import {
   authLimiter,
   clientNetworkKey,
   consumeInviteLookup,
+  consumeVerifyEmailTransport,
   createRateLimiterMiddleware,
   emailRecipientLimiter,
   mcpClientRegistrationLimiter,
@@ -369,6 +370,13 @@ function contextServices(request: HonoContext | null): ContextServices {
   return {
     // Public invite lookups are charged to the caller's address (like sign-in).
     ...(request ? { limitInviteLookup: () => consumeInviteLookup(resolveClientIp(request)) } : {}),
+    // Public email-delivery checks are charged to the caller's address too; the SMTP
+    // verdict they serve is shared (the 60s single-flight cache in the api package).
+    ...(request
+      ? {
+          limitVerifyEmailTransport: () => consumeVerifyEmailTransport(resolveClientIp(request)),
+        }
+      : {}),
     ...(request
       ? {
           limitDeviceLogin: (userId: string, code: string, failed: boolean) =>
