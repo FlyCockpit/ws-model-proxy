@@ -39,8 +39,7 @@ type Tx = Prisma.TransactionClient;
 
 /** A name a writer is about to add to `userId`'s own namespace. */
 export type ModelNameClaim =
-  | { userId: string; alias: string }
-  | { userId: string; callableIds: readonly string[] };
+  { userId: string; alias: string } | { userId: string; callableIds: readonly string[] };
 
 /** A claimed name `userId` already has, as the other kind. */
 export type ModelNameClash = { userId: string; name: string };

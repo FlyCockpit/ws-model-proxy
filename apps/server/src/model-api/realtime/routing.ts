@@ -290,8 +290,7 @@ export async function testCandidates({
 
 /** Which callable target a model name names, for routing and rechecks. */
 export type RealtimeResolvedTarget =
-  | { kind: "pool"; target: CallablePool }
-  | { kind: "test"; target: TestTarget };
+  { kind: "pool"; target: CallablePool } | { kind: "test"; target: TestTarget };
 
 export async function resolveRealtimeModel(
   access: RealtimeTargetAccess,
@@ -399,8 +398,7 @@ function healthWrite(write: Promise<unknown>) {
 }
 
 export type RealtimeAccessVerdict =
-  | { ok: true }
-  | { ok: false; reason: "credential" | "model" | "member" };
+  { ok: true } | { ok: false; reason: "credential" | "model" | "member" };
 
 /**
  * The 60 s recheck of an open (or routing) session (release decision 6): the API key is still

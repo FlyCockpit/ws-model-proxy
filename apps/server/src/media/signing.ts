@@ -56,8 +56,7 @@ export function buildSignedMediaUrl({
 }
 
 export type MediaSignatureCheck =
-  | { ok: true }
-  | { ok: false; reason: "malformed" | "expired" | "bad_signature" };
+  { ok: true } | { ok: false; reason: "malformed" | "expired" | "bad_signature" };
 
 /**
  * Verify a signed GET request: the `exp` must be a valid future unix timestamp

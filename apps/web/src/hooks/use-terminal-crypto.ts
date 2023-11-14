@@ -24,14 +24,11 @@ const textEncoder = new TextEncoder();
 export type TerminalDirection = typeof DIRECTION_BROWSER_TO_CLI | typeof DIRECTION_CLI_TO_BROWSER;
 
 export type TerminalPlaintext =
-  | { kind: "data"; data: Uint8Array }
-  | { kind: "resize"; cols: number; rows: number };
+  { kind: "data"; data: Uint8Array } | { kind: "resize"; cols: number; rows: number };
 
 /** v2 plaintexts. Output keys and image messages only arrive unicast. */
 export type TerminalPlaintextV2 =
-  | TerminalPlaintext
-  | TerminalImageMessage
-  | { kind: "outputKey"; epoch: number; key: Uint8Array };
+  TerminalPlaintext | TerminalImageMessage | { kind: "outputKey"; epoch: number; key: Uint8Array };
 
 export type TerminalSessionKeys = {
   ikm: Uint8Array;

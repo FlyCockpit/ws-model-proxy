@@ -16,9 +16,7 @@ import type { Prisma } from "@ws-model-proxy/db";
  * ({@link nodeIsLive}, {@link liveNodeWhere}).
  */
 export type NodeLiveness =
-  | { state: "online" }
-  | { state: "stale"; since: Date }
-  | { state: "offline"; since: Date | null };
+  { state: "online" } | { state: "stale"; since: Date } | { state: "offline"; since: Date | null };
 
 /** A node session sends a heartbeat at least this often; older means the node is gone. */
 export const NODE_HEARTBEAT_STALE_MS = 3 * 60_000;

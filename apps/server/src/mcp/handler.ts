@@ -132,9 +132,7 @@ function mcpBatchNotSupportedResponse(): Response {
 }
 
 type BoundedBodyRead =
-  | { kind: "ok"; bytes: Uint8Array }
-  | { kind: "too-large" }
-  | { kind: "unreadable" };
+  { kind: "ok"; bytes: Uint8Array } | { kind: "too-large" } | { kind: "unreadable" };
 
 /** Initial buffer capacity when reading a streamed request body (grows geometrically up to maxBytes). */
 const INITIAL_BODY_BUFFER_BYTES = 4096;

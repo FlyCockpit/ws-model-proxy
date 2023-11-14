@@ -87,8 +87,7 @@ export const CLI_PREVIEW_BRANCH = "main";
  * cargo build, of the pinned commit (`WMP_CLI_SOURCE_REV`) or else of {@link CLI_PREVIEW_BRANCH}.
  */
 export type CliInstallSource =
-  | { kind: "release"; baseUrl: string; fallbackBranch?: string }
-  | { kind: "source"; rev?: string };
+  { kind: "release"; baseUrl: string; fallbackBranch?: string } | { kind: "source"; rev?: string };
 
 /** `WMP_CLI_SOURCE_REV` wins, then `WMP_CLI_RELEASE_BASE_URL`, then the built-in default. */
 export function cliInstallSource(

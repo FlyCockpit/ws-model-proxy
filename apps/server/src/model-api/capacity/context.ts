@@ -1,11 +1,7 @@
 import { estimatePayloadTokens } from "./payload-estimate.js";
 
 export type ContextCountMethod =
-  | "NATIVE"
-  | "TOKENIZER_TEMPLATE"
-  | "TOKEN_ESTIMATE"
-  | "CALIBRATED_ESTIMATE"
-  | "CHAR_ESTIMATE";
+  "NATIVE" | "TOKENIZER_TEMPLATE" | "TOKEN_ESTIMATE" | "CALIBRATED_ESTIMATE" | "CHAR_ESTIMATE";
 export type ContextCount = { tokens: number; method: ContextCountMethod; exact: boolean };
 export type ContextCountTelemetry = ContextCount & {
   confidence: "EXACT" | "HIGH" | "CONSERVATIVE" | "FALLBACK";

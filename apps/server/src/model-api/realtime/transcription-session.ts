@@ -180,8 +180,7 @@ export type RealtimeAdmitResult = { ok: true; lease: RealtimeCandidateLease } | 
  * `check_failed` move on to the next candidate, never as a health failure.
  */
 export type RealtimeAuthorizeResult =
-  | { ok: true }
-  | { ok: false; denial: "requester" | "access" | "member" | "check_failed" };
+  { ok: true } | { ok: false; denial: "requester" | "access" | "member" | "check_failed" };
 
 export type RealtimeOpenedInfo = {
   adapter: "vllm" | "segmented";

@@ -1527,9 +1527,7 @@ function safeMessage(error: unknown): string {
 }
 
 type WirePayload =
-  | Record<string, unknown>
-  | { event: string; data: Record<string, unknown> }
-  | "[DONE]";
+  Record<string, unknown> | { event: string; data: Record<string, unknown> } | "[DONE]";
 
 /** Stateful canonical-to-wire renderer. It rejects sequences that cannot form a valid protocol stream. */
 export class CanonicalStreamRenderer {

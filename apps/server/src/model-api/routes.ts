@@ -337,11 +337,7 @@ async function holdOrReleaseCapacityResponse(
 type JsonObject = Record<string, unknown>;
 
 type ModelApiEndpointFamily =
-  | "chat.completions"
-  | "embeddings"
-  | "responses"
-  | "messages"
-  | "audio";
+  "chat.completions" | "embeddings" | "responses" | "messages" | "audio";
 
 type ModelApiCapability =
   | "chat.completions"

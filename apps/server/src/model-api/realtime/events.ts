@@ -44,8 +44,7 @@ export type RealtimeClientEvent =
   | { type: "input_audio_buffer.clear"; eventId?: string };
 
 export type RealtimeParseResult =
-  | { ok: true; event: RealtimeClientEvent }
-  | { ok: false; error: RealtimeError };
+  { ok: true; event: RealtimeClientEvent } | { ok: false; error: RealtimeError };
 
 /** Client events of the full Realtime API this subset does not serve. */
 const UNSUPPORTED_EVENTS = new Set([

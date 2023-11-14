@@ -208,12 +208,7 @@ function rawFrameRef(frame: string): FrameRef {
 }
 
 export type TerminalAvailabilityReason =
-  | "ok"
-  | "not_granted"
-  | "device_disabled"
-  | "cli_too_old"
-  | "unsupported"
-  | "offline";
+  "ok" | "not_granted" | "device_disabled" | "cli_too_old" | "unsupported" | "offline";
 
 type TerminalErrorCode =
   | TerminalAvailabilityReason

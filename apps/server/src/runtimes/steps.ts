@@ -49,13 +49,7 @@ export const HEALTH_TIMEOUT_MS = 60_000;
 export const READINESS_DEFAULT_TIMEOUT_MS = 600_000;
 
 export type StepPhase =
-  | "PREPARE"
-  | "START"
-  | "AFTER_JOIN"
-  | "READINESS"
-  | "HEALTH"
-  | "STOP"
-  | "STATUS";
+  "PREPARE" | "START" | "AFTER_JOIN" | "READINESS" | "HEALTH" | "STOP" | "STATUS";
 export const START_PHASES = ["PREPARE", "START", "AFTER_JOIN", "READINESS"] as const;
 
 const ORDER: Record<"STOP" | "PREPARE" | "START" | "AFTER_JOIN" | "READINESS", number> = {

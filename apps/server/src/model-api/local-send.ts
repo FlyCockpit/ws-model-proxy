@@ -9,11 +9,7 @@ import type { RelayFailure } from "../relay/protocol.js";
 import { type RelayAttempt, startRelayAttempt } from "./relay-executor.js";
 
 export type LocalSendDenial =
-  | "OWNER_INACTIVE"
-  | "REQUESTER_BLOCKED"
-  | "ACCESS_REVOKED"
-  | "MEMBER_UNAVAILABLE"
-  | "CHECK_FAILED";
+  "OWNER_INACTIVE" | "REQUESTER_BLOCKED" | "ACCESS_REVOKED" | "MEMBER_UNAVAILABLE" | "CHECK_FAILED";
 export const LOCAL_SEND_DENIAL_FAILURE: Record<LocalSendDenial, RelayFailure> = {
   OWNER_INACTIVE: "not_found",
   REQUESTER_BLOCKED: "access_denied",

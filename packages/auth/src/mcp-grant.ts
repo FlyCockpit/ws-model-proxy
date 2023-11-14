@@ -83,10 +83,7 @@ export type McpGrantDecision =
   | { action: "reject"; reason: McpGrantRejectReason };
 
 export type McpGrantRejectReason =
-  | "missing-user"
-  | "missing-session"
-  | "tombstone"
-  | "inactive-on-refresh";
+  "missing-user" | "missing-session" | "tombstone" | "inactive-on-refresh";
 
 export class McpGrantError extends Error {
   readonly reason: McpGrantRejectReason;

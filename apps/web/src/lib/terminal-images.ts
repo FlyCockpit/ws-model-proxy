@@ -54,8 +54,7 @@ const TERMINAL_IMAGE_PASTE_TEXT_MAX = 16 * 1024 - 12;
 const PASTE_TEXT = /^[\x20-\x7e]+ $/;
 
 export type TerminalImageMessage =
-  | { kind: "imageCapabilities" }
-  | { kind: "imageReply"; reply: TerminalImageReply };
+  { kind: "imageCapabilities" } | { kind: "imageReply"; reply: TerminalImageReply };
 
 const formats = ["image/png", "image/jpeg", "image/webp"];
 
@@ -199,9 +198,7 @@ type TerminalImageUpload = { id: string; step: TerminalImageUploadStep };
  * - `uploading`: one upload in progress (stop-and-wait: one chunk out at a time).
  */
 export type TerminalImageTransferState =
-  | { kind: "unsupported" }
-  | { kind: "idle" }
-  | { kind: "uploading"; upload: TerminalImageUpload };
+  { kind: "unsupported" } | { kind: "idle" } | { kind: "uploading"; upload: TerminalImageUpload };
 
 /** One stop-and-wait upload per attached viewer, with no automatic replay of writes. */
 export class TerminalImageTransfer {

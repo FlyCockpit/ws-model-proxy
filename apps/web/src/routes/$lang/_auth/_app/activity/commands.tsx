@@ -20,13 +20,7 @@ export const Route = createFileRoute("/$lang/_auth/_app/activity/commands")({
 });
 
 type CommandState =
-  | "RUNNING"
-  | "SUCCEEDED"
-  | "FAILED"
-  | "CANCELLED"
-  | "TIMED_OUT"
-  | "INTERRUPTED"
-  | "UNKNOWN";
+  "RUNNING" | "SUCCEEDED" | "FAILED" | "CANCELLED" | "TIMED_OUT" | "INTERRUPTED" | "UNKNOWN";
 
 type CommandRow = {
   commandId: string;

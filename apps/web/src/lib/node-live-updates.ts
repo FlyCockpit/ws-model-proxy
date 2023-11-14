@@ -88,12 +88,7 @@ export type NodeLiveStatus = NodeLiveState["status"];
  * stream was closed (sign-out, unmount).
  */
 export type NodeLiveEventKind =
-  | "connecting"
-  | "opened"
-  | "failed"
-  | "noticeDue"
-  | "unauthorized"
-  | "off";
+  "connecting" | "opened" | "failed" | "noticeDue" | "unauthorized" | "off";
 
 export const NODE_LIVE_OFF: NodeLiveState = { status: "off", notice: false };
 

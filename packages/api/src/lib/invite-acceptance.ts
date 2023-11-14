@@ -18,8 +18,7 @@ export type PendingInvite = {
 };
 
 export type InviteAcceptance =
-  | { accept: true; inviteIds: string[] }
-  | { accept: false; reason: "invite_needs_link" | "none" };
+  { accept: true; inviteIds: string[] } | { accept: false; reason: "invite_needs_link" | "none" };
 
 /**
  * The e-mail key invites are matched by: trimmed, ASCII letters lower-cased only (as SQL
