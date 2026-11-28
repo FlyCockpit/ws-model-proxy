@@ -9,6 +9,7 @@ import {
   isInvitePending,
   recordResetLinkMailed,
 } from "@ws-model-proxy/auth/password-reset-links";
+import { hasRole } from "@ws-model-proxy/auth/roles";
 import { SIGNUP_DISABLED_CODE } from "@ws-model-proxy/auth/signup-policy";
 import { notifyUserBanned } from "@ws-model-proxy/auth/user-ban-listeners";
 import {
@@ -365,6 +366,9 @@ export const usersRouter = {
       async (tx, target) => {
         if (target.role === input.role) return;
         await tx.user.update({ where: { id: input.userId }, data: { role: input.role } });
+        if (hasRole(target.role, "admin") && !hasRole(input.role, "admin")) {
+          await tx.session.deleteMany({ where: { impersonatedBy: input.userId } });
+        }
         await tx.auditEvent.create({
           data: {
             userId: input.userId,
@@ -394,7 +398,9 @@ export const usersRouter = {
         where: { id: input.userId },
         data: { banned: true, banReason: input.reason ?? null, banExpires: null },
       });
-      await tx.session.deleteMany({ where: { userId: input.userId } });
+      await tx.session.deleteMany({
+        where: { OR: [{ userId: input.userId }, { impersonatedBy: input.userId }] },
+      });
     });
     // Post-commit: end the user's in-flight relay file ops and commands
     // (#159). A listener failure is logged, never thrown: the ban stands.

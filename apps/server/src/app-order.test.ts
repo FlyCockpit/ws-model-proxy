@@ -874,3 +874,21 @@ describe("Better Auth sees only the resolved client IP", () => {
     expect(await seenForwardedFor(alias, 1, "203.0.113.1, 198.51.100.7")).toEqual(["198.51.100.7"]);
   });
 });
+
+describe("admin plugin allowlist owns unsupported methods before CORS", () => {
+  it.each(["OPTIONS", "GET", "HEAD", "PUT", "PATCH", "DELETE"])(
+    "refuses %s on supported and unknown admin paths",
+    async (method) => {
+      const app = await buildApp(false);
+      for (const path of ["impersonate-user", "stop-impersonating", "update-user", "future-path"]) {
+        const response = await app.request(`${BASE}/api/auth/admin/${path}`, {
+          method,
+          headers: { ...HOST, ...CORS_HEADERS },
+        });
+        expect(response.status, `${method} ${path}`).toBe(403);
+        if (method !== "HEAD")
+          expect(await response.json()).toMatchObject({ error: "USE_ORPC_USER_MANAGEMENT" });
+      }
+    },
+  );
+});

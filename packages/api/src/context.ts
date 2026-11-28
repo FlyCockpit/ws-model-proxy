@@ -1,5 +1,4 @@
-import { auth, type Session } from "@ws-model-proxy/auth";
-import { cookieSessionHeaders } from "@ws-model-proxy/auth/cookie-session";
+import type { Session } from "@ws-model-proxy/auth";
 import type { AgentAccessNarrowedEvent } from "@ws-model-proxy/auth/mcp-grant-access";
 import type { Context as HonoContext } from "hono";
 import type { z } from "zod";
@@ -331,15 +330,10 @@ export type Context = {
 
 /** The `/rpc` context: a Better Auth cookie session, or anonymous. Never a token. */
 export async function createContext({ context, services }: CreateContextOptions): Promise<Context> {
-  // The session is resolved once per request by `sessionMiddleware` in apps/server. Test
-  // harnesses that bypass the Hono middleware stack see undefined here and look it up.
-  const preresolved = context.get("session") as Session | null | undefined;
-  const session =
-    preresolved !== undefined
-      ? preresolved
-      : ((await auth.api.getSession({
-          headers: cookieSessionHeaders(context.req.raw.headers),
-        })) as Session | null);
+  // Every HTTP transport must resolve and filter the session before constructing
+  // a context. A fallback lookup here would bypass the ban policy and user limiter.
+  const session = context.get("session") as Session | null | undefined;
+  if (session === undefined) throw new Error("Session middleware must run before createContext");
   return {
     session,
     auth: session

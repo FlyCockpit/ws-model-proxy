@@ -1,5 +1,6 @@
 /** Real Better Auth + the server gate; only the owned disposable PostgreSQL runner enables it. */
 import { randomBytes, randomUUID } from "node:crypto";
+import { createRouterClient } from "@orpc/server";
 import { Hono } from "hono";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -17,6 +18,7 @@ integration("saved admin restoration (Better Auth + PostgreSQL)", () => {
     typeof import("@ws-model-proxy/db/test-fixture-client")["createFixturePrismaClient"]
   >;
   const app = new Hono();
+  let server: Awaited<ReturnType<typeof import("./app")["createApp"]>>["app"];
   const userIds: string[] = [];
   const password = `Disposable-${randomUUID()}`;
   let passwordHash: string;
@@ -47,6 +49,7 @@ integration("saved admin restoration (Better Auth + PostgreSQL)", () => {
       return handlePasswordAuthRequest(auth, new Request(c.req.raw, { headers }));
     });
     passwordHash = await (await auth.$context).password.hash(password);
+    server = (await (await import("./app")).createApp()).app;
   });
   afterAll(async () => {
     if (!fixtures) return;
@@ -124,6 +127,172 @@ integration("saved admin restoration (Better Auth + PostgreSQL)", () => {
     ).not.toBeNull();
     expect((await session(flow.jar)).user.id).toBe(flow.target.id);
   }
+
+  it("blocks every parallel management endpoint and arbitrary update field without writing", async () => {
+    const actor = await fixture("admin");
+    const target = await fixture();
+    const jar: Jar = new Map();
+    const signin = await request("/sign-in/email", jar, { email: actor.email, password });
+    expect(signin.status).toBe(200);
+    apply(jar, signin);
+    const before = await fixtures.user.findUniqueOrThrow({ where: { id: target.id } });
+    const beforeAccounts = await fixtures.account.findMany({ where: { userId: target.id } });
+    const beforeSessions = await fixtures.session.findMany({ where: { userId: actor.id } });
+    const fields = [
+      { createdAt: "2099-01-01T00:00:00Z" },
+      { updatedAt: "2099-01-01T00:00:00Z" },
+      { twoFactorEnabled: true },
+      { banReason: "Injected reason" },
+      { locale: "es-MX" },
+      { unknownColumn: "injected" },
+      { id: "injected" },
+      { email: "injected@example.test" },
+      { emailVerified: true },
+      { role: "admin" },
+      { banned: true },
+      { banExpires: "2099-01-01T00:00:00Z" },
+      { name: "Even profile changes use oRPC" },
+    ];
+    const paths = [
+      "set-role",
+      "ban-user",
+      "unban-user",
+      "remove-user",
+      "create-user",
+      "set-user-password",
+      "revoke-user-session",
+      "revoke-user-sessions",
+      "list-users",
+      "get-user",
+      "list-user-sessions",
+      "has-permission",
+      "future-endpoint",
+    ];
+    for (const [path, body] of [
+      ...paths.map((path) => [path, { userId: target.id }] as const),
+      ...fields.map((data) => ["update-user", { userId: target.id, data }] as const),
+    ]) {
+      const response = await request(`/admin/${path}`, jar, body);
+      expect(response.status, `${path}: ${JSON.stringify(body)}`).toBe(403);
+      expect(await response.json()).toMatchObject({ error: "USE_ORPC_USER_MANAGEMENT" });
+      expect(await fixtures.user.findUniqueOrThrow({ where: { id: target.id } })).toEqual(before);
+    }
+    expect(await fixtures.account.findMany({ where: { userId: target.id } })).toEqual(
+      beforeAccounts,
+    );
+    expect(await fixtures.session.findMany({ where: { userId: actor.id } })).toEqual(
+      beforeSessions,
+    );
+    for (const [method, path] of [
+      ["POST", "impersonate-user/"],
+      ["POST", "Impersonate-user"],
+      ["POST", "/impersonate-user"],
+      ["POST", "%69mpersonate-user"],
+      ["POST", "stop-impersonating/"],
+      ["POST", "STOP-IMPERSONATING"],
+      ["POST", "stop-impersonating//"],
+      ["POST", "update-user/"],
+      ["GET", "impersonate-user"],
+      ["HEAD", "impersonate-user"],
+      ["PUT", "impersonate-user"],
+      ["DELETE", "impersonate-user"],
+      ["OPTIONS", "stop-impersonating"],
+      ["HEAD", "stop-impersonating"],
+    ]) {
+      const response = await app.request(`${origin}/api/auth/admin/${path}`, {
+        method,
+        headers: { origin, cookie: cookies(jar) },
+      });
+      expect(response.status, `${method} ${path}`).toBe(403);
+      if (method !== "HEAD")
+        expect(await response.json()).toMatchObject({ error: "USE_ORPC_USER_MANAGEMENT" });
+      expect(await fixtures.user.findUniqueOrThrow({ where: { id: target.id } })).toEqual(before);
+    }
+  });
+
+  const openApiSettings = (jar: Jar) =>
+    server.request(
+      `${origin}/api-reference/settings/get`,
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-csrf-token": "orpc",
+          cookie: cookies(jar),
+        },
+        body: "{}",
+      },
+      {
+        incoming: {
+          socket: { remoteAddress: "127.0.0.1", remotePort: 49152, remoteFamily: "IPv4" },
+        },
+      },
+    );
+
+  it.each(["archive", "remove", "setRole"] as const)(
+    "users.%s revokes sessions created by the affected admin",
+    async (operation) => {
+      const flow = await begin();
+      const manager = await fixture("admin");
+      const managerJar: Jar = new Map();
+      const signin = await request("/sign-in/email", managerJar, {
+        email: manager.email,
+        password,
+      });
+      expect(signin.status).toBe(200);
+      apply(managerJar, signin);
+      const managerSession = await session(managerJar);
+      const { usersRouter } = await import("../../../packages/api/src/routers/users");
+      const client = createRouterClient(usersRouter, {
+        context: {
+          session: managerSession,
+          auth: {
+            kind: "cookie_session",
+            userId: manager.id,
+            sessionId: managerSession.session.id,
+            csrfVerified: true,
+          },
+        },
+      });
+      expect((await openApiSettings(flow.jar)).status).toBe(200);
+      if (operation === "setRole") await client.setRole({ userId: flow.actor.id, role: "user" });
+      else await client[operation]({ userId: flow.actor.id });
+      expect(
+        await fixtures.session.findUnique({ where: { id: flow.impersonated.session.id } }),
+      ).toBeNull();
+      expect(
+        await auth.api.getSession({ headers: new Headers({ cookie: cookies(flow.jar) }) }),
+      ).toBeNull();
+      expect((await openApiSettings(flow.jar)).status).toBe(401);
+      expect(await fixtures.user.findUnique({ where: { id: flow.target.id } })).not.toBeNull();
+    },
+  );
+
+  it("filters a still-valid archived cookie on OpenAPI and charges active callers by user", async () => {
+    const user = await fixture();
+    const jar: Jar = new Map();
+    const signin = await request("/sign-in/email", jar, { email: user.email, password });
+    expect(signin.status).toBe(200);
+    apply(jar, signin);
+    const original = await session(jar);
+    const { rpcLimiter } = await import("./rate-limit");
+    expect(await rpcLimiter.get(`uid:${user.id}`)).toBeNull();
+    expect((await openApiSettings(jar)).status).toBe(200);
+    expect((await rpcLimiter.get(`uid:${user.id}`))?.consumedPoints).toBe(1);
+    await fixtures.user.update({
+      where: { id: user.id },
+      data: { banned: true, banExpires: null },
+    });
+    // The cookie and its row remain valid in Better Auth; app policy must filter it.
+    expect((await session(jar)).session.id).toBe(original.session.id);
+    expect(
+      await fixtures.session.findUnique({ where: { id: original.session.id } }),
+    ).not.toBeNull();
+    const anonymousBefore = (await rpcLimiter.get("127.0.0.1"))?.consumedPoints ?? 0;
+    expect((await openApiSettings(jar)).status).toBe(401);
+    expect((await rpcLimiter.get(`uid:${user.id}`))?.consumedPoints).toBe(1);
+    expect((await rpcLimiter.get("127.0.0.1"))?.consumedPoints).toBe(anonymousBefore + 1);
+  });
 
   it("restores the live original admin and keeps every other management path strict", async () => {
     const flow = await begin();

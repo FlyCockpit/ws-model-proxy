@@ -1081,6 +1081,95 @@ describe("user access removal guard and role auditing", () => {
     invalidateForceTwoFactorPolicyCache();
     db.appSetting.findUnique.mockResolvedValue(null);
   });
+  describe("impersonation session revocation", () => {
+    const tx = {
+      user: { findUnique: vi.fn(), update: vi.fn() },
+      session: { deleteMany: vi.fn() },
+      auditEvent: { create: vi.fn() },
+      $queryRaw: vi.fn(),
+    };
+
+    beforeEach(() => {
+      tx.user.findUnique.mockReset().mockResolvedValue(target);
+      tx.user.update.mockReset().mockResolvedValue({});
+      tx.session.deleteMany.mockReset().mockResolvedValue({ count: 2 });
+      tx.auditEvent.create.mockReset().mockResolvedValue({});
+      tx.$queryRaw.mockReset().mockResolvedValue([{ count: 2 }]);
+      // Deliberately distinct from prisma: assertions must detect unscoped writes.
+      db.$transaction.mockImplementation(
+        async (run: (transaction: typeof tx) => Promise<unknown>) => run(tx),
+      );
+    });
+
+    it("archives and revokes both owned and impersonated sessions through the transaction client", async () => {
+      await expect(client().archive({ userId: target.id, reason: "Inactive" })).resolves.toEqual({
+        success: true,
+      });
+      expect(tx.user.update).toHaveBeenCalledExactlyOnceWith({
+        where: { id: target.id },
+        data: { banned: true, banReason: "Inactive", banExpires: null },
+      });
+      expect(tx.session.deleteMany).toHaveBeenCalledExactlyOnceWith({
+        where: { OR: [{ userId: target.id }, { impersonatedBy: target.id }] },
+      });
+      expect(db.user.update).not.toHaveBeenCalled();
+      expect(db.session.deleteMany).not.toHaveBeenCalled();
+    });
+
+    it.each(["admin", "user, Admin", " ADMIN "])(
+      "demotes %s and revokes only impersonated sessions through the transaction client",
+      async (role) => {
+        tx.user.findUnique.mockResolvedValue({ ...target, role });
+        await expect(client().setRole({ userId: target.id, role: "user" })).resolves.toEqual({
+          success: true,
+        });
+        expect(tx.user.update).toHaveBeenCalledExactlyOnceWith({
+          where: { id: target.id },
+          data: { role: "user" },
+        });
+        expect(tx.session.deleteMany).toHaveBeenCalledExactlyOnceWith({
+          where: { impersonatedBy: target.id },
+        });
+        expect(tx.auditEvent.create).toHaveBeenCalledOnce();
+        expect(db.user.update).not.toHaveBeenCalled();
+        expect(db.session.deleteMany).not.toHaveBeenCalled();
+        expect(db.auditEvent.create).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      { role: "user", nextRole: "admin", writes: 1 },
+      { role: "user, Admin", nextRole: "admin", writes: 1 },
+      { role: "superadmin", nextRole: "user", writes: 1 },
+      { role: "user", nextRole: "user", writes: 0 },
+      { role: "admin", nextRole: "admin", writes: 0 },
+    ] as const)(
+      "keeps sessions when changing $role to $nextRole",
+      async ({ role, nextRole, writes }) => {
+        tx.user.findUnique.mockResolvedValue({ ...target, role });
+        await client().setRole({ userId: target.id, role: nextRole });
+        expect(tx.session.deleteMany).not.toHaveBeenCalled();
+        expect(db.session.deleteMany).not.toHaveBeenCalled();
+        expect(tx.user.update).toHaveBeenCalledTimes(writes);
+        expect(tx.auditEvent.create).toHaveBeenCalledTimes(writes);
+      },
+    );
+
+    it.each(["archive", "setRole"] as const)(
+      "%s cannot complete its transaction when session revocation fails",
+      async (operation) => {
+        const failure = new Error("session revocation failed");
+        tx.session.deleteMany.mockRejectedValue(failure);
+        const action =
+          operation === "setRole"
+            ? client().setRole({ userId: target.id, role: "user" })
+            : client().archive({ userId: target.id });
+        await expect(action).rejects.toThrow(failure);
+        expect(tx.user.update).toHaveBeenCalledOnce();
+        expect(db.session.deleteMany).not.toHaveBeenCalled();
+      },
+    );
+  });
   it.each(["setRole", "archive", "remove"] as const)(
     "%s refuses the last verified active admin inside its write transaction",
     async (operation) => {

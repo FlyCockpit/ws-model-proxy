@@ -55,7 +55,7 @@ describe("betterAuthAdminGate", () => {
 
   it("rejects unauthenticated callers with 401", async () => {
     getSession.mockResolvedValue(null);
-    const res = await app.request("/api/auth/admin/set-role", { method: "POST" });
+    const res = await app.request("/api/auth/admin/impersonate-user", { method: "POST" });
     expect(res.status).toBe(401);
     expect(await res.json()).toEqual({
       error: "unauthorized",
@@ -79,7 +79,7 @@ describe("betterAuthAdminGate", () => {
     getSession.mockResolvedValue({
       user: { id: "a1", role: "admin", emailVerified: false, twoFactorEnabled: true },
     });
-    const res = await app.request("/api/auth/admin/set-role", { method: "POST" });
+    const res = await app.request("/api/auth/admin/impersonate-user", { method: "POST" });
     expect(res.status).toBe(403);
     expect(downstream).not.toHaveBeenCalled();
   });
@@ -89,7 +89,7 @@ describe("betterAuthAdminGate", () => {
       user: { id: "a1", role: "admin", emailVerified: true, twoFactorEnabled: false },
     });
     db.appSetting.findUnique.mockResolvedValue({ value: "true" });
-    const res = await app.request("/api/auth/admin/set-user-password", { method: "POST" });
+    const res = await app.request("/api/auth/admin/impersonate-user", { method: "POST" });
     expect(res.status).toBe(403);
     expect(await res.json()).toEqual({
       error: "access_denied",
@@ -302,6 +302,21 @@ describe("Better Auth parallel access writes", () => {
     ["ban-user", {}],
     ["unban-user", {}],
     ["remove-user", {}],
+    ["create-user", {}],
+    ["set-user-password", {}],
+    ["revoke-user-session", {}],
+    ["revoke-user-sessions", {}],
+    ["list-users", {}],
+    ["get-user", {}],
+    ["list-user-sessions", {}],
+    ["has-permission", {}],
+    ["future-endpoint", {}],
+    ["update-user", { data: { name: "Profile" } }],
+    ["update-user", { data: { createdAt: "2099-01-01T00:00:00Z" } }],
+    ["update-user", { data: { twoFactorEnabled: true } }],
+    ["update-user", { data: { banReason: "Reason" } }],
+    ["update-user", { data: { locale: "es-MX" } }],
+    ["update-user", { data: { unknownField: "injected" } }],
     ["update-user", { data: { role: "admin" } }],
     ["update-user", { data: { banned: false } }],
     ["update-user", { data: { banExpires: null } }],
@@ -322,5 +337,36 @@ describe("Better Auth parallel access writes", () => {
     expect(response.status).toBe(403);
     expect(await response.json()).toMatchObject({ error: "USE_ORPC_USER_MANAGEMENT" });
     expect(endpoint).not.toHaveBeenCalled();
+  });
+});
+
+describe("admin allowlist rejects aliases and other methods", () => {
+  it.each([
+    ["GET", "impersonate-user"],
+    ["HEAD", "impersonate-user"],
+    ["PUT", "impersonate-user"],
+    ["DELETE", "impersonate-user"],
+    ["OPTIONS", "stop-impersonating"],
+    ["HEAD", "stop-impersonating"],
+    ["POST", "impersonate-user/"],
+    ["POST", "stop-impersonating/"],
+    ["POST", "Impersonate-user"],
+    ["POST", "STOP-IMPERSONATING"],
+    ["POST", "/impersonate-user"],
+    ["POST", "stop-impersonating//"],
+    ["POST", "%69mpersonate-user"],
+    ["POST", "update-user/"],
+  ])("refuses %s %s before resolving authority", async (method, path) => {
+    getSession.mockReset();
+    const endpoint = vi.fn((c: Context) => c.json({ wrote: true }));
+    const server = new Hono();
+    server.use("/api/auth/admin/*", betterAuthAdminGate);
+    server.all("*", endpoint);
+    const response = await server.request(`/api/auth/admin/${path}`, { method });
+    expect(response.status).toBe(403);
+    if (method !== "HEAD")
+      expect(await response.json()).toMatchObject({ error: "USE_ORPC_USER_MANAGEMENT" });
+    expect(endpoint).not.toHaveBeenCalled();
+    expect(getSession).not.toHaveBeenCalled();
   });
 });

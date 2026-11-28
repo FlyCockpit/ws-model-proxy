@@ -749,6 +749,12 @@ export async function createApp(options: CreateAppOptions = {}) {
     return c.json({ error: "Something didn't work on our end. Try again in a moment." }, 500);
   });
 
+  // Unsupported admin methods are refusals, including preflights. Keep POST
+  // authority checks after the auth limiter; CORS must not answer other methods.
+  app.use("/api/auth/admin/*", (c, next) =>
+    c.req.method === "POST" ? next() : betterAuthAdminGate(c, next),
+  );
+
   // Shared oRPC error logger (sanitized — see orpc-error-log.ts, pass 11):
   // skips expected client errors (4xx ORPCErrors), warns transient 5xx,
   // logs ORPCError message+ctor only (no stack) and unknown-Error ctor
@@ -1070,6 +1076,7 @@ export async function createApp(options: CreateAppOptions = {}) {
   // each making their own getSession() call. Not mounted on /api/auth/*
   // (Better-Auth does its own lookup) or /health / SSR / dev-only routes.
   app.use("/rpc/*", sessionMiddleware);
+  app.use("/api-reference/*", sessionMiddleware);
 
   // Rate limit RPC endpoint — general API traffic.
   app.use("/rpc/*", createRateLimiterMiddleware(rpcLimiter));
@@ -1133,6 +1140,16 @@ export async function createApp(options: CreateAppOptions = {}) {
   });
 
   app.use("/*", async (c, next) => {
+    // Only these transports construct an oRPC context; SSR and unknown routes
+    // never perform an unfiltered session lookup through this catch-all.
+    const path = c.req.path;
+    if (
+      path !== "/rpc" &&
+      !path.startsWith("/rpc/") &&
+      path !== "/api-reference" &&
+      !path.startsWith("/api-reference/")
+    )
+      return next();
     const context = await createContext({ context: c, services: contextServices(c) });
 
     const rpcResult = await rpcHandler.handle(c.req.raw, {

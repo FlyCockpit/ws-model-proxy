@@ -20,6 +20,11 @@ function hono(session: unknown, headers: Record<string, string> = {}): HonoConte
  * which counts `model_test` benches per token (models.test leaves them uncounted).
  */
 describe("createContext", () => {
+  it("refuses an unresolved session instead of bypassing middleware policy", async () => {
+    await expect(createContext({ context: hono(undefined) })).rejects.toThrow(
+      "Session middleware must run before createContext",
+    );
+  });
   it("answers a cookie session or anonymous, never a token, even with a bearer header", async () => {
     const bearer = { authorization: "Bearer wsmp_at_x" };
     const anonymous = await createContext({ context: hono(null, bearer) });
