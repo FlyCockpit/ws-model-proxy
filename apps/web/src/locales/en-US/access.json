@@ -94,7 +94,7 @@
       },
       "models": {
         "name": "Run models",
-        "description": "Also create, change, start and stop pools and runtimes, apply profiles and send test requests. No commands, files or node changes."
+        "description": "Also manage pools and runtimes, apply profiles and send test requests. Runtimes can run arbitrary shell commands and use node secrets on Full control nodes."
       },
       "full": {
         "name": "Full access",
@@ -149,11 +149,11 @@
       },
       "runtimes": {
         "name": "Runtimes",
-        "description": "Create, change, start and stop runtimes; save, apply and delete profiles."
+        "description": "Create, change, start and stop runtimes; save, apply and delete profiles. Runtimes can run arbitrary shell commands and use node secrets on Full control nodes."
       },
       "nodes_manage": {
         "name": "Manage nodes",
-        "description": "Change nodes, delete offline nodes and manage node secrets."
+        "description": "Change nodes, delete offline nodes and manage node secrets. Metric commands can run arbitrary shell commands on Full control nodes."
       },
       "commands": {
         "name": "Commands",

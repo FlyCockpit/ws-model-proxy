@@ -94,7 +94,7 @@
       },
       "models": {
         "name": "Ejecutar modelos",
-        "description": "Además, crear, cambiar, iniciar y detener pools y runtimes, aplicar perfiles y enviar solicitudes de prueba. Sin comandos, archivos ni cambios en los nodos."
+        "description": "Además, administrar pools y runtimes, aplicar perfiles y enviar solicitudes de prueba. Los runtimes pueden ejecutar comandos arbitrarios de shell y usar secretos del nodo en nodos con Control total."
       },
       "full": {
         "name": "Acceso total",
@@ -149,11 +149,11 @@
       },
       "runtimes": {
         "name": "Runtimes",
-        "description": "Crear, cambiar, iniciar y detener runtimes; guardar, aplicar y eliminar perfiles."
+        "description": "Crear, cambiar, iniciar y detener runtimes; guardar, aplicar y eliminar perfiles. Los runtimes pueden ejecutar comandos arbitrarios de shell y usar secretos del nodo en nodos con Control total."
       },
       "nodes_manage": {
         "name": "Administrar nodos",
-        "description": "Cambiar nodos, eliminar nodos desconectados y administrar sus secretos."
+        "description": "Cambiar nodos, eliminar nodos desconectados y administrar sus secretos. Los comandos de métricas pueden ejecutar comandos arbitrarios de shell en nodos con Control total."
       },
       "commands": {
         "name": "Comandos",

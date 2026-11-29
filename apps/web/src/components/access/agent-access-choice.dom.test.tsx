@@ -66,6 +66,70 @@ async function mount(
 }
 
 describe("Agent access translations and node choices", () => {
+  const executionCopy = [
+    {
+      lang: "en-US",
+      shell: /arbitrary shell commands/,
+      secrets: /use node secrets/,
+      trust: /Full control nodes/,
+      metrics: /Metric commands/,
+      obsoletePromise: /No commands, files or node changes/,
+    },
+    {
+      lang: "es-MX",
+      shell: /comandos arbitrarios de shell/,
+      secrets: /usar secretos del nodo/,
+      trust: /nodos con Control total/,
+      metrics: /comandos de métricas/,
+      obsoletePromise: /Sin comandos, archivos ni cambios en los nodos/,
+    },
+  ] as const;
+
+  it.each(executionCopy)(
+    "discloses runtime execution and secrets beside Run models before expanding permissions in $lang",
+    async ({ lang, shell, secrets, trust, obsoletePromise }) => {
+      await mount(lang, undefined, { scopes: ["read"], nodeIds: null });
+      const copy = lang === "en-US" ? en : es;
+      const models = screen.getByRole("radio", { name: copy.agents.presets.models.name });
+      const descriptionId = models.getAttribute("aria-describedby");
+      const description = document.getElementById(descriptionId ?? "");
+      expect(description?.textContent).toMatch(shell);
+      expect(description?.textContent).toMatch(secrets);
+      expect(description?.textContent).toMatch(trust);
+      expect(description?.textContent).not.toMatch(obsoletePromise);
+      expect(description?.closest("details")).toBeNull();
+      expect(screen.getByText(copy.agents.scopesDetail).closest("details")?.open).toBe(false);
+    },
+  );
+
+  it.each(executionCopy)(
+    "discloses execution on runtime and node-management scopes within an OAuth ceiling in $lang",
+    async ({ lang, shell, secrets, trust, metrics }) => {
+      await mount(lang, undefined, { scopes: ["read"], nodeIds: null }, [
+        "read",
+        "runtimes",
+        "nodes:manage",
+      ]);
+      const copy = lang === "en-US" ? en : es;
+      await userEvent.setup().click(screen.getByText(copy.agents.scopesDetail));
+      expect(screen.getByText(copy.agents.scopesDetail).closest("details")?.open).toBe(true);
+      for (const key of ["runtimes", "nodes_manage"] as const) {
+        const scope = copy.agents.scopes[key];
+        const checkbox = screen.getByRole("checkbox", {
+          name: `${scope.name}${scope.description}`,
+        });
+        expect(checkbox.closest("label")?.textContent).toMatch(shell);
+        expect(checkbox.closest("label")?.textContent).toMatch(trust);
+      }
+      expect(screen.getByText(copy.agents.scopes.runtimes.description).textContent).toMatch(
+        secrets,
+      );
+      expect(screen.getByText(copy.agents.scopes.nodes_manage.description).textContent).toMatch(
+        metrics,
+      );
+    },
+  );
+
   it.each(["en-US", "es-MX"] as const)(
     "renders every scope label and description without raw keys in %s",
     async (lang) => {

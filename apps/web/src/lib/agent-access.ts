@@ -23,8 +23,8 @@ export const agentScopeLabelKey = {
 /**
  * Access presets, the quick path before the permission grid:
  * - `readOnly`: look, change nothing (always included `read`).
- * - `models`: run models: pools, runtimes (start/stop, profiles) and test requests, but nothing
- *   that acts on a node itself (no node changes, commands or files).
+ * - `models`: pools, runtimes (start/stop, profiles) and test requests. On Full control nodes,
+ *   runtimes can run arbitrary shell commands and bind node secrets, even without `commands`.
  * - `full`: every permission offered (all seven, or the ceiling an OAuth agent asked for).
  */
 export const AGENT_ACCESS_PRESETS = ["readOnly", "models", "full"] as const;

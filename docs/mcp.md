@@ -40,6 +40,12 @@ requests and metrics.
   agent already left on the node at Full control (a systemd user service, say).
   Host access has the daemon account's permissions, including access to its
   credentials and settings. If you distrust what an agent did, reinstall the node.
+- **Execution through other scopes.** On Full control nodes, `runtimes` can
+  execute arbitrary shell commands and bind node-local `WSMP_SECRET_*` secrets
+  to those commands; `nodes:manage` can configure metric commands that execute
+  arbitrary shell commands. Neither requires the `commands` scope. Runtime and
+  metric commands run with the daemon account's host permissions, including
+  file access, independently of the `files` scope and its allowed file roots.
 - **Notes.** Most writes take an optional `note` (1–500 characters);
   `node_command_queue_for_user` requires one, and the deletes,
   `runtime_start`, `runtime_stop` (except with `markStopped`), `profile_apply` and
@@ -936,6 +942,23 @@ requests to create or edit access without it are refused.
 | `commands` | `node_command_run`, `node_command_get`, `node_command_queue_for_user` |
 | `files` | `node_file_read`, `node_file_write`, `node_file_edit` |
 | `models:test` | `model_test` |
+
+Scopes select tools, not a sandbox for the code those tools can run. On Full
+control nodes, `runtimes` allows arbitrary shell commands in runtime definitions
+(including prepare, start, stop, status and health commands) and use of named
+node secrets through `launch.secrets` and address authentication or headers.
+An agent cannot retrieve stored secret values through the secret API, but code
+it runs with a bound secret can read and send that value. `nodes:manage` allows
+shell metric commands through `node_update.metricCommands`, as well as node
+changes, offline deletion and secret management. These execution paths do not
+require `commands` or `files`; the daemon account's host permissions apply.
+
+The **Run models** access preset grants `read`, `pools`, `runtimes` and
+`models:test`. It therefore includes runtime shell execution and node-secret
+use on Full control nodes, even though it does not grant the one-off command,
+file or node-management tools. Choose **Read only** to observe without changing
+anything, and restrict allowed nodes when granting execution access. Runtime
+presets are editable starting points, not command restrictions.
 
 ### Allowed nodes
 
