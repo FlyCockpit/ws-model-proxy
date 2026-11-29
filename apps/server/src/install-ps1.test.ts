@@ -90,12 +90,18 @@ describe("install.ps1 rendering", () => {
     expect(pinned).toContain(`$WsmpSourceArgs = @('--rev', '${REV}')`);
   });
 
-  it("downloads a target cargo-dist builds", () => {
+  it("downloads a target cargo-dist builds and matches the CLI MSRV", () => {
     const dist = readFileSync(
       join(import.meta.dirname, "../../../apps/cli/dist-workspace.toml"),
       "utf8",
     );
     expect(/^targets = \[(.*)\]$/m.exec(dist)?.[1] ?? "").toContain(`"${CLI_WINDOWS_TARGET}"`);
+    const cargo = readFileSync(join(import.meta.dirname, "../../../apps/cli/Cargo.toml"), "utf8");
+    const msrv = /^rust-version = "([^"]+)"$/m.exec(cargo)?.[1];
+    expect(msrv).toBeTruthy();
+    const text = windowsInstallScript(ORIGIN, { kind: "release", baseUrl: RELEASE });
+    expect(text).toContain(`install Rust ${msrv}+`);
+    expect(text).toContain(`Install Rust ${msrv} or newer`);
   });
 
   it("refuses to embed a value that could leave its quotes", () => {

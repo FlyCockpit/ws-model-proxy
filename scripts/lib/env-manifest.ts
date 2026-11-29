@@ -417,7 +417,7 @@ export const ENV_VARS: EnvVar[] = [
     example: "0123456789abcdef0123456789abcdef01234567",
     comment: [
       "Optional. The full 40-character commit /install.sh builds the wsmp CLI from (cargo install",
-      "--rev). Set, nodes always build that commit from source (Rust 1.88+ and a C toolchain),",
+      "--rev). Set, nodes always build that commit from source (Rust 1.89+ and a C toolchain),",
       "whatever WMP_CLI_RELEASE_BASE_URL says. Released versions do not need it.",
     ],
   },

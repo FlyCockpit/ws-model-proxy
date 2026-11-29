@@ -116,11 +116,25 @@ describe("install.sh rendering", () => {
     }
   });
 
-  it("matches the CLI version and the targets cargo-dist builds", () => {
+  it("matches the CLI version, MSRV, and the targets cargo-dist builds", () => {
     const cargo = readFileSync(join(repoRoot, "apps/cli/Cargo.toml"), "utf8");
     expect(cargo).toMatch(
       new RegExp(`^version = "${SERVER_VERSION.replaceAll(".", "\\.")}"$`, "m"),
     );
+    const msrv = /^rust-version = "([^"]+)"$/m.exec(cargo)?.[1];
+    expect(msrv).toBeTruthy();
+    const script = installScript(ORIGIN, { kind: "release", baseUrl: RELEASE });
+    expect(script).toContain(`install Rust ${msrv}+`);
+    expect(script).toContain(`Install Rust ${msrv} or newer`);
+    const envExample = readFileSync(join(repoRoot, ".env.example"), "utf8");
+    expect(envExample).toContain(`Rust ${msrv}+`);
+    for (const locale of ["en-US", "es-MX"]) {
+      const dashboard = JSON.parse(
+        readFileSync(join(repoRoot, `apps/web/src/locales/${locale}/dashboard.json`), "utf8"),
+      ) as { nodes: { add: { installsWhere: string; installsWhereWindows: string } } };
+      expect(dashboard.nodes.add.installsWhere).toContain(`Rust ${msrv}`);
+      expect(dashboard.nodes.add.installsWhereWindows).toContain(`Rust ${msrv}`);
+    }
     const dist = readFileSync(join(repoRoot, "apps/cli/dist-workspace.toml"), "utf8");
     const targets = /^targets = \[(.*)\]$/m.exec(dist)?.[1] ?? "";
     for (const target of CLI_RELEASE_TARGETS) expect(targets).toContain(`"${target}"`);

@@ -372,7 +372,7 @@ install_release() {
   binary="$tmp/wsmp-$target/wsmp"
   [ -f "$binary" ] && [ ! -L "$binary" ] || die "$archive does not contain wsmp-$target/wsmp."
   "$binary" --version >/dev/null 2>&1 ||
-    die "the downloaded wsmp does not run on this machine; install Rust 1.88+ and run: cargo install --git $WSMP_REPOSITORY ${sourceArgs} --locked wsmp"
+    die "the downloaded wsmp does not run on this machine; install Rust 1.89+ and run: cargo install --git $WSMP_REPOSITORY ${sourceArgs} --locked wsmp"
   [ ! -d "$dir/wsmp" ] || die "$dir/wsmp is a directory; remove it, then run this again."
   # Rename over the old binary: a running wsmp keeps its old file.
   chmod 755 "$binary" && mv -f "$binary" "$dir/wsmp" || die "could not install into $dir."
@@ -399,7 +399,7 @@ find_cargo() {
 install_source() {
   find_cargo
   command -v cargo >/dev/null 2>&1 ||
-    die "cargo is not installed. Install Rust 1.88 or newer from https://rustup.rs and a C compiler (cc), then run this again."
+    die "cargo is not installed. Install Rust 1.89 or newer from https://rustup.rs and a C compiler (cc), then run this again."
   say "building wsmp from $WSMP_REPOSITORY ($*) with cargo; this takes a few minutes..."
   cargo install --git "$WSMP_REPOSITORY" "$@" --locked --force wsmp
   installed="\${CARGO_INSTALL_ROOT:-$(cargo_home)}/bin/wsmp"
@@ -545,7 +545,7 @@ function Install-Release {
     $runs = $false
     try { & $binary --version *> $null; $runs = $LASTEXITCODE -eq 0 } catch { $runs = $false }
     if (-not $runs) {
-      throw "wsmp: the downloaded wsmp does not run on this machine; install Rust 1.88+ and run: cargo install --git $WsmpRepository ${sourceHint} --locked wsmp"
+      throw "wsmp: the downloaded wsmp does not run on this machine; install Rust 1.89+ and run: cargo install --git $WsmpRepository ${sourceHint} --locked wsmp"
     }
     $installed = Join-Path $dir 'wsmp.exe'
     if (Test-Path -LiteralPath $installed -PathType Container) {
@@ -571,7 +571,7 @@ function Install-Source {
     if (Test-Path -LiteralPath $candidate) { $cargo = $candidate }
   }
   if (-not $cargo) {
-    throw 'wsmp: cargo is not installed. Install Rust 1.88 or newer from https://rustup.rs (with the Visual Studio C++ build tools), then run this again.'
+    throw 'wsmp: cargo is not installed. Install Rust 1.89 or newer from https://rustup.rs (with the Visual Studio C++ build tools), then run this again.'
   }
   Say "building wsmp from $WsmpRepository ($($WsmpSourceArgs -join ' ')) with cargo; this takes a few minutes..."
   & $cargo install --git $WsmpRepository @WsmpSourceArgs --locked --force wsmp

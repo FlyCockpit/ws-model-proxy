@@ -532,7 +532,7 @@ shows the command to run on the node, and `wsmp update` there still works.
    or reconnect does not roll back a good build. The rollback job is a persistent systemd user timer and service
    (`wsmp-update-deadman.{timer,service}`, beside the relay's unit) on Linux and WSL, a
    LaunchAgent (`com.flycockpit.wsmp.update-deadman`) on macOS, and a scheduled task
-   (`wsmp-update-deadman-<user>`) on Windows. It survives a reboot during the trial; the new
+   (`wsmp-update-deadman-<SID>`) on Windows. It survives a reboot during the trial; the new
    build then gets a full window from the boot to confirm before it is rolled back. A run of the
    job that fails (the relay service did not restart after the rollback, after three tries, or the
    rollback could not be recorded) exits nonzero and keeps the job, which runs again: a minute
