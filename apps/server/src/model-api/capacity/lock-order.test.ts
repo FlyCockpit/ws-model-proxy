@@ -272,6 +272,8 @@ const GRAPH_WRITERS: Record<string, string> = {
   "packages/api/src/lib/needs-you-mail.ts":
     "H status: the needs-you e-mail marker and failure count on an instance (unfenced status columns), one compare-and-set statement per row",
   "packages/auth/src/proved-email.ts": "user mailbox proof after verify-email (unfenced column)",
+  "packages/auth/src/impersonation-actor-fence.ts":
+    "user role rewritten to itself (unfenced column, no value change) in the impersonation session insert's own transaction; the owner row FOR SHARE and this rewrite are taken in database id order; no fence, no graph row",
   "packages/auth/src/credential-revocation.ts":
     "M: standing credential revocation (including API keys) under the user's owner fence, before session and credential writes; no later fence or hot-path row",
   "packages/auth/src/password-reset-links.ts":
@@ -338,12 +340,14 @@ const REVIEWED_SHARE_LOCKS: Record<string, string> = {
     "E0 send claim, last lock: the sorted requester, pool owner and payer rows catch unfenced Better Auth bans. A ban writer updates one user row and takes nothing afterwards; deletion writers hold an owner fence the claim already holds. No fence or row is taken after it.",
   "apps/server/src/model-api/local-send.ts:user.FOR SHARE":
     "Sorted user SHARE locks after graph owner/target-policy fences and graph rows catch unfenced Better Auth one-user bans. Ban writer updates one user and takes no inference row afterwards. Deletion writers share owner fences, and pool-before-user order matches deletion. No later fence/graph row acquisition.",
+  "packages/auth/src/impersonation-actor-fence.ts:user.FOR SHARE":
+    "Impersonation session insert (auth impersonation-actor-fence.ts): its own short transaction takes the owner row FOR SHARE and rewrites the actor row, both in ORDER BY id order like the other sorted user lockers, then inserts the session. It holds and takes no fence and no graph row, so a wait on a ban, role or deletion writer (one user row each) closes no cycle.",
   "packages/db/prisma/schema-hardening.sql:user.FOR SHARE":
-    "session_refuse_deleting_user (DEL-STATE commit point): a BEFORE INSERT ON session trigger. The session inserter holds no fence and takes none afterwards (a single-statement insert, or sign-up's transaction on a brand-new user row), so its wait on a mark, the user delete's row lock or a user writer closes no cycle.",
+    "session_refuse_deleting_user (DEL-STATE commit point): a BEFORE INSERT ON session trigger. The session inserter holds no fence and takes none afterwards (a single-statement insert, sign-up's transaction on a brand-new user row, or the impersonation insert's transaction, which already holds both user rows), so its wait on a mark, the user delete's row lock or a user writer closes no cycle.",
   "packages/db/prisma/migrations/0_init/migration.sql:user.FOR SHARE":
-    "session_refuse_deleting_user (DEL-STATE commit point): a BEFORE INSERT ON session trigger. The session inserter holds no fence and takes none afterwards (a single-statement insert, or sign-up's transaction on a brand-new user row), so its wait on a mark, the user delete's row lock or a user writer closes no cycle.",
+    "session_refuse_deleting_user (DEL-STATE commit point): a BEFORE INSERT ON session trigger. The session inserter holds no fence and takes none afterwards (a single-statement insert, sign-up's transaction on a brand-new user row, or the impersonation insert's transaction, which already holds both user rows), so its wait on a mark, the user delete's row lock or a user writer closes no cycle.",
   "packages/db/prisma/migrations/20261112000000_upgrade_to_1_0_0/migration.sql:user.FOR SHARE":
-    "session_refuse_deleting_user (DEL-STATE commit point): a BEFORE INSERT ON session trigger. The session inserter holds no fence and takes none afterwards (a single-statement insert, or sign-up's transaction on a brand-new user row), so its wait on a mark, the user delete's row lock or a user writer closes no cycle.",
+    "session_refuse_deleting_user (DEL-STATE commit point): a BEFORE INSERT ON session trigger. The session inserter holds no fence and takes none afterwards (a single-statement insert, sign-up's transaction on a brand-new user row, or the impersonation insert's transaction, which already holds both user rows), so its wait on a mark, the user delete's row lock or a user writer closes no cycle.",
   "packages/db/src/parent-deletion.ts:user.FOR SHARE":
     "lockUserDeletionOwner (F2-03): the first lock of a user-deletion drain batch, on its deletion generation. The batch takes no fence; afterwards it takes only history rows with SKIP LOCKED and their H-internal cascades, every lock wait bounded by a transaction-local lock_timeout and every statement by a transaction-local statement_timeout. It never waits on a fence or a graph row, so the user delete (fences, then this row FOR UPDATE) waiting for it closes no cycle; abandon, restore and a new mark wait for the batch and then withdraw the generation.",
 };

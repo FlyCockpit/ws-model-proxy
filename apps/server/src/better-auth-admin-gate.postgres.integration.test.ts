@@ -268,6 +268,246 @@ integration("saved admin restoration (Better Auth + PostgreSQL)", () => {
     },
   );
 
+  async function signedIn(user: { email: string }) {
+    const jar: Jar = new Map();
+    const signin = await request("/sign-in/email", jar, { email: user.email, password });
+    expect(signin.status).toBe(200);
+    apply(jar, signin);
+    return { jar, current: await session(jar) };
+  }
+  async function managerClient() {
+    const manager = await fixture("admin");
+    const { current } = await signedIn(manager);
+    const { usersRouter } = await import("../../../packages/api/src/routers/users");
+    return createRouterClient(usersRouter, {
+      context: {
+        session: current,
+        auth: {
+          kind: "cookie_session",
+          userId: manager.id,
+          sessionId: current.session.id,
+          csrfVerified: true,
+        },
+      },
+    });
+  }
+  type Client = Awaited<ReturnType<typeof managerClient>>;
+  const revokeActor = (client: Client, operation: "archive" | "remove" | "setRole", id: string) =>
+    operation === "setRole"
+      ? client.setRole({ userId: id, role: "user" })
+      : client[operation]({ userId: id });
+  const lockWaiters = async () =>
+    (
+      await fixtures.$queryRaw<{ n: number }[]>`
+        SELECT count(*)::int AS n FROM pg_stat_activity
+        WHERE datname = current_database() AND wait_event_type = 'Lock'`
+    )[0]?.n ?? 0;
+  async function until(condition: () => Promise<boolean>, what: string) {
+    const deadline = Date.now() + 10_000;
+    while (!(await condition())) {
+      if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  }
+  async function unchangedActor(id: string) {
+    expect(
+      await fixtures.user.findUniqueOrThrow({
+        where: { id },
+        select: { role: true, banned: true, deletionRequestedAt: true },
+      }),
+    ).toEqual({ role: "admin", banned: null, deletionRequestedAt: null });
+  }
+  /** The impersonation the actor started is gone and its cookie is anonymous. */
+  async function noImpersonationLeft(actorId: string, jar: Jar) {
+    expect(await fixtures.session.count({ where: { impersonatedBy: actorId } })).toBe(0);
+    const current = await auth.api.getSession({ headers: new Headers({ cookie: cookies(jar) }) });
+    expect(current?.session.impersonatedBy ?? null).toBeNull();
+  }
+
+  // Better Auth has authorized the actor but not yet inserted the session when
+  // the revocation commits: the insertion must see the actor's new state.
+  it.each(["archive", "remove", "setRole"] as const)(
+    "users.%s refuses an impersonation authorized before it but inserted after",
+    async (operation) => {
+      const actor = await fixture("admin");
+      const target = await fixture();
+      const { jar } = await signedIn(actor);
+      const client = await managerClient();
+      const adapter = (await auth.$context).internalAdapter;
+      const createSession = adapter.createSession;
+      let paused!: () => void;
+      const reachedInsert = new Promise<void>((resolve) => {
+        paused = resolve;
+      });
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let pending: Promise<Response> | undefined;
+      try {
+        adapter.createSession = async function (...args) {
+          if (args[2]?.impersonatedBy === actor.id) {
+            paused();
+            await released;
+          }
+          return Reflect.apply(createSession, this, args);
+        };
+        pending = Promise.resolve(request("/admin/impersonate-user", jar, { userId: target.id }));
+        await Promise.race([
+          reachedInsert,
+          pending.then(() => {
+            throw new Error("impersonation ended before its session insertion");
+          }),
+        ]);
+        await revokeActor(client, operation, actor.id);
+        release();
+        const response = await pending;
+        expect([401, 403]).toContain(response.status);
+        apply(jar, response);
+        await noImpersonationLeft(actor.id, jar);
+      } finally {
+        release();
+        adapter.createSession = createSession;
+        await pending;
+      }
+    },
+  );
+
+  // The insertion commits after the revocation took its snapshot but before
+  // it writes the actor row (held here FOR SHARE to open that window): the
+  // revocation must not commit while missing the new session.
+  it.each(["archive", "remove", "setRole"] as const)(
+    "users.%s does not miss an impersonation committed inside its snapshot window",
+    async (operation) => {
+      const actor = await fixture("admin");
+      const target = await fixture();
+      const { jar } = await signedIn(actor);
+      const client = await managerClient();
+      const baseline = await lockWaiters();
+      let held!: () => void;
+      const holding = new Promise<void>((resolve) => {
+        held = resolve;
+      });
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const holder = fixtures.$transaction(
+        async (tx) => {
+          await tx.$executeRaw`SELECT id FROM "user" WHERE id = ${actor.id} FOR SHARE`;
+          held();
+          await released;
+        },
+        { timeout: 30_000 },
+      );
+      let revocation: Promise<unknown> | undefined;
+      let impersonation: Promise<Response> | undefined;
+      try {
+        await holding;
+        revocation = revokeActor(client, operation, actor.id).then(
+          () => "revoked",
+          (error: unknown) => error,
+        );
+        await until(async () => (await lockWaiters()) > baseline, "the revocation to wait");
+        let settled = false;
+        impersonation = Promise.resolve(
+          request("/admin/impersonate-user", jar, { userId: target.id }),
+        );
+        void impersonation.finally(() => {
+          settled = true;
+        });
+        await until(
+          async () => settled || (await lockWaiters()) > baseline + 1,
+          "the impersonation to finish or wait",
+        );
+        release();
+        await holder;
+        const outcome = await revocation;
+        const response = await impersonation;
+        apply(jar, response);
+        // The revocation queued on the actor row first, so it commits and the
+        // insertion's fence then reads the revoked actor.
+        expect(outcome).toBe("revoked");
+        expect(response.status).toBe(403);
+        await noImpersonationLeft(actor.id, jar);
+      } finally {
+        release();
+        await Promise.allSettled([holder, revocation, impersonation].filter(Boolean));
+      }
+    },
+  );
+
+  // The insertion took its fence first and commits after the revocation's
+  // snapshot (its INSERT waits here on an uncommitted row with the same
+  // token): the revocation must refuse (CONFLICT) rather than miss it.
+  it.each(["archive", "remove", "setRole"] as const)(
+    "users.%s refuses when a fenced impersonation commits after its snapshot",
+    async (operation) => {
+      const actor = await fixture("admin");
+      const target = await fixture();
+      const { current } = await signedIn(actor);
+      const client = await managerClient();
+      const baseline = await lockWaiters();
+      const token = randomUUID();
+      const expiresAt = new Date(Date.now() + 600_000);
+      let held!: () => void;
+      const holding = new Promise<void>((resolve) => {
+        held = resolve;
+      });
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const holder = fixtures
+        .$transaction(
+          async (tx) => {
+            await tx.session.create({
+              data: { userId: target.id, token, expiresAt },
+              select: { id: true },
+            });
+            held();
+            await released;
+            throw new Error("roll back the placeholder");
+          },
+          { timeout: 30_000 },
+        )
+        .catch(() => undefined);
+      const { createCredentialSetupAdapter } = await import(
+        "../../../packages/auth/src/credential-setup-adapter"
+      );
+      const adapter = createCredentialSetupAdapter()({});
+      let insertion: Promise<{ id: string }> | undefined;
+      let revocation: Promise<unknown> | undefined;
+      try {
+        await holding;
+        insertion = adapter.create<Record<string, unknown>, { id: string }>({
+          model: "session",
+          data: { userId: target.id, impersonatedBy: actor.id, token, expiresAt },
+        });
+        void insertion.catch(() => undefined);
+        await until(async () => (await lockWaiters()) > baseline, "the insertion to wait");
+        revocation = revokeActor(client, operation, actor.id).then(
+          () => "revoked",
+          (error: unknown) => error,
+        );
+        await until(async () => (await lockWaiters()) > baseline + 1, "the revocation to wait");
+        release();
+        await holder;
+        const inserted = await insertion;
+        expect(await revocation).toMatchObject({ code: "CONFLICT" });
+        await unchangedActor(actor.id);
+        // Nothing was revoked, so the actor's sessions stand.
+        expect(await fixtures.session.findUnique({ where: { id: inserted.id } })).not.toBeNull();
+        expect(
+          await fixtures.session.findUnique({ where: { id: current.session.id } }),
+        ).not.toBeNull();
+      } finally {
+        release();
+        await Promise.allSettled([holder, insertion, revocation].filter(Boolean));
+      }
+    },
+  );
+
   it("filters a still-valid archived cookie on OpenAPI and charges active callers by user", async () => {
     const user = await fixture();
     const jar: Jar = new Map();

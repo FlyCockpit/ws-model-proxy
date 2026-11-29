@@ -4,7 +4,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const db = vi.hoisted(() => ({
   user: { findFirst: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
   verification: { findMany: vi.fn(), deleteMany: vi.fn() },
+  session: { create: vi.fn() },
   $executeRaw: vi.fn(),
+  $queryRaw: vi.fn(),
   $transaction: vi.fn(),
 }));
 vi.mock("@ws-model-proxy/db", () => ({ default: db }));
@@ -20,6 +22,18 @@ const adapter = createCredentialSetupAdapter()({});
 type Selector = Parameters<typeof adapter.update>[0]["where"][number];
 const user = { id: "InviteA", email: "InviteA@example.test", emailVerified: true };
 
+/** The impersonation fence's two reads: id order, then the rewritten actor row. */
+function actorRow(actor: { role: string }, onFence?: () => void) {
+  db.$queryRaw.mockImplementation(async (...call: unknown[]) => {
+    if ((call[0] as TemplateStringsArray).join("?").includes("ORDER BY id"))
+      return [{ id: "actor" }, { id: "target" }];
+    onFence?.();
+    return [
+      { emailVerified: true, banned: null, banExpires: null, deletionRequestedAt: null, ...actor },
+    ];
+  });
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   db.user.findFirst.mockResolvedValue(user);
@@ -28,6 +42,11 @@ beforeEach(() => {
   db.verification.findMany.mockResolvedValue([]);
   db.verification.deleteMany.mockResolvedValue({ count: 0 });
   db.$executeRaw.mockResolvedValue(1);
+  actorRow({ role: "admin" });
+  db.session.create.mockImplementation(async ({ data }: { data: object }) => ({
+    id: "s1",
+    ...data,
+  }));
   db.$transaction.mockImplementation(async (run: (tx: typeof db) => Promise<unknown>) => run(db));
 });
 
@@ -101,4 +120,45 @@ describe.each(["update", "updateMany"] as const)("activation %s selectors", (met
       expect(db.verification.deleteMany).toHaveBeenCalled();
     },
   );
+});
+
+describe("impersonation session insertion", () => {
+  const session = (extra: Record<string, unknown> = {}) =>
+    adapter.create({
+      model: "session",
+      data: { userId: "target", token: "t", expiresAt: new Date(0), ...extra },
+    });
+
+  it("inserts an ordinary session directly, outside any transaction", async () => {
+    await session();
+    expect(db.session.create).toHaveBeenCalledOnce();
+    expect(db.$transaction).not.toHaveBeenCalled();
+    expect(db.$queryRaw).not.toHaveBeenCalled();
+  });
+
+  it("fences the actor in the inserting transaction, before the insert", async () => {
+    const order: string[] = [];
+    db.$transaction.mockImplementation(async (run: (tx: typeof db) => Promise<unknown>) => {
+      order.push("begin");
+      const result = await run(db);
+      order.push("commit");
+      return result;
+    });
+    actorRow({ role: "admin" }, () => order.push("fence"));
+    db.session.create.mockImplementation(async ({ data }: { data: object }) => {
+      order.push("insert");
+      return { id: "s1", ...data };
+    });
+    await session({ impersonatedBy: "actor" });
+    expect(order).toEqual(["begin", "fence", "insert", "commit"]);
+    expect(db.$queryRaw.mock.calls[1]?.[1]).toBe("actor");
+  });
+
+  it("refuses without inserting when the actor is no longer an admin", async () => {
+    actorRow({ role: "user" });
+    await expect(session({ impersonatedBy: "actor" })).rejects.toMatchObject({
+      statusCode: 403,
+    });
+    expect(db.session.create).not.toHaveBeenCalled();
+  });
 });

@@ -45,6 +45,8 @@ Email/password sign-in fingerprints the stored credential before Better Auth ver
 
 Only exact `POST /api/auth/admin/stop-impersonating` checks the original actor rather than the current target. It requires a live impersonated target session and exactly one unquoted, signed saved-admin cookie naming an existing, unexpired, non-impersonated session owned by that target session's `impersonatedBy`. The saved actor is loaded fresh and must satisfy verified-admin, forced-2FA, ban and pending-deletion rules. The target's role and lifecycle cannot authorize or veto the return. Every other admin path and method keeps the strict active-admin gate and the existing oRPC-only access-change restrictions. Better Auth receives the original request and retains its origin/CSRF, expected-identity and restoration handling.
 
+An impersonation that passed the admin check races `users.setRole`, `users.archive` and `users.remove` of its actor safely in both orders. If the revocation commits first, the insertion re-reads the actor in its own transaction and is refused with 403. If the insertion commits first, the revocation's Serializable snapshot either sees and deletes the new session or fails on the actor row the insertion rewrote, with a retryable conflict and no change.
+
 The pinned Better Auth 1.7.18 session-creation inventory is:
 
 | Source / path | Required authority |
@@ -54,7 +56,7 @@ The pinned Better Auth 1.7.18 session-creation inventory is:
 | `api/routes/update-user.mjs:177`, `/change-password` | Password-write lock with a live-session recheck inside it |
 | `plugins/two-factor/index.mjs:174,198,283`, enable/disable; `totp/index.mjs:175`, `otp/index.mjs:196`, authenticated verification | Live parent row before and after insertion |
 | `plugins/two-factor/verify-two-factor.mjs:33`, `/two-factor/verify-totp`, `/verify-otp`, `/verify-backup-code` | Live parent, or the password step's challenge fingerprint |
-| `plugins/admin/routes.mjs:605`, `/admin/impersonate-user` | Live acting-admin parent before and after insertion; existing permission/read-only restrictions remain |
+| `plugins/admin/routes.mjs:605`, `/admin/impersonate-user` | Live acting-admin parent before and after insertion; the actor is re-read as a live verified admin inside the inserting transaction, after rewriting its `user` row (`impersonation-actor-fence.ts`); existing permission/read-only restrictions remain |
 | `api/routes/email-verification.mjs:292` | Unreachable: `autoSignInAfterVerification` is not enabled; parentless mint refused |
 | `oauth2/link-account.mjs:358`, social/callback paths | Unreachable: no social/IdP provider is configured; no blanket callback exemption |
 

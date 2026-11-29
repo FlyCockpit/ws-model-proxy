@@ -174,9 +174,13 @@
  * (schema-hardening.sql) reads the session owner's `user` row FOR SHARE on
  * every session INSERT (DEL-STATE commit point), and for an impersonation
  * session (Better Auth `impersonatedBy`) then the impersonating admin's
- * `user` row FOR SHARE too (IMP-MARK), owner first. A session inserter holds
- * no fence or row lock and takes none afterwards, so its waits (on a deletion
- * mark, the user delete's row lock or another user writer) close no cycle.
+ * `user` row FOR SHARE too (IMP-MARK), owner first. An ordinary session
+ * inserter holds no fence or row lock and takes none afterwards, so its waits
+ * (on a deletion mark, the user delete's row lock or another user writer)
+ * close no cycle. An impersonation inserter (auth impersonation-actor-fence.ts)
+ * first takes both rows itself in id order, the owner FOR SHARE and the actor
+ * by a no-op UPDATE, so two inserters wait on each other in one order; the
+ * trigger then re-reads rows it already holds.
  * The two reads are FOR SHARE on user rows: they never conflict with each
  * other, and each user writer they can wait on (the mark, the user delete,
  * an abandon, a ban or role write) writes one user row and never waits on a

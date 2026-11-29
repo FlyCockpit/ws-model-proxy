@@ -29,6 +29,7 @@ import { resolveAuthLogCall } from "./auth-logger-bridge";
 import { passwordChangeRevocationTarget, revokeUserCredentials } from "./credential-revocation";
 import { createCredentialSetupAdapter } from "./credential-setup-adapter";
 import { refuseUnexpectedIdentity } from "./expected-identity";
+import { refuseImpersonationByInactiveAdmin } from "./impersonation-actor-fence";
 import { refuseImpersonatedAuthWrite } from "./impersonation-read-only";
 import { isUserBanned } from "./is-user-banned";
 import { resolveMcpPlugins } from "./mcp-plugins";
@@ -553,6 +554,7 @@ export const auth = betterAuth({
       create: {
         before: async (session, context) => {
           await refuseSessionForDeletingUser(session);
+          await refuseImpersonationByInactiveAdmin(session);
           await fencePasswordSessionBefore(session, context);
         },
         after: async (session, context) => {

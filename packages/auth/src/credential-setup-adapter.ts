@@ -4,6 +4,7 @@ import { BASE_ERROR_CODES, type BetterAuthOptions } from "better-auth";
 import { prismaAdapter } from "better-auth/adapters/prisma";
 import { APIError } from "better-auth/api";
 import { lockCredentialSetup, RESET_PASSWORD_IDENTIFIER_PREFIX } from "./credential-setup-lock.js";
+import { fenceImpersonationInsert } from "./impersonation-actor-fence.js";
 import { withLockSlot } from "./lock-slots.js";
 import { admitResetSpend, deleteResetLinks } from "./password-reset-links.js";
 import {
@@ -111,6 +112,26 @@ export function createCredentialSetupAdapter(database = prisma) {
             }
           }
           return inner.consumeOne(args);
+        },
+        // An impersonation session is inserted in its own short transaction behind the actor
+        // fence (impersonation-actor-fence.ts). Every other insert is unchanged.
+        create: async (args) => {
+          const { userId, impersonatedBy } = args.data;
+          if (
+            args.model.toLowerCase() !== "session" ||
+            typeof impersonatedBy !== "string" ||
+            typeof userId !== "string"
+          )
+            return inner.create(args);
+          const fenced = { userId, impersonatedBy };
+          if (tx) {
+            await fenceImpersonationInsert(tx, fenced);
+            return inner.create(args);
+          }
+          return database.$transaction(async (client) => {
+            await fenceImpersonationInsert(client, fenced);
+            return make(client).create(args);
+          });
         },
         update: async <T>(args: Parameters<Adapter["update"]>[0]): Promise<T | null> => {
           if (args.model.toLowerCase() !== "user" || args.update.emailVerified !== true)

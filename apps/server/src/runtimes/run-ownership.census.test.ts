@@ -933,6 +933,10 @@ const SQL_ELSEWHERE: Record<string, [number, string]> = {
     1,
     "Per-user password-write advisory lock for credential activation; no run table.",
   ],
+  "packages/auth/src/impersonation-actor-fence.ts | raw-other": [
+    3,
+    "Impersonation session insert fence: the two user rows' id order, the owner row FOR SHARE and the actor row's no-op rewrite; no run table.",
+  ],
   "packages/auth/src/password-pepper-store.ts | raw-other": [
     2,
     "One pg_advisory_xact_lock(hashtext('password-pepper')) in each of startup sync and owner-run recovery; both read and update account passwords, never run tables.",
