@@ -363,3 +363,16 @@ step, never a stack trace or a file excerpt. Every browser session is named
 `<BROWSER_CHECK_SESSION_PREFIX><check>-<pid>`, so concurrent checkouts never share one. WMP has
 no public footer, so the template's long-page footer rule in the shell-loading check does not
 apply.
+
+`pnpm check:locale-hydration --url <app>` uses the same browser plumbing against a production
+build, without an account. It hard-loads every ordered pair of supported `/<locale>/login` URLs
+at 1280×800 and 390×844, keeping storage and the browser cache between loads. It waits for
+`#email` and fails on console errors, uncaught errors, rejected promises, or a wrong document
+language. Run it after locale or shell changes. Its recorder and navigation matrix have unit
+coverage (`pnpm check:locale-hydration:test`).
+
+The SPA pending shell renders on the server and hydrates in the browser before the app loads.
+Its translated skip link and loading status use the route locale explicitly; `nav` and `common`
+are eager in every locale so lazy chunk timing cannot change the first render. All remaining
+non-default namespaces stay lazy. Never use the browser singleton's detected language alone
+for text in this server-rendered shell.

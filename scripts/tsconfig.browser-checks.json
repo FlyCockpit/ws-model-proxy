@@ -10,6 +10,8 @@
     "check-layout.ts",
     "check-layout.test.ts",
     "check-shell-loading.ts",
-    "check-shell-loading.test.ts"
+    "check-shell-loading.test.ts",
+    "check-locale-hydration.ts",
+    "check-locale-hydration.test.ts"
   ]
 }

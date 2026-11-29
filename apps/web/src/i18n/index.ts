@@ -14,29 +14,34 @@ import { installZodErrorMap } from "./zod";
 type ResourceBundle = Record<string, unknown>;
 type ResourceTree = Record<string, Record<string, ResourceBundle>>;
 
-// Only the default locale is bundled eagerly. Keeping it in the initial bundle
-// means first paint and the synchronous Zod error-map install (below) never
-// wait on a network round-trip, and the `fallbackLng` always has its strings
-// on hand. Every OTHER locale is split into its own chunk and fetched on
-// demand by `loadLocale()` — so adding a language costs nothing in the base
-// bundle.
+// The SSR pending shell renders nav + common text before lazy locale chunks
+// arrive. These namespaces must be available synchronously in every locale:
+// its first client render must match the server regardless of chunk timing.
+// The default locale also supplies every namespace for fallback and Zod.
+// Other namespaces in non-default locales stay lazy via loadLocale().
 //
 // `import.meta.glob` needs a *static* pattern, so the eager glob hardcodes the
 // default-locale folder. If you change DEFAULT_LOCALE you must update this glob
 // (the dev-time assert below will flag the mismatch).
-const eagerDefaultModules = import.meta.glob("../locales/en-US/*.json", {
-  eager: true,
-  import: "default",
-}) as Record<string, ResourceBundle>;
+const eagerModules = import.meta.glob(
+  ["../locales/en-US/*.json", "../locales/*/nav.json", "../locales/*/common.json"],
+  { eager: true, import: "default" },
+) as Record<string, ResourceBundle>;
 
 // Lazy loaders for non-default locales. Each entry is a
 // `() => import("../locales/<locale>/<ns>.json")` that the bundler emits as a
 // separate chunk; nothing here ships in the base bundle. The negative glob must
-// stay aligned with `eagerDefaultModules` above — including the default locale
-// in both globs makes Vite warn that the dynamic import is ineffective.
-const lazyLocaleModules = import.meta.glob(["../locales/*/*.json", "!../locales/en-US/*.json"], {
-  import: "default",
-}) as Record<string, () => Promise<ResourceBundle>>;
+// stay aligned with `eagerModules` above so an eager namespace is never also
+// dynamically imported.
+const lazyLocaleModules = import.meta.glob(
+  [
+    "../locales/*/*.json",
+    "!../locales/en-US/*.json",
+    "!../locales/*/nav.json",
+    "!../locales/*/common.json",
+  ],
+  { import: "default" },
+) as Record<string, () => Promise<ResourceBundle>>;
 
 if (import.meta.env.DEV && DEFAULT_LOCALE !== "en-US") {
   console.warn(
@@ -53,7 +58,7 @@ function parseLocalePath(path: string): { locale: string; ns: string } | undefin
 
 function buildEagerResources(): ResourceTree {
   const out: ResourceTree = {};
-  for (const [path, mod] of Object.entries(eagerDefaultModules)) {
+  for (const [path, mod] of Object.entries(eagerModules)) {
     const parsed = parseLocalePath(path);
     if (!parsed) continue;
     out[parsed.locale] ??= {};
@@ -64,9 +69,9 @@ function buildEagerResources(): ResourceTree {
 
 const resources = buildEagerResources();
 
-// Locales whose bundles are already registered with i18next. Seeded with every
-// eagerly-bundled locale so we never re-fetch the default.
-const loadedLocales = new Set<string>(Object.keys(resources));
+// Only the default locale starts with ALL namespaces. The eager shell
+// namespaces must not make a non-default locale skip its remaining bundles.
+const loadedLocales = new Set<string>([DEFAULT_LOCALE]);
 
 /**
  * Fetch and register a locale's namespace bundles on demand. Idempotent and

@@ -55,10 +55,12 @@ export function shellPartsOf(pathname: string): { sidebar: boolean; bottomNav: b
  * right too: the inline theme script has set it before this paints.
  */
 export function ShellSkeleton() {
-  const { t } = useTranslation("nav");
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const segment = pathname.split("/")[1];
   const lang = isSupportedLocale(segment) ? segment : DEFAULT_LOCALE;
+  // SSR has no browser detector; the browser singleton may already be in a
+  // different language. Render the pending document from its URL in both.
+  const { t } = useTranslation("nav", { lng: lang });
   const parts = shellPartsOf(pathname);
   const page = pathname.split("/")[2] ?? "";
   const authPage = isSupportedLocale(segment) && AUTH_PAGES.has(page);
