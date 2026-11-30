@@ -3,7 +3,7 @@
 Notable changes are recorded here in [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 style. See [release notes](docs/release-notes/) for the 0.4.x history.
 
-## [1.0.0] - Unreleased
+## [1.0.0] - 2026-11-30
 
 ### Breaking
 
@@ -84,8 +84,8 @@ style. See [release notes](docs/release-notes/) for the 0.4.x history.
   tighten it; such directories stay on the `PATH` so engines are still found. World-writable
   directories are still left off.
 - Update Better Auth to 1.7.18 for GHSA-fvxx-76fc-893x and GHSA-9hm7-xhfp-cx58.
-- Update Hono to 4.13.18 for GHSA-39q9-qp46-w8xg (`bodyLimit()` memory exhaustion on chunked bodies) and apply dependency overrides for vulnerable transitive packages.
-- Update Vite to 8.3.8 (Rolldown 1.2.18) for GHSA-p4f5-76q4-ffq7, which affects the network-exposed dev server only.
+- Update Hono to 4.13.21 for GHSA-39q9-qp46-w8xg (`bodyLimit()` memory exhaustion on chunked bodies) and apply dependency overrides for vulnerable transitive packages.
+- Update Vite to 8.3.8 (Rolldown 1.2.19) for GHSA-p4f5-76q4-ffq7, which affects the network-exposed dev server only.
 - The app image is pinned to Node.js 26.13.1 (the 2026-11 security release) by digest.
 - Forced two-factor enrollment now also applies to media upload and signing and to the pool member test.
 - A sign-in racing an account ban or archival can no longer keep a session.
