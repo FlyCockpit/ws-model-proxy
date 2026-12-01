@@ -18,7 +18,7 @@ name: ws-model-proxy-dev
 
 services:
   postgres:
-    image: postgres:17
+    image: postgres:19
     container_name: ws-model-proxy-dev-postgres
     environment:
       POSTGRES_DB: ws-model-proxy
