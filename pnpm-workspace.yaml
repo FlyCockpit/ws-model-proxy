@@ -99,10 +99,10 @@ allowBuilds:
 # Catalog: single-version deps shared across workspace packages.
 # Bump shared dependency versions here, not in individual package.json files.
 catalog:
-  "@fastify/busboy": 3.2.5
+  "@fastify/busboy": 3.2.6
   # Off-site pre-migration / scheduled backups (scripts/backup/s3.mjs, BACKUP_S3_*).
   # A root dependency so the image's prod install (--include-workspace-root) ships it.
-  "@aws-sdk/client-s3": ^3.1175.0
+  "@aws-sdk/client-s3": ^3.1176.0
   dotenv: ^18.0.10
   zod: ^4.6.7
   "@types/node": ^26.6.6
@@ -123,21 +123,21 @@ catalog:
   # plugin types resolve to a single copy. 1.7.18 fixes GHSA-fvxx-76fc-893x and
   # GHSA-9hm7-xhfp-cx58 (carved out of the release-age gate above until it ages
   # in); bump the whole family together.
-  better-auth: 1.7.18
-  "@better-auth/oauth-provider": 1.7.18
-  "@better-auth/mcp": 1.7.18
-  "@better-auth/cimd": 1.7.18
+  better-auth: 1.7.28
+  "@better-auth/oauth-provider": 1.7.28
+  "@better-auth/mcp": 1.7.28
+  "@better-auth/cimd": 1.7.28
   # MCP SDK v2 (server transport). Exact pin: the handler/auth-adapter API
   # surface is versioned with the protocol; bump deliberately.
   "@modelcontextprotocol/server": 2.4.0
-  lucide-react: ^1.78.0
+  lucide-react: ^1.79.0
   next-themes: ^0.4.6
   react: ^19.3.1
   react-dom: ^19.3.1
   # Required recharts peer; keep aligned with react.
   react-is: ^19.3.1
   # shadcn chart component (packages/ui/src/components/chart.tsx).
-  recharts: ^3.11.0
+  recharts: ^3.11.1
   # Test page chat answers (apps/web/src/components/test/chat-markdown.tsx).
   # Exact pins; raw HTML stays off (no rehype-raw).
   react-markdown: 10.1.0
@@ -148,7 +148,7 @@ catalog:
   "@types/react": ^19.3.0
   "@types/react-dom": ^19.3.0
   "@testing-library/react": 16.3.3
-  "@testing-library/user-event": 14.6.8
+  "@testing-library/user-event": 14.6.13
   tailwindcss: ^4.3.5
   # Keep on the same release as tailwindcss.
   "@tailwindcss/vite": ^4.3.5
@@ -171,12 +171,12 @@ catalog:
   nodemailer: ^10.6.1
   "@types/nodemailer": ^8.0.2
   tsdown: ^0.23.7
-  i18next: ^27.2.5
-  jsdom: 31.0.0
+  i18next: ^27.2.7
+  jsdom: 31.0.1
   react-i18next: ^18.0.3
   i18next-browser-languagedetector: ^8.3.1
-  openai: ^7.62.0
-  "@anthropic-ai/sdk": ^1.12.0
+  openai: ^7.63.0
+  "@anthropic-ai/sdk": ^1.13.0
   "qrcode.react": ^4.2.0
   "@fontsource-variable/inter": ^5.3.0
   # xterm.js 6 plus the fit and web-links addons published for that line.
