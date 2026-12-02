@@ -2598,6 +2598,8 @@ describe("useTerminalSessions terminal tickets", () => {
     await advanceClock(2_000);
     vi.useRealTimers();
     await waitFor(() => expect(sentOfType("attach")).toHaveLength(1), { timeout: 3_000 });
+    // Recorded frames before this point use the previous attach's keys.
+    socket.sendFrame.mockClear();
     const next = await attachAsCli(VIEWER_ID, 0);
     await waitFor(() => expect(view.result.current.tabs[0]?.status.phase).toBe("live"));
     await unicast(next, text("$ "));
