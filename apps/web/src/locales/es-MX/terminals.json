@@ -21,6 +21,7 @@
   "nodesUnavailable": "No se pudieron cargar tus nodos.",
   "offline": "Desconectado",
   "relayOnly": "Solo retransmisión",
+  "terminalsOff": "Las terminales del navegador están desactivadas",
   "shell": {
     "label": "Shell para {{node}}",
     "default": "{{shell}} (predeterminada)",
@@ -33,6 +34,7 @@
   "queuedDescription": "Un agente te pidió ejecutar estos comandos. Ejecutar abre una terminal y escribe el comando cuando es seguro; tú presionas Enter.",
   "queuedEmpty": "Nada te está esperando.",
   "queuedLoadFailed": "No se pudieron cargar los comandos en espera.",
+  "queuedTerminalsOff": "Ejecutar no está disponible porque las terminales del navegador están desactivadas en este nodo. Para activarlas, ejecuta `wsmp config set-human-terminal on` en una terminal del nodo y reinicia wsmp. O usa Copiar comando y ejecútalo allí.",
   "run": "Ejecutar",
   "dismiss": "Descartar",
   "dismissed": "Descartado.",

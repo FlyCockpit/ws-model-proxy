@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 /** The session hook's state for each test: tabs, the socket, and the actions the page calls. */
 const queue = vi.hoisted(() => ({
   command: "printf a\n\tprintf b",
+  terminalsOff: false,
   run: vi.fn(),
 }));
 vi.mock("@ws-model-proxy/ui/lib/toast", () => ({
@@ -92,7 +93,12 @@ vi.mock("@/utils/orpc", () => ({
           queryKey: ["nodes"],
           queryFn: async () => ({
             nodes: [
-              { id: "node-1", slug: "hermes", trust: { effective: "RELAY" } },
+              {
+                id: "node-1",
+                slug: "hermes",
+                trust: { effective: "RELAY" },
+                browserTerminalsOff: queue.terminalsOff,
+              },
               { id: "node-2", slug: "mini", trust: { effective: "RELAY" } },
             ],
           }),
@@ -331,4 +337,37 @@ describe("Queued command review", () => {
       await waitFor(() => expect(toast.error).toHaveBeenCalledWith(errorsEn.couldNotCopy));
     },
   );
+
+  it("says why Run is off on a node with browser terminals off, and opens nothing", async () => {
+    stubPhone(false);
+    setSession({ tabs: [], activeLocalId: null });
+    useUiPreferences.getState().setTerminalMaximized(false);
+    queue.command = "echo a";
+    queue.terminalsOff = true;
+    queue.run.mockReset();
+    await renderPage(false);
+    await screen.findByText(enTerminals.queuedTerminalsOff);
+    const run = screen.getByRole("button", { name: enTerminals.run }) as HTMLButtonElement;
+    expect(run.disabled).toBe(true);
+    fireEvent.click(run);
+    expect(queue.run).not.toHaveBeenCalled();
+    expect(session.current.openTicket).not.toHaveBeenCalled();
+    queue.terminalsOff = false;
+  });
+
+  it("opens no tab and shows why when the server refuses the run", async () => {
+    stubPhone(false);
+    setSession({ tabs: [], activeLocalId: null });
+    useUiPreferences.getState().setTerminalMaximized(false);
+    queue.command = "echo a";
+    queue.run.mockRejectedValue({ data: { reason: "browser_terminals_off" } });
+    await renderPage(false);
+    fireEvent.click(await screen.findByRole("button", { name: enTerminals.run }));
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(enDashboard.refusals.browser_terminals_off),
+    );
+    expect(session.current.openTicket).not.toHaveBeenCalled();
+    // Still waiting: the list keeps it.
+    expect(screen.getByRole("button", { name: enTerminals.run })).toBeDefined();
+  });
 });

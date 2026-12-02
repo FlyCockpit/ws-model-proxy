@@ -26,6 +26,9 @@ style. See [release notes](docs/release-notes/) for the 0.4.x history.
   that grew forever now hold only crash output and are rolled over at start.
 - macOS: `wsmp service install` works over SSH with no desktop session (in the `user/<uid>`
   launchd domain), where it used to fail.
+- Run on a node with browser terminals off no longer opens a refused terminal tab and marks the
+  command as run: the command stays waiting, and the page says how to turn browser terminals on.
+- A long toast no longer shows its text twice with the second copy cut off.
 
 ## [1.0.0] - 2026-11-30
 

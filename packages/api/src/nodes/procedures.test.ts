@@ -187,6 +187,20 @@ describe("nodes.list / get", () => {
     },
   );
 
+  it("lists a node that reported browser terminals off, not one that reported nothing", async () => {
+    db.node.findMany.mockResolvedValueOnce([
+      nodeRow({
+        features: {
+          ...TEST_NODE_FEATURES,
+          terminals: { ...TEST_NODE_FEATURES.terminals, supported: false },
+        },
+      }),
+      nodeRow({ features: null }),
+    ] as never);
+    const { nodes } = await client().list({});
+    expect(nodes.map((node) => node.browserTerminalsOff)).toEqual([true, undefined]);
+  });
+
   it("lists summaries for the caller's nodes only (agents too)", async () => {
     db.node.findMany.mockResolvedValueOnce([nodeRow()] as never);
     const out = await client(FULL_AGENT).list({});

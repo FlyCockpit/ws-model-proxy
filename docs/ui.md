@@ -108,7 +108,8 @@ measures the geometry in a browser (§ Layout check).
    (sileo's themes invert the page). Text and state colours reach 4.5:1 on the surface they sit on
    in both themes. A toast's title is one line capped to the pill and shown as written (no Title
    Case); a message that does not fit ends in an ellipsis there and `toast.*`
-   (`packages/ui/src/lib/toast.ts`) repeats it in the description, which wraps. Toasts sit
+   (`packages/ui/src/lib/toast.ts`) puts it in the description, which wraps; the cut-off title is hidden while the description
+   is open, so the text shows once. Toasts sit
    bottom-centre above the phone BottomNav (`--bottom-nav-height`, 0 while no nav is on screen),
    or above the home indicator where there is none, and their action button ("Undo", "Retry") is
    at least 44px tall on a touch screen. Menus, selects and popovers are opaque `bg-popover`

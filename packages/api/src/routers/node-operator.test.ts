@@ -1,4 +1,4 @@
-import { createRouterClient } from "@orpc/server";
+import { createRouterClient, ORPCError } from "@orpc/server";
 import type { Session } from "@ws-model-proxy/auth";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mockDeep, mockReset } from "vitest-mock-extended";
@@ -893,6 +893,24 @@ describe("browser terminals and queued commands", () => {
       state: "REFUSED",
       outcome: "trust_relay",
     });
+  });
+
+  it("keeps a queued command waiting when the node has browser terminals off", async () => {
+    const ops = operator();
+    ops.openTerminalTicket.mockRejectedValue(
+      new ORPCError("CONFLICT", {
+        message: "Browser terminals are off on the node.",
+        data: { reason: "browser_terminals_off", subjectId: "node1" },
+      }),
+    );
+    db.queuedNodeCommand.findFirst.mockResolvedValue(queuedRow as never);
+    db.node.findFirst.mockResolvedValue(fullNode as never);
+    await expect(
+      client(PERSON, ops).queued.run({ queuedCommandId: "q1", cols: 80, rows: 24 }),
+    ).rejects.toMatchObject({ data: { reason: "browser_terminals_off" } });
+    // Not decided: it still counts as waiting, and runs once the node allows it.
+    expect(db.queuedNodeCommand.updateMany).not.toHaveBeenCalled();
+    expect(db.nodeAuditEvent.create).not.toHaveBeenCalled();
   });
 
   it("expires a queued command past its time instead of running it", async () => {

@@ -135,7 +135,9 @@ Terminals. Poll its `id` with `node_command_get` as well: the answer has
 `EXPIRED`, `REFUSED` or `WITHDRAWN`) and never output, since the person runs it
 in their terminal.
 
-Run opens a terminal; it never sends Enter. A single printable ASCII line is
+Run opens a terminal; it never sends Enter. On a node with browser terminals off
+(`wsmp config set-human-terminal`) Run is refused (`browser_terminals_off`) and the command
+keeps waiting. A single printable ASCII line is
 pre-typed after the shell's output settles. Commands with tabs or inner line
 breaks wait for that tab's shell to enable bracketed paste and for all output
 handed to xterm to finish parsing, then go as one bracketed paste in one encrypted

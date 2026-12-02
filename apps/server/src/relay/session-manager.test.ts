@@ -924,6 +924,7 @@ describe("RelaySessionManager (relay 4.0)", () => {
       connectionGeneration: generation,
       trust: "full",
       operatorTerminals: false,
+      browserTerminals: true,
       terminalShells: [],
       selfUpdate: SELF_UPDATE,
     });
@@ -1460,6 +1461,40 @@ describe("RelaySessionManager (relay 4.0)", () => {
     await pending;
     expect(manager.nodeSession("node-1")?.trust).toBe("relay");
     expect(trustRaised).not.toHaveBeenCalled();
+  });
+
+  it("reports browser terminals off while the node.state that says so is still being written", async () => {
+    const socket = await connect();
+    expect(manager.nodeSession("node-1")?.browserTerminals).toBe(true);
+    let release: () => void = () => undefined;
+    db.node.findUnique.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = () =>
+            resolve({
+              userId: "user-1",
+              trust: "FULL",
+              trustLowerRequestedAt: null,
+              connectionGeneration: generation,
+            });
+        }),
+    );
+    const pending = manager.handleTextFrame(
+      socket,
+      JSON.stringify({
+        type: "node.state",
+        trust: { value: "full", frozen: false },
+        features: {
+          ...STATE_FEATURES,
+          terminals: { ...STATE_FEATURES.terminals, supported: false },
+        },
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(manager.nodeSession("node-1")?.browserTerminals).toBe(false);
+    release();
+    await pending;
+    expect(manager.nodeSession("node-1")?.browserTerminals ?? false).toBe(false);
   });
 
   it("drops runtime.load for a handle that names no instance on the node", async () => {

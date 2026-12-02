@@ -20,12 +20,16 @@ const nextToastId = () => `toast-${++toastCount}`;
 // The pill is one line inside sileo's fixed 350px SVG (`--sileo-width`).
 // globals.css caps the title row and ends a longer title with an ellipsis, so
 // a title that does not fit also goes in the description, which sileo expands
-// under the pill. Whether it fits depends on the glyphs and the root font size
+// under the pill. While expanded the cut-off title is hidden (globals.css), so
+// the text shows once, and it does not collapse on its own before it leaves
+// (moving the pointer away or a newer toast still collapses it). Whether it fits depends on the glyphs and the root font size
 // (the app scales up on large screens), not on a character count, so measure
 // it at the title's font. Where nothing can be measured (tests without canvas)
 // a length rule stands in.
 const SILEO_WIDTH_PX = 350;
 const PILL_MAX_CHARS = 40;
+/** The title of a toast whose description holds the whole message (globals.css). */
+const REPEATED_TITLE_CLASS = "toast-title-repeated";
 
 /** Room for the title: the pill minus sileo's 10px padding, the 24px badge,
  *  the header's 0.5rem padding on each side and the 0.5rem gap (all at `rootPx`). */
@@ -89,6 +93,13 @@ function createToastMethod(method: "success" | "error" | "info" | "warning") {
       id,
       title: message,
       ...(description !== undefined ? { description } : {}),
+      ...(overflowing
+        ? {
+            styles: { title: REPEATED_TITLE_CLASS },
+            // sileo limits this to the toast's duration (its default collapses 2 s earlier).
+            autopilot: { collapse: Number.POSITIVE_INFINITY },
+          }
+        : {}),
       ...(options?.duration != null ? { duration: options.duration } : {}),
     } as Parameters<typeof sileo.show>[0]);
     return id;

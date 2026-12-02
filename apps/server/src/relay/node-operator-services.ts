@@ -67,6 +67,8 @@ export type NodeOperatorRelayPort = {
     userId: string;
     connectionGeneration: number;
     trust: NodeTrustWire;
+    /** The node offers browser terminals (its `allowHumanTerminal` switch is on). */
+    browserTerminals: boolean;
     /** The shells the node advertised for browser terminals (Windows), default first. */
     terminalShells?: readonly string[];
   } | null;
@@ -320,6 +322,14 @@ export function createNodeOperatorServices(
       throw new ORPCError("FORBIDDEN", {
         message: "Browser terminals need the node at Full control.",
         data: { reason: "trust_relay", subjectId: args.nodeId },
+      });
+    }
+    // Refused before a ticket exists: a queued command is settled only by a ticket, so it stays
+    // waiting until the node can open its terminal.
+    if (!session.browserTerminals) {
+      throw new ORPCError("CONFLICT", {
+        message: "Browser terminals are off on the node.",
+        data: { reason: "browser_terminals_off", subjectId: args.nodeId },
       });
     }
     // Only a shell this node advertised: the node maps the id to a program it found.

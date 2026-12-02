@@ -191,6 +191,9 @@ export const REFUSAL_REASONS = [
   "impersonating",
   /** The node could not resolve an existing working directory for the command. */
   "bad_cwd",
+  // Browser terminals.
+  /** Browser terminals are off on the node (`wsmp config set-human-terminal`); no ticket is minted. */
+  "browser_terminals_off",
 ] as const;
 export type RefusalReason = (typeof REFUSAL_REASONS)[number];
 export const refusalReasonSchema = z.enum(REFUSAL_REASONS);

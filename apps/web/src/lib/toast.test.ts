@@ -47,6 +47,9 @@ describe("toast", () => {
       id,
       title: long,
       duration: 8000,
+      // The cut-off title is hidden while the description is open; no timed collapse.
+      styles: { title: "toast-title-repeated" },
+      autopilot: { collapse: Number.POSITIVE_INFINITY },
     });
     expect(call).not.toHaveProperty("button");
     expect(call).toHaveProperty("description");
@@ -93,6 +96,12 @@ describe("toast title row (globals.css)", () => {
     );
     expect(css).toMatch(
       /\[data-sileo-header-inner\] \[data-sileo-title\] \{\s*min-width: 0;\s*overflow: hidden;\s*text-overflow: ellipsis;/,
+    );
+  });
+
+  it("hides a title the open description repeats, so a long message shows once", () => {
+    expect(css).toMatch(
+      /\[data-sileo-toast\]\[data-expanded="true"\]\s*\[data-sileo-title\]\.toast-title-repeated \{\s*display: none;/,
     );
   });
 

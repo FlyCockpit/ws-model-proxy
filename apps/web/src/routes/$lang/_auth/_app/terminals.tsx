@@ -116,6 +116,8 @@ function TerminalsPage() {
     refetchInterval: nodeLiveInterval(liveStatus, NODES_REFRESH_MS),
   });
   const slugOf = (nodeId: string) => nodes.data?.nodes.find((node) => node.id === nodeId)?.slug;
+  const terminalsOff = (nodeId: string) =>
+    nodes.data?.nodes.find((node) => node.id === nodeId)?.browserTerminalsOff === true;
   // A ticket is used up by its open: take one only once the socket and identity are ready, so
   // the open goes out at once (and a queued command is never decided for nothing).
   const ready = sessions.status === "open" && sessions.identityStatus !== "loading";
@@ -161,7 +163,12 @@ function TerminalsPage() {
       {maximized ? null : (
         <>
           <WaitingSteps sessions={sessions} ready={ready} slugOf={slugOf} />
-          <QueuedCommands ready={ready} openTerminal={sessions.openTicket} slugOf={slugOf} />
+          <QueuedCommands
+            ready={ready}
+            openTerminal={sessions.openTicket}
+            slugOf={slugOf}
+            terminalsOff={terminalsOff}
+          />
           <TerminalNodes ready={ready} openTerminal={sessions.openTicket} />
         </>
       )}
@@ -1042,10 +1049,13 @@ function QueuedCommands({
   ready,
   openTerminal,
   slugOf,
+  terminalsOff,
 }: {
   ready: boolean;
   openTerminal: OpenTerminal;
   slugOf: (nodeId: string) => string | undefined;
+  /** The node reported browser terminals off: Run could not open one, so it says why instead. */
+  terminalsOff: (nodeId: string) => boolean;
 }) {
   const { t } = useTranslation(["terminals", "dashboard"]);
   const queryClient = useQueryClient();
@@ -1116,11 +1126,16 @@ function QueuedCommands({
                 · {t("terminals:fromAgent")} · {t("terminals:expires")}{" "}
                 <TimeAgo value={item.expiresAt} />
               </p>
+              {terminalsOff(item.nodeId) ? (
+                <p className="min-w-0 break-words text-sm" role="note">
+                  {t("terminals:queuedTerminalsOff")}
+                </p>
+              ) : null}
               <div className="flex flex-wrap gap-2">
                 <Button
                   type="button"
                   size="touch"
-                  disabled={!ready || run.isPending}
+                  disabled={!ready || run.isPending || terminalsOff(item.nodeId)}
                   onClick={() => run.mutate({ queuedCommandId: item.id, ...INITIAL_SIZE })}
                 >
                   {t("terminals:run")}

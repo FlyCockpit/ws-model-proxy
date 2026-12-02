@@ -204,6 +204,11 @@ export const nodeListRowSchema = nodeSummarySchema
      * empty on Unix nodes, which run the login shell). From the node's last hello.
      */
     terminalShells: z.array(z.string()),
+    /**
+     * Set only when the node reported that browser terminals are off (`wsmp config
+     * set-human-terminal`), in its last hello or state report.
+     */
+    browserTerminalsOff: z.literal(true).optional(),
   })
   .strict();
 

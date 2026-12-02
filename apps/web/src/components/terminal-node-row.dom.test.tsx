@@ -65,6 +65,16 @@ describe("TerminalNodeRow", () => {
     expect(onOpen).toHaveBeenCalledWith(undefined);
   });
 
+  it("says browser terminals are off and opens nothing there", () => {
+    const onOpen = row(node({ browserTerminalsOff: true, terminalShells: ["pwsh", "cmd"] }));
+    expect(screen.getByText("terminals:terminalsOff")).toBeDefined();
+    expect((screen.getByRole("combobox") as HTMLSelectElement).disabled).toBe(true);
+    const open = screen.getByRole("button", { name: "terminals:open" }) as HTMLButtonElement;
+    expect(open.disabled).toBe(true);
+    fireEvent.click(open);
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
   it("starts on the node's default shell and sends only a different choice", () => {
     const onOpen = row(node({ terminalShells: ["pwsh", "cmd", "wsl:Ubuntu"] }));
     const picker = screen.getByRole("combobox", { name: "terminals:shell.label:box" });

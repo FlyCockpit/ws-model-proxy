@@ -576,6 +576,11 @@ type SessionState = {
    * older report never commits after a newer one.
    */
   nodeStateQueue: Promise<void>;
+  /**
+   * The newest `node.state` received says browser terminals are off: no terminal ticket is minted
+   * from that moment, also while the report is still being written. Only ever narrows `features`.
+   */
+  terminalsReportedOff: boolean;
 
   connectedAt: Date;
   lastHeartbeatAt: Date;
@@ -885,6 +890,8 @@ export class RelaySessionManager {
     connectionGeneration: number;
     trust: NodeTrustWire;
     operatorTerminals: boolean;
+    /** The node offers browser terminals (its `allowHumanTerminal` switch is on). */
+    browserTerminals: boolean;
     terminalShells: readonly string[];
     /** `features.selfUpdate` as the node last reported it (hello, `node.state`). */
     selfUpdate: NodeSelfUpdate | null;
@@ -897,6 +904,7 @@ export class RelaySessionManager {
       connectionGeneration: node.connectionGeneration,
       trust: session.trust,
       operatorTerminals: this.operatorTerminalsAllowed(session),
+      browserTerminals: node.features.terminals.supported && !session.terminalsReportedOff,
       terminalShells: node.features.terminals.shells ?? [],
       selfUpdate: node.features.selfUpdate ?? null,
     };
@@ -1412,6 +1420,7 @@ export class RelaySessionManager {
       operatorSteps: new Map(),
       runDeliveries: { started: new Map(), ended: new Map() },
       nodeStateQueue: Promise.resolve(),
+      terminalsReportedOff: false,
       filesById: new Map(),
       bodyStreamsByRequest: new Map(),
       nodeInfoAcceptedAtMs: null,
@@ -1573,6 +1582,7 @@ export class RelaySessionManager {
         return;
       }
       case "node.state": {
+        session.terminalsReportedOff = !message.features.terminals.supported;
         const handled = session.nodeStateQueue.then(() =>
           this.handleNodeState(session, message, now),
         );

@@ -437,7 +437,8 @@
    edges of the screen. Cap the header row to the pill's maximum (350px - the
    header's 1rem padding - sileo's 10px pill padding) and end the title with an
    ellipsis; lib/toast.ts also puts a long message in the description, so the
-   full text is still shown. */
+   full text is still shown. While the description is open the cut-off title is
+   hidden: the text shows once. */
 :root [data-sileo-viewport] [data-sileo-header-inner] {
   max-width: calc(var(--sileo-width) - 1rem - 10px);
 }
@@ -445,6 +446,12 @@
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+:root
+  [data-sileo-viewport]
+  [data-sileo-toast][data-expanded="true"]
+  [data-sileo-title].toast-title-repeated {
+  display: none;
 }
 /* Toasts stay bottom-center on every screen, and on phones they sit above the bottom nav instead
    of covering it (--bottom-nav-height), or above the home indicator where there is no nav. One

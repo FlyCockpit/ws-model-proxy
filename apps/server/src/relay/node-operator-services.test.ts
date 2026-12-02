@@ -69,12 +69,14 @@ function relay() {
     userId: string;
     connectionGeneration: number;
     trust: "full" | "relay";
+    browserTerminals: boolean;
     terminalShells: string[];
   } = {
     online: true,
     userId: "user-1",
     connectionGeneration: 3,
     trust: "full",
+    browserTerminals: true,
     terminalShells: [],
   };
   const port = {
@@ -98,6 +100,7 @@ function relay() {
             userId: session.userId,
             connectionGeneration: session.connectionGeneration,
             trust: session.trust,
+            browserTerminals: session.browserTerminals,
             terminalShells: session.terminalShells,
           }
         : null,
@@ -938,6 +941,27 @@ describe("node operator services: terminal tickets", () => {
     ).rejects.toMatchObject({ data: { reason: "node_offline" } });
     // Nothing about a terminal ticket goes to the node.
     expect(s.sent).toHaveLength(0);
+  });
+
+  it("mints no ticket while browser terminals are off on the node", async () => {
+    const s = setup();
+    s.session.browserTerminals = false;
+    const open = () =>
+      s.services.openTerminalTicket({
+        userId: "user-1",
+        sessionId: "session-1",
+        nodeId: "node-1",
+        cols: 80,
+        rows: 24,
+        typedCommand: "nvidia-smi",
+      });
+    await expect(open()).rejects.toMatchObject({
+      code: "CONFLICT",
+      data: { reason: "browser_terminals_off", subjectId: "node-1" },
+    });
+    expect(s.tickets.size).toBe(0);
+    s.session.browserTerminals = true;
+    await expect(open()).resolves.toMatchObject({ ticket: expect.any(String) });
   });
 
   it("binds only a shell the node advertised", async () => {

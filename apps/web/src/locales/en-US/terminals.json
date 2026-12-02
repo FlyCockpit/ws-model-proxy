@@ -21,6 +21,7 @@
   "nodesUnavailable": "Your nodes could not be loaded.",
   "offline": "Offline",
   "relayOnly": "Relay only",
+  "terminalsOff": "Browser terminals are off",
   "shell": {
     "label": "Shell for {{node}}",
     "default": "{{shell}} (default)",
@@ -33,6 +34,7 @@
   "queuedDescription": "An agent asked you to run these. Run opens a terminal and types the command when safe; you press Enter.",
   "queuedEmpty": "Nothing waiting for you.",
   "queuedLoadFailed": "Could not load queued commands.",
+  "queuedTerminalsOff": "Run is off because browser terminals are off on this node. To turn them on, run `wsmp config set-human-terminal on` in a terminal on the node and restart wsmp. Or use Copy command and run it there yourself.",
   "run": "Run",
   "dismiss": "Dismiss",
   "dismissed": "Dismissed.",

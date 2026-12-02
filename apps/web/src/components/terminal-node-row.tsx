@@ -76,12 +76,24 @@ function reorderClass(reorder: TerminalNodeReorder | undefined): string | null {
 }
 
 /** Why a node cannot open a terminal now, if it cannot. */
-function NodeStatus({ full, online }: { full: boolean; online: boolean }) {
+function NodeStatus({
+  full,
+  online,
+  terminalsOff,
+}: {
+  full: boolean;
+  online: boolean;
+  terminalsOff: boolean;
+}) {
   const { t } = useTranslation(["terminals"]);
-  if (full && online) return null;
+  if (full && online && !terminalsOff) return null;
   return (
     <p className="text-xs text-muted-foreground">
-      {!full ? t("terminals:relayOnly") : t("terminals:offline")}
+      {!full
+        ? t("terminals:relayOnly")
+        : !online
+          ? t("terminals:offline")
+          : t("terminals:terminalsOff")}
     </p>
   );
 }
@@ -145,6 +157,7 @@ export function TerminalNodeRow({
   const [chosen, setChosen] = useState<string | null>(null);
   const full = node.trust.effective === "FULL" && !node.trust.lowerPending;
   const online = node.connection === "ONLINE";
+  const terminalsOff = node.browserTerminalsOff === true;
   const shells = node.terminalShells;
   const fallback = shells[0];
   // A choice the node no longer offers falls back to its default.
@@ -162,7 +175,7 @@ export function TerminalNodeRow({
         {reorder ? <ReorderHandle reorder={reorder} label={label} /> : null}
         <div className="min-w-0">
           <p className="truncate font-mono text-sm">{label}</p>
-          <NodeStatus full={full} online={online} />
+          <NodeStatus full={full} online={online} terminalsOff={terminalsOff} />
         </div>
       </div>
       <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
@@ -171,7 +184,7 @@ export function TerminalNodeRow({
             label={label}
             shells={shells}
             value={shell}
-            disabled={!full || !online}
+            disabled={!full || !online || terminalsOff}
             onChange={setChosen}
           />
         ) : null}
@@ -179,7 +192,7 @@ export function TerminalNodeRow({
           type="button"
           variant="outline"
           size="touch"
-          disabled={!ready || !full || !online || busy}
+          disabled={!ready || !full || !online || terminalsOff || busy}
           onClick={() => onOpen(shell !== fallback ? shell : undefined)}
         >
           {opening ? t("terminals:opening") : t("terminals:open")}
