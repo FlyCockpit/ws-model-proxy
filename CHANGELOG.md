@@ -22,6 +22,8 @@ style. See [release notes](docs/release-notes/) for the 0.4.x history.
 - `wsmp service status` and `wsmp status` say when the binary the service runs is missing or not
   executable, and `service status` then exits non-zero. `wsmp status` shows the service on macOS and
   Windows too.
+- macOS: the relay service writes a rotating `relay.log` (10 MiB, 4 older files); the launchd logs
+  that grew forever now hold only crash output and are rolled over at start.
 
 ## [1.0.0] - 2026-11-30
 

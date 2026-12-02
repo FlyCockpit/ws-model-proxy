@@ -72,3 +72,25 @@ fn protocol_helpers_reject_oversized_binary_chunk() {
     let body = vec![0_u8; wsmp::wire::protocol::RELAY_BINARY_CHUNK_MAX_BYTES + 1];
     assert!(wsmp::wire::protocol::encode_binary_frame(&metadata, &body).is_err());
 }
+
+#[test]
+fn fatal_run_errors_reach_the_selected_log_and_open_failure_falls_back_to_stderr() {
+    let dir = tempfile::tempdir().expect("dir");
+    let config = dir.path().join("invalid.json");
+    std::fs::write(&config, "invalid json").expect("config");
+    let log = dir.path().join("relay.log");
+    crate::cli(&config, &dir.path().join("state"))
+        .args(["run", "--log-file"])
+        .arg(&log)
+        .assert()
+        .failure();
+    let text = std::fs::read_to_string(&log).expect("log");
+    assert!(text.contains("the relay stopped"), "{text}");
+    crate::cli(&config, &dir.path().join("state"))
+        .args(["run", "--log-file"])
+        .arg(dir.path())
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("logging to stderr"))
+        .stderr(predicates::str::contains("error:"));
+}

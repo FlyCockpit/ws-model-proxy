@@ -21,7 +21,14 @@ fn main() {
         Command::Run(args) => args.log_file.as_deref(),
         _ => None,
     };
-    logging::init(cli.log_format, cli.verbose, cli.quiet, log_file);
+    let log_output = logging::select_output(
+        std::env::consts::OS,
+        matches!(&cli.command, Command::Run(_)),
+        wsmp::host::service::under_service_manager(),
+        log_file,
+        dirs::home_dir().as_deref(),
+    );
+    let file_logging = log_output.init(cli.log_format, cli.verbose, cli.quiet);
     // End metric-source runs before reporting a panic, including builds that
     // override the normal unwind strategy with abort (no `main` epilogue).
     let previous_hook = std::panic::take_hook();
@@ -56,7 +63,7 @@ fn main() {
                 let message = exit::message_for(&err);
                 // A service relay's stderr may go nowhere (a headless Windows
                 // task): its log file gets why it stopped too.
-                if log_file.is_some() {
+                if file_logging {
                     tracing::error!(error = %message, "the relay stopped");
                 }
                 let _ = output::diagnostic(format!("error: {message}"));

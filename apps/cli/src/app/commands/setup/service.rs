@@ -4,7 +4,7 @@
 
 #[cfg(any(target_os = "macos", windows))]
 use std::fs;
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(windows)]
 use std::path::PathBuf;
 
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -399,11 +399,7 @@ fn logs(args: &LogsArgs) -> Result<()> {
 fn logs(args: &LogsArgs) -> Result<()> {
     let dir = crate::host::service::macos_log_dir()?;
     // The paths go to `tail` as they are (never as text).
-    let files: Vec<PathBuf> = ["relay.err.log", "relay.out.log"]
-        .iter()
-        .map(|name| dir.join(name))
-        .filter(|path| path.exists())
-        .collect();
+    let files = crate::app::logging::macos_service_log_files(&dir);
     anyhow::ensure!(
         !files.is_empty(),
         "no relay service logs in `{}` yet",

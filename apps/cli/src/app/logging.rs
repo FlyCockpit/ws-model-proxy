@@ -40,9 +40,75 @@ const QUIET_CRATES: &[&str] = &[
     "hyper_util",
 ];
 
-/// Initialize the global tracing subscriber. Call exactly once, early in
-/// `main`. Safe to call before argument validation.
+/// Where startup sends logs. Keeping the OS decision pure lets Linux tests
+/// cover launchd behavior without impersonating a service manager.
+#[derive(Debug, PartialEq, Eq)]
+pub struct LogOutput {
+    file: Option<PathBuf>,
+    stderr: bool,
+    crash_dir: Option<PathBuf>,
+}
+
+pub fn select_output(
+    os: &str,
+    run: bool,
+    managed: bool,
+    explicit: Option<&Path>,
+    home: Option<&Path>,
+) -> LogOutput {
+    if run && let Some(file) = explicit {
+        return LogOutput {
+            file: Some(file.to_path_buf()),
+            stderr: true,
+            crash_dir: None,
+        };
+    }
+    if run
+        && managed
+        && os == "macos"
+        && let Some(home) = home
+    {
+        let dir = home.join("Library/Logs/ws-model-proxy");
+        return LogOutput {
+            file: Some(dir.join("relay.log")),
+            stderr: false,
+            crash_dir: Some(dir),
+        };
+    }
+    LogOutput {
+        file: None,
+        stderr: true,
+        crash_dir: None,
+    }
+}
+
+impl LogOutput {
+    /// Initialize tracing, returning whether fatal errors also need a log event.
+    /// An unavailable file always falls back to stderr.
+    pub fn init(&self, format: LogFormat, verbose: u8, quiet: bool) -> bool {
+        let file_logging =
+            init_with_output(format, verbose, quiet, self.file.as_deref(), self.stderr);
+        if let Some(dir) = &self.crash_dir {
+            for warning in rotate_crash_logs(dir) {
+                tracing::warn!("{warning}");
+            }
+        }
+        file_logging
+    }
+}
+
+/// Initialize tracing with the explicit file mirrored to stderr.
 pub fn init(format: LogFormat, verbose: u8, quiet: bool, log_file: Option<&Path>) {
+    init_with_output(format, verbose, quiet, log_file, true);
+}
+
+fn init_with_output(
+    format: LogFormat,
+    verbose: u8,
+    quiet: bool,
+    log_file: Option<&Path>,
+    mirror_stderr: bool,
+) -> bool {
     let (filter, user_filter) = match env_filter("WSMP_LOG").or_else(|| env_filter("RUST_LOG")) {
         Some((filter, text)) => (filter, Some(text)),
         None => (EnvFilter::new(default_directive(verbose, quiet)), None),
@@ -50,22 +116,24 @@ pub fn init(format: LogFormat, verbose: u8, quiet: bool, log_file: Option<&Path>
     // Both must enable an event, so the cap only ever lowers verbosity.
     let filter = filter.and(quiet_dependencies(user_filter.as_deref()));
 
-    // Always write logs to stderr; keep stdout clean for command output.
+    // stdout stays reserved for command output.
     let stderr = std::io::stderr.with_max_level(tracing::Level::TRACE);
     let file = log_file.and_then(|path| match RollingFile::open(path) {
         Ok(file) => Some(file),
         Err(error) => {
-            warn_invalid("--log-file", &format!("`{}`: {error}", path.display()));
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "warning: could not open relay log `{}`: {error}; logging to stderr",
+                path.display()
+            );
             None
         }
     });
     // No colour codes in a file.
     let ansi =
         file.is_none() && std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
-    let writer = match file {
-        Some(file) => BoxMakeWriter::new(stderr.and(Mutex::new(file))),
-        None => BoxMakeWriter::new(stderr),
-    };
+    let file_logging = file.is_some();
+    let writer = output_writer(file, mirror_stderr, BoxMakeWriter::new(stderr));
 
     match format {
         LogFormat::Text => tracing_subscriber::registry()
@@ -87,6 +155,58 @@ pub fn init(format: LogFormat, verbose: u8, quiet: bool, log_file: Option<&Path>
             )
             .init(),
     }
+    file_logging
+}
+
+fn output_writer(
+    file: Option<RollingFile>,
+    mirror_stderr: bool,
+    stderr: BoxMakeWriter,
+) -> BoxMakeWriter {
+    match file {
+        Some(file) if mirror_stderr => BoxMakeWriter::new(stderr.and(Mutex::new(file))),
+        Some(file) => BoxMakeWriter::new(Mutex::new(file)),
+        None => stderr,
+    }
+}
+
+/// launchd's stderr/stdout paths now hold crash output only. Bound old
+/// output at startup; POSIX rename replaces the previous `.1` atomically.
+fn rotate_crash_logs(dir: &Path) -> Vec<String> {
+    let mut warnings = Vec::new();
+    for name in ["relay.err.log", "relay.out.log"] {
+        let path = dir.join(name);
+        let result = match std::fs::metadata(&path) {
+            Ok(meta) if meta.len() > LOG_FILE_MAX_BYTES => {
+                std::fs::rename(&path, dir.join(format!("{name}.1")))
+            }
+            Ok(_) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = result {
+            warnings.push(format!(
+                "could not rotate launchd crash log `{}`: {error}",
+                path.display()
+            ));
+        }
+    }
+    warnings
+}
+
+/// The relay's rotating file plus nonempty launchd crash output.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn macos_service_log_files(dir: &Path) -> Vec<PathBuf> {
+    ["relay.log", "relay.err.log", "relay.out.log"]
+        .iter()
+        .map(|name| dir.join(name))
+        .filter(|path| {
+            std::fs::metadata(path).is_ok_and(|meta| {
+                meta.is_file()
+                    && (path.file_name().is_some_and(|name| name == "relay.log") || meta.len() > 0)
+            })
+        })
+        .collect()
 }
 
 /// Size of `relay.log` before it rolls over.
@@ -270,6 +390,136 @@ pub(crate) fn test_capture_lock() -> std::sync::MutexGuard<'static, ()> {
 mod tests {
     use super::*;
     use tracing::Level;
+
+    #[test]
+    fn automatic_file_logging_omits_stderr_and_open_failure_uses_stderr() {
+        use std::sync::Arc;
+        use tracing_subscriber::fmt::MakeWriter;
+        #[derive(Clone)]
+        struct Capture(Arc<Mutex<Vec<u8>>>);
+        impl Write for Capture {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().expect("capture").extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let dir = tempfile::tempdir().expect("dir");
+        for (mirror, fail) in [(false, false), (true, false), (false, true)] {
+            let captured = Arc::new(Mutex::new(vec![]));
+            let capture = Capture(captured.clone());
+            let path = if fail {
+                dir.path().to_path_buf()
+            } else {
+                dir.path().join(if mirror {
+                    "explicit.log"
+                } else {
+                    "automatic.log"
+                })
+            };
+            let file = RollingFile::open(&path).ok();
+            assert_eq!(file.is_none(), fail);
+            let writer = output_writer(file, mirror, BoxMakeWriter::new(move || capture.clone()));
+            writer
+                .make_writer()
+                .write_all(b"fatal error\n")
+                .expect("write");
+            assert_eq!(
+                !captured.lock().expect("captured").is_empty(),
+                mirror || fail
+            );
+            if !fail {
+                assert_eq!(
+                    std::fs::read_to_string(&path).expect("log"),
+                    "fatal error\n"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn service_log_selection_is_specific_to_macos_run_without_an_explicit_file() {
+        let home = Path::new("/home/test");
+        let selected = select_output("macos", true, true, None, Some(home));
+        assert_eq!(
+            selected.file,
+            Some(home.join("Library/Logs/ws-model-proxy/relay.log"))
+        );
+        assert!(!selected.stderr);
+        assert!(selected.crash_dir.is_some());
+        for (os, run, managed) in [
+            ("linux", true, true),
+            ("windows", true, true),
+            ("macos", false, true),
+            ("macos", true, false),
+        ] {
+            let output = select_output(os, run, managed, None, Some(home));
+            assert_eq!(output.file, None);
+            assert!(output.stderr);
+        }
+        let explicit = select_output(
+            "macos",
+            true,
+            true,
+            Some(Path::new("custom.log")),
+            Some(home),
+        );
+        assert_eq!(explicit.file, Some(PathBuf::from("custom.log")));
+        assert!(explicit.stderr);
+        assert!(select_output("macos", true, true, None, None).stderr);
+    }
+
+    #[test]
+    fn crash_logs_rotate_only_above_ten_mib_and_replace_the_previous_copy() {
+        let dir = tempfile::tempdir().expect("dir");
+        let err = dir.path().join("relay.err.log");
+        let out = dir.path().join("relay.out.log");
+        File::create(&err)
+            .expect("err")
+            .set_len(LOG_FILE_MAX_BYTES + 1)
+            .expect("size");
+        File::create(&out)
+            .expect("out")
+            .set_len(LOG_FILE_MAX_BYTES)
+            .expect("size");
+        std::fs::write(dir.path().join("relay.err.log.1"), "previous").expect("old");
+        assert!(rotate_crash_logs(dir.path()).is_empty());
+        assert!(!err.exists());
+        assert_eq!(
+            std::fs::metadata(dir.path().join("relay.err.log.1"))
+                .expect("rolled")
+                .len(),
+            LOG_FILE_MAX_BYTES + 1
+        );
+        assert!(out.exists());
+        // A rename error warns and leaves the crash log intact.
+        std::fs::remove_file(dir.path().join("relay.err.log.1")).expect("remove");
+        std::fs::create_dir(dir.path().join("relay.err.log.1")).expect("directory");
+        File::create(&err)
+            .expect("err")
+            .set_len(LOG_FILE_MAX_BYTES + 1)
+            .expect("size");
+        assert_eq!(rotate_crash_logs(dir.path()).len(), 1);
+        assert!(err.exists());
+    }
+
+    #[test]
+    fn macos_log_tail_files_include_only_nonempty_supplemental_output() {
+        let dir = tempfile::tempdir().expect("dir");
+        assert!(macos_service_log_files(dir.path()).is_empty());
+        std::fs::write(dir.path().join("relay.log"), "").expect("relay");
+        std::fs::write(dir.path().join("relay.err.log"), "crash").expect("err");
+        std::fs::write(dir.path().join("relay.out.log"), "").expect("out");
+        assert_eq!(
+            macos_service_log_files(dir.path()),
+            [
+                dir.path().join("relay.log"),
+                dir.path().join("relay.err.log")
+            ]
+        );
+    }
 
     #[test]
     fn the_log_file_rolls_over_by_size_and_keeps_the_newest() {

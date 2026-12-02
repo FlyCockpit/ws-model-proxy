@@ -207,7 +207,13 @@ install with that directory removed from `PATH`).
 `wsmp service logs` reads journald on Linux (`journalctl --user -u wsmp.service`; on a host whose
 journal is not persistent, user units may log only to the system journal, which needs
 `journalctl --user-unit wsmp.service` with journal read access) and tails
-`~/Library/Logs/ws-model-proxy/relay.*.log` on macOS. Upgrading from 0.3: run `wsmp service
+`~/Library/Logs/ws-model-proxy/relay.log` on macOS, plus nonempty `relay.err.log` /
+`relay.out.log` crash output. Under launchd, the relay uses its rotating log automatically
+(10 MiB, four older files), including after an update without reinstalling. It falls back to
+stderr if the file cannot be opened. At startup it renames crash logs larger than 10 MiB to
+`<name>.1`, replacing the previous copy; a failed rename only warns. Update reports read
+`relay.log` first and fall back to `relay.err.log`. An explicit `--log-file` keeps its existing
+file-and-stderr behavior. Upgrading from 0.3: run `wsmp service
 install` again so the unit stops loading `service.env`, then delete that file.
 
 `wsmp service status` and `wsmp status` check the service's binary: it must exist, be a

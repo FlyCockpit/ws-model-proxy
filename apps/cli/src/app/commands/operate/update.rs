@@ -670,14 +670,25 @@ fn log_tail() -> Option<String> {
         .ok()?;
         Some(text)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
     {
-        #[cfg(target_os = "macos")]
-        let file = dirs::home_dir()?.join("Library/Logs/ws-model-proxy/relay.err.log");
-        #[cfg(not(target_os = "macos"))]
+        macos_log_tail(&dirs::home_dir()?.join("Library/Logs/ws-model-proxy"))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
         let file = crate::paths::log_dir().ok()?.join("relay.log");
         bounded_log_tail(&mut std::fs::File::open(file).ok()?).ok()
     }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn macos_log_tail(dir: &std::path::Path) -> Option<String> {
+    ["relay.log", "relay.err.log"].iter().find_map(|name| {
+        let mut file = std::fs::File::open(dir.join(name)).ok()?;
+        bounded_log_tail(&mut file)
+            .ok()
+            .filter(|tail| !tail.is_empty())
+    })
 }
 
 /// Read at most 64 KiB, even for a growing log, retaining the last forty lines.
@@ -723,6 +734,18 @@ mod tests {
     use super::*;
     use crate::relay::update::deadman::Scheduler;
     use crate::relay::update::deadman::fake::FakeScheduler;
+
+    #[test]
+    fn macos_update_tail_prefers_rotating_log_then_falls_back_to_crash_output() {
+        let dir = tempfile::tempdir().expect("dir");
+        assert!(macos_log_tail(dir.path()).is_none());
+        std::fs::write(dir.path().join("relay.err.log"), "crash").expect("err");
+        assert_eq!(macos_log_tail(dir.path()).as_deref(), Some("crash"));
+        std::fs::write(dir.path().join("relay.log"), "relay").expect("log");
+        assert_eq!(macos_log_tail(dir.path()).as_deref(), Some("relay"));
+        std::fs::write(dir.path().join("relay.log"), "").expect("empty");
+        assert_eq!(macos_log_tail(dir.path()).as_deref(), Some("crash"));
+    }
 
     #[test]
     fn manual_update_artifact_preserves_the_compiled_libc_target() {
