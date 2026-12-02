@@ -458,6 +458,16 @@ impl Unregistered {
     }
 }
 
+/// A successful delete must be confirmed by a fresh query.
+pub(crate) fn delete_verified(tasks: &dyn Tasks, name: &str) -> Result<()> {
+    tasks.delete(name)?;
+    anyhow::ensure!(
+        !own_task_exists(tasks, name)?,
+        "scheduled task `{name}` is still registered after deletion"
+    );
+    Ok(())
+}
+
 /// Uninstall: end and delete the 1.0 task and this account's 0.4.x task.
 /// A task already gone is fine; another account's is never touched, and one
 /// whose owner cannot be read is reported. An error, before the caller
@@ -477,7 +487,7 @@ pub fn unregister(tasks: &dyn Tasks, names: &TaskNames, account: &Account) -> Re
     }
     for name in targets {
         tasks.end(&name);
-        match tasks.delete(&name) {
+        match delete_verified(tasks, &name) {
             Ok(()) => done.removed.push(name),
             Err(error) => failed.push(format!("`{name}`: {error:#}")),
         }
@@ -546,6 +556,7 @@ mod tests {
         fail_delete: RefCell<Vec<String>>,
         fail_create: bool,
         fail_query: bool,
+        retain_deleted: bool,
         unreadable: RefCell<Vec<String>>,
     }
 
@@ -602,13 +613,37 @@ mod tests {
                 !self.fail_delete.borrow().iter().any(|n| n == name),
                 "access denied"
             );
-            anyhow::ensure!(self.tasks.borrow_mut().remove(name).is_some(), "not found");
+            if !self.retain_deleted {
+                anyhow::ensure!(self.tasks.borrow_mut().remove(name).is_some(), "not found");
+            }
             Ok(())
         }
     }
 
     fn relay_names() -> TaskNames {
         TaskNames::new(RELAY_PREFIX, &account())
+    }
+
+    #[test]
+    fn deleting_a_task_requires_confirmation_even_after_a_successful_command() {
+        let name = "wsmp-update-deadman-test";
+        let tasks = FakeTasks {
+            retain_deleted: true,
+            ..FakeTasks::with(&[(name, None)])
+        };
+        assert!(
+            delete_verified(&tasks, name)
+                .expect_err("still registered")
+                .to_string()
+                .contains(name)
+        );
+        let tasks = FakeTasks {
+            fail_query: true,
+            ..FakeTasks::with(&[(name, None)])
+        };
+        assert!(delete_verified(&tasks, name).is_err());
+        let tasks = FakeTasks::with(&[(name, None)]);
+        delete_verified(&tasks, name).expect("removed and confirmed");
     }
 
     #[test]

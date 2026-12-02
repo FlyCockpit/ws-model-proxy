@@ -215,7 +215,8 @@ fn a_dead_man_whose_relay_restart_fails_keeps_its_job_and_fails() {
     let log = fs::read_to_string(&calls).unwrap();
     assert_eq!(log.matches("restart").count(), 3, "{log}");
     assert!(
-        !log.contains("disable --now wsmp-update-deadman.timer"),
+        !log.contains("--user stop wsmp-update-deadman.timer")
+            && !log.contains("--user disable wsmp-update-deadman.timer"),
         "{log}"
     );
     assert!(units.join("wsmp-update-deadman.timer").exists());
@@ -230,10 +231,17 @@ fn a_dead_man_whose_relay_restart_fails_keeps_its_job_and_fails() {
     run().assert().success();
     let log = fs::read_to_string(&calls).unwrap();
     assert!(log.contains("--user restart"), "{log}");
-    assert!(
-        log.contains("disable --now wsmp-update-deadman.timer"),
-        "{log}"
-    );
+    let stop = log
+        .find("--user stop wsmp-update-deadman.timer")
+        .expect("timer stopped");
+    let confirmed = stop
+        + log[stop..]
+            .find("--user show wsmp-update-deadman.timer")
+            .expect("stop confirmed");
+    let disabled = log
+        .find("--user disable wsmp-update-deadman.timer")
+        .expect("timer disabled");
+    assert!(stop < confirmed && confirmed < disabled, "{log}");
     assert!(!units.join("wsmp-update-deadman.timer").exists());
     assert!(!units.join("wsmp-update-deadman.service").exists());
     assert!(stored().get("restartPending").is_none());

@@ -25,6 +25,8 @@ pub mod files;
 #[cfg(any(target_os = "macos", test))]
 pub mod launchd;
 pub mod path_env;
+#[cfg(any(target_os = "linux", test))]
+pub(crate) mod systemd;
 pub mod task_scheduler;
 pub mod text;
 

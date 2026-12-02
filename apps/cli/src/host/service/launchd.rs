@@ -1,15 +1,8 @@
 //! launchd: the `launchctl` calls that load and restart the relay's
 //! LaunchAgent, each one bounded, and the waits between them.
 
-#[cfg(target_os = "macos")]
-use std::path::Path;
-#[cfg(target_os = "macos")]
-use std::process::{Command, Stdio};
-
 use anyhow::{Context, Result};
 
-#[cfg(target_os = "macos")]
-use super::MACOS_LABEL;
 use super::Restart;
 
 /// The `launchctl` calls [`restart_launch_agent`] makes, and its clock:
@@ -338,25 +331,72 @@ pub(crate) fn restart_launch_agent(
     kicked
 }
 
-/// Boot out the agent when launchd has it loaded. Best effort and quiet:
-/// launchctl prints alarming errors (`Boot-out failed: 5`) for an agent
-/// that is not loaded, which is every first install.
-#[cfg(target_os = "macos")]
-pub(crate) fn bootout_if_loaded(domain: &str, file: &Path) {
-    if agent_loaded(domain) {
-        let _ = Command::new("launchctl")
-            .args(["bootout", domain])
-            .arg(file)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
+/// Ask until launchd gives an answer, never treating a failed query as absence.
+pub(crate) fn agent_output(
+    launchctl: &mut dyn Launchctl,
+    agent: &str,
+    deadline: std::time::Instant,
+) -> Result<Option<String>> {
+    poll_launchd(
+        launchctl,
+        deadline,
+        |ctl| {
+            let left = deadline.saturating_duration_since(ctl.now());
+            if left.is_zero() {
+                return Ok(Polled::Again(anyhow::anyhow!(
+                    "no time left to query `{agent}`"
+                )));
+            }
+            Ok(match ctl.run(&["print", agent], left) {
+                Ok(ran) if ran.code == Some(0) => Polled::Done(Some(ran.stdout)),
+                Ok(ran) if ran.code == Some(LAUNCHCTL_NOT_LOADED) => Polled::Done(None),
+                Ok(ran) => Polled::Again(launchctl_failed(&["print", agent], &ran)),
+                Err(error) => Polled::Again(error),
+            })
+        },
+        |error| {
+            error.context(format!("launchd did not say whether `{agent}` is loaded; query `launchctl print {agent}` and try again"))
+        },
+    )
 }
 
-/// Whether launchd has the relay agent loaded in `domain`.
-#[cfg(target_os = "macos")]
-fn agent_loaded(domain: &str) -> bool {
-    super::run_finite("launchctl", &["print", &format!("{domain}/{MACOS_LABEL}")]).is_ok()
+/// Boot out a loaded job and wait for exit 113 before reporting success.
+/// An unsuccessful bootout preserves the files, even if it raced an unload.
+pub(crate) fn unload_agent(
+    launchctl: &mut dyn Launchctl,
+    agent: &str,
+    deadline: std::time::Instant,
+) -> Result<bool> {
+    if agent_output(launchctl, agent, deadline)?.is_none() {
+        return Ok(false);
+    }
+    let left = deadline.saturating_duration_since(launchctl.now());
+    launchctl_ok(
+        &["bootout", agent],
+        launchctl.run(&["bootout", agent], left)?,
+    )
+    .with_context(|| {
+        format!("unload `{agent}` with `launchctl bootout {agent}` before removing files")
+    })?;
+    poll_launchd(
+        launchctl,
+        deadline,
+        |ctl| {
+            if agent_output(ctl, agent, deadline)?.is_none() {
+                Ok(Polled::Done(()))
+            } else {
+                Ok(Polled::Again(anyhow::anyhow!(
+                    "`{agent}` is still unloading"
+                )))
+            }
+        },
+        |error| {
+            error.context(format!(
+                "wait for `launchctl print {agent}` to report exit 113 before removing files"
+            ))
+        },
+    )?;
+    Ok(true)
 }
 
 #[cfg(target_os = "macos")]
@@ -376,6 +416,32 @@ pub(crate) fn launchd_domain() -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uninstall_waits_for_absence_and_reports_bootout_and_query_failures() {
+        let mut ctl = FakeLaunchd::new(true);
+        ctl.unload_after = 2;
+        let deadline = ctl.deadline();
+        assert!(unload_agent(&mut ctl, "gui/501/l", deadline).expect("unloaded"));
+        assert!(!ctl.loaded);
+        assert!(!ctl.calls().contains(&"bootstrap ok"));
+        let mut ctl = FakeLaunchd::new(false);
+        let deadline = ctl.deadline();
+        assert!(!unload_agent(&mut ctl, "gui/501/l", deadline).expect("absent"));
+        assert_eq!(ctl.calls(), ["print err"]);
+        for failure in ["bootout", "query", "never unload"] {
+            let mut ctl = FakeLaunchd::new(true);
+            ctl.bootout_fails = failure == "bootout";
+            ctl.print_fails_all = failure == "query";
+            if failure == "never unload" {
+                ctl.unload_after = u32::MAX;
+            }
+            let deadline = ctl.now() + std::time::Duration::from_secs(2);
+            let error = unload_agent(&mut ctl, "gui/501/l", deadline).expect_err(failure);
+            assert!(format!("{error:#}").contains("gui/501/l"));
+            assert!(ctl.loaded);
+        }
+    }
 
     #[test]
     fn loaded_restart_bootstraps_an_unloaded_launch_agent() {

@@ -210,6 +210,13 @@ journal is not persistent, user units may log only to the system journal, which 
 `~/Library/Logs/ws-model-proxy/relay.*.log` on macOS. Upgrading from 0.3: run `wsmp service
 install` again so the unit stops loading `service.env`, then delete that file.
 
+`wsmp service uninstall` refuses while an update rollback is running: try again when it
+finished. It stops and unloads the relay first, confirms that it stopped, then removes and
+verifies the update dead-man before removing the service files (including the macOS wrapper).
+A failed step names what needs attention and preserves the remaining files. Linux reloads
+systemd after removal and reports reload errors. Repeating uninstall with nothing installed
+succeeds and says so; systemd lingering and your drop-ins are left alone.
+
 **Windows.** The service is a Task Scheduler task of yours, `wsmp-relay-<your account SID>`
 (for example `wsmp-relay-S-1-5-21-…-1001`; 0.4.x used `wsmp-relay-<username>`, which two
 accounts with the same user name in different domains shared). `wsmp service install` and

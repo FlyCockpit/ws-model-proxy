@@ -17,6 +17,8 @@ style. See [release notes](docs/release-notes/) for the 0.4.x history.
   user manager has no such target, so it did nothing.
 - The service prompt and the enrollment page no longer promise a start at boot everywhere: it
   does on Linux with lingering on; on macOS and Windows the service starts when you log in.
+- `wsmp service uninstall` stops and unloads the service first, and stops with the error instead
+  of deleting the files anyway. It also removes the update rollback job it used to leave behind.
 
 ## [1.0.0] - 2026-11-30
 

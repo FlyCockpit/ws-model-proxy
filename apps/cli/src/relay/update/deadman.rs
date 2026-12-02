@@ -300,7 +300,10 @@ impl SystemdTimer {
 
     fn unit(suffix: &str) -> Result<(bool, bool)> {
         let unit = format!("{LINUX_UNIT}.{suffix}");
-        let (_, output) = Self::systemctl(&["show", &unit, "-p", "LoadState,ActiveState"])?;
+        let output = crate::host::service::systemd::show(
+            &mut crate::host::service::systemd::UserSystemctl,
+            &unit,
+        )?;
         Ok(systemd_unit_state(&output))
     }
 
@@ -321,10 +324,10 @@ impl SystemdTimer {
 #[cfg(target_os = "linux")]
 impl Scheduler for SystemdTimer {
     fn present(&self) -> Result<bool> {
-        let (_, timer_file) = Self::files()?;
+        let (service_file, timer_file) = Self::files()?;
         let (_, timer_active) = Self::unit("timer")?;
         let (service, active) = Self::unit("service")?;
-        Ok(timer_file.exists() || timer_active || (service && active))
+        Ok(service_file.exists() || timer_file.exists() || timer_active || (service && active))
     }
     fn running(&self) -> Result<bool> {
         Ok(Self::unit("service")?.1)
@@ -361,21 +364,17 @@ impl Scheduler for SystemdTimer {
     fn remove(&self) -> Result<()> {
         let timer = format!("{LINUX_UNIT}.timer");
         let service = format!("{LINUX_UNIT}.service");
-        // Never stops the service: a rollback that runs now finishes.
-        let _ = Self::systemctl(&["disable", "--now", &timer]);
         let (service_file, timer_file) = Self::files()?;
-        for file in [&timer_file, &service_file] {
-            match std::fs::remove_file(file) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => {
-                    return Err(error).with_context(|| format!("removing `{}`", file.display()));
-                }
-            }
-        }
-        let _ = Self::systemctl(&["daemon-reload"]);
-        let _ = Self::systemctl(&["reset-failed", &timer, &service]);
-        Ok(())
+        crate::host::service::systemd::remove_timer(
+            &mut crate::host::service::systemd::UserSystemctl,
+            &timer,
+            &service,
+            timer_file.exists(),
+            || {
+                remove_job_file(&timer_file)?;
+                remove_job_file(&service_file)
+            },
+        )
     }
 }
 
@@ -459,14 +458,11 @@ impl LaunchAgent {
             .join(format!("{MACOS_LABEL}.plist")))
     }
     fn print() -> Result<Option<String>> {
-        let target = format!("{}/{MACOS_LABEL}", Self::domain());
-        let (ok, output) = crate::process::bounded_run::management::run_bounded(
-            "launchctl",
-            &["print".into(), target],
-            &[],
-            Duration::from_secs(15),
-        )?;
-        Ok(ok.then_some(output))
+        crate::host::service::launchd::agent_output(
+            &mut crate::host::service::launchd::SystemLaunchctl,
+            &format!("{}/{MACOS_LABEL}", Self::domain()),
+            Instant::now() + Duration::from_secs(15),
+        )
     }
 }
 
@@ -504,24 +500,34 @@ impl Scheduler for LaunchAgent {
         Ok(())
     }
     fn remove(&self) -> Result<()> {
-        // The plist first: when the dead-man removes itself, the bootout ends
-        // its own process, and nothing after it runs. Bootout by label needs no
-        // file.
         let plist = Self::plist_path()?;
-        if plist.exists() {
-            std::fs::remove_file(&plist)
-                .with_context(|| format!("removing `{}`", plist.display()))?;
+        // A rollback removes itself: its bootout ends this process, so the
+        // plist must be gone first in that case. External uninstall refuses
+        // a running rollback before it reaches here.
+        let running = self.running()?;
+        if running {
+            remove_job_file(&plist)?;
         }
-        let _ = crate::process::bounded_run::management::run_bounded(
-            "launchctl",
-            &[
-                "bootout".into(),
-                format!("{}/{MACOS_LABEL}", Self::domain()),
-            ],
-            &[],
-            Duration::from_secs(15),
+        crate::host::service::launchd::unload_agent(
+            &mut crate::host::service::launchd::SystemLaunchctl,
+            &format!("{}/{MACOS_LABEL}", Self::domain()),
+            Instant::now() + Duration::from_secs(15),
+        )?;
+        remove_job_file(&plist)?;
+        anyhow::ensure!(
+            !self.present()?,
+            "update dead-man `{MACOS_LABEL}` is still present"
         );
         Ok(())
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+fn remove_job_file(path: &Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error).with_context(|| format!("removing `{}`", path.display())),
     }
 }
 
@@ -684,7 +690,7 @@ impl Scheduler for ScheduledTask {
                 "(Get-ScheduledTask -TaskName {} -ErrorAction Stop).State",
                 powershell_quote(&name)
             );
-            let (_, output) = crate::process::bounded_run::management::run_bounded(
+            let (ok, output) = crate::process::bounded_run::management::run_bounded(
                 "powershell",
                 &[
                     "-NoProfile".into(),
@@ -695,7 +701,17 @@ impl Scheduler for ScheduledTask {
                 &[],
                 Duration::from_secs(30),
             )?;
-            if output.trim() == "Running" {
+            anyhow::ensure!(
+                ok,
+                "querying update dead-man task `{name}` failed: {}",
+                output.trim()
+            );
+            anyhow::ensure!(
+                matches!(output.trim(), "Running" | "Ready" | "Disabled" | "Queued"),
+                "unknown state for update dead-man task `{name}`: {}",
+                output.trim()
+            );
+            if output.trim() == "Running" || output.trim() == "Queued" {
                 return Ok(true);
             }
         }
@@ -732,8 +748,17 @@ impl Scheduler for ScheduledTask {
     }
     fn remove(&self) -> Result<()> {
         for name in Self::registered()? {
-            let _ = Self::schtasks(&["/Delete", "/TN", &name, "/F"]);
+            crate::host::service::task_names::delete_verified(
+                &crate::host::service::task_scheduler::SystemTasks,
+                &name,
+            )
+            .with_context(|| format!("removing update dead-man task `{name}`"))?;
         }
+        anyhow::ensure!(
+            !self.present()?,
+            "an update dead-man scheduled task is still registered"
+        );
+        remove_job_file(&crate::paths::state_dir()?.join("update/deadman-task.xml"))?;
         Ok(())
     }
 }

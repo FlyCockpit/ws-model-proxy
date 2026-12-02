@@ -2,12 +2,10 @@
 //! logs of the per-user relay service (`crate::host::service`, which knows the
 //! service managers), printing what it did.
 
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", windows))]
 use std::fs;
 #[cfg(any(target_os = "macos", windows))]
 use std::path::PathBuf;
-#[cfg(target_os = "linux")]
-use std::process::Command;
 
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 use anyhow::Context;
@@ -15,6 +13,9 @@ use anyhow::Result;
 use clap::Subcommand;
 
 use crate::app::output;
+
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+mod uninstall;
 
 #[derive(Debug, clap::Args)]
 pub struct Args {
@@ -290,42 +291,9 @@ pub fn install(_to_stderr: bool) -> Result<()> {
     unreachable!()
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 fn uninstall() -> Result<()> {
-    let file = crate::host::service::service_file()?;
-    let _ = Command::new("systemctl")
-        .args([
-            "--user",
-            "disable",
-            "--now",
-            crate::host::service::LINUX_UNIT,
-        ])
-        .envs(crate::host::service::user_bus_env())
-        .status();
-    if file.exists() {
-        fs::remove_file(&file).with_context(|| format!("removing `{}`", file.display()))?;
-    }
-    let _ = Command::new("systemctl")
-        .args(["--user", "daemon-reload"])
-        .envs(crate::host::service::user_bus_env())
-        .status();
-    output::line("uninstalled relay service")
-}
-
-#[cfg(target_os = "macos")]
-fn uninstall() -> Result<()> {
-    let file = crate::host::service::service_file()?;
-    let domain = crate::host::service::launchd::launchd_domain()?;
-    crate::host::service::launchd::bootout_if_loaded(&domain, &file);
-    if file.exists() {
-        fs::remove_file(&file).with_context(|| format!("removing `{}`", file.display()))?;
-    }
-    if let Ok(wrapper) = crate::host::service::macos_wrapper_path()
-        && wrapper.exists()
-    {
-        let _ = fs::remove_file(&wrapper);
-    }
-    output::line("uninstalled relay service")
+    uninstall::run()
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
@@ -685,26 +653,6 @@ pub fn install(to_stderr: bool) -> Result<()> {
         format!("installed and started the scheduled task `{name}`"),
     )?;
     registered.into_result()
-}
-
-#[cfg(windows)]
-fn uninstall() -> Result<()> {
-    let (names, account) = crate::host::service::task_scheduler::relay_task_names()?;
-    // The SID-named task and this account's 0.4.x one; already gone is fine.
-    // A failed query or delete stops here, with the definition file kept.
-    let done = crate::host::service::task_names::unregister(
-        &crate::host::service::task_scheduler::SystemTasks,
-        &names,
-        &account,
-    )?;
-    for note in done.notes() {
-        output::diagnostic(note)?;
-    }
-    let file = crate::host::service::service_file()?;
-    if file.exists() {
-        fs::remove_file(&file).with_context(|| format!("removing `{}`", file.display()))?;
-    }
-    output::line("uninstalled relay service")
 }
 
 #[cfg(windows)]
