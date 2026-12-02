@@ -3,10 +3,11 @@ import { toast } from "@ws-model-proxy/ui/lib/toast";
 import { cn } from "@ws-model-proxy/ui/lib/utils";
 import { useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { CodeSnippet } from "@/components/code-snippet";
 import { WideContent } from "@/components/wide-content";
 import { useTerminalCopy } from "@/hooks/use-terminal-copy";
 import { useTerminalPane } from "@/hooks/use-terminal-pane";
-import type { TerminalOutputEvent } from "@/hooks/use-terminal-sessions";
+import type { TerminalOutputEvent, TypedCommandNote } from "@/hooks/use-terminal-sessions";
 import type { TerminalControls, TerminalGeometry } from "@/hooks/use-xterm";
 import type { TerminalImageAttachment } from "@/lib/terminal-images";
 import { TERMINAL_FONT_DEFAULT } from "@/lib/terminal-key-gestures";
@@ -15,6 +16,9 @@ import type { TerminalInputOrigin, TerminalSize } from "@/lib/terminal-writer";
 import { useUiPreferences } from "@/stores/ui-preferences";
 
 type TerminalPaneProps = {
+  typedCommandNote?: TypedCommandNote | null;
+  registerPasteMode?: (localId: string, read: (() => boolean) | null) => void;
+  pasteModeChanged?: (localId: string) => void;
   localId: string;
   active: boolean;
   /**
@@ -146,6 +150,13 @@ export function TerminalPane(props: TerminalPaneProps) {
               "touch-none overflow-x-hidden overflow-y-hidden [&_*]:touch-none",
         )}
       />
+      {props.typedCommandNote ? (
+        <CommandNote
+          note={props.typedCommandNote}
+          hidden={selectionText !== null}
+          onDismiss={focusTerminal}
+        />
+      ) : null}
       {selectionText !== null ? (
         <SelectTextOverlay
           text={selectionText}
@@ -264,6 +275,59 @@ function SelectTextOverlay({
           </pre>
         </WideContent>
       </div>
+    </div>
+  );
+}
+
+/** Stays with the tab after Run removed the item from the waiting list. */
+function CommandNote({
+  note,
+  hidden,
+  onDismiss,
+}: {
+  note: TypedCommandNote;
+  hidden: boolean;
+  onDismiss: () => void;
+}) {
+  const { t } = useTranslation("terminals");
+  const [dismissed, setDismissed] = useState<TypedCommandNote | null>(null);
+  const restoreFocus = useCallback(
+    (node: HTMLDivElement | null) => {
+      if (!node) return;
+      return () => {
+        // Automatic typing also removes this note, including its focused copy/review controls.
+        if (node.contains(document.activeElement)) onDismiss();
+      };
+    },
+    [onDismiss],
+  );
+  if (dismissed === note) return null;
+  return (
+    <div
+      ref={restoreFocus}
+      hidden={hidden}
+      className="absolute inset-x-3 top-2 z-20 flex max-h-[calc(100%-1rem)] min-w-0 flex-col gap-2 overflow-x-hidden overflow-y-auto overscroll-contain rounded-md border bg-popover p-3 text-popover-foreground"
+    >
+      <p role="status" className="text-sm">
+        {t(`typedCommandReason.${note.reason}`)}
+      </p>
+      <CodeSnippet
+        code={note.command}
+        copyLabel={t("copyCommand")}
+        reviewLabel={t("commandLabel")}
+      />
+      <Button
+        type="button"
+        size="touch"
+        variant="ghost"
+        className="self-end"
+        onClick={() => {
+          setDismissed(note);
+          onDismiss();
+        }}
+      >
+        {t("dismiss")}
+      </Button>
     </div>
   );
 }

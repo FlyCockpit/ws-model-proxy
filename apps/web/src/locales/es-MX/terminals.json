@@ -30,7 +30,7 @@
     "wsl": "WSL: {{distro}}"
   },
   "queuedTitle": "Comandos en espera para ti",
-  "queuedDescription": "Un agente te pidió ejecutarlos. Ejecutar abre una terminal con el comando escrito; tú presionas Enter.",
+  "queuedDescription": "Un agente te pidió ejecutar estos comandos. Ejecutar abre una terminal y escribe el comando cuando es seguro; tú presionas Enter.",
   "queuedEmpty": "Nada te está esperando.",
   "queuedLoadFailed": "No se pudieron cargar los comandos en espera.",
   "run": "Ejecutar",
@@ -75,8 +75,8 @@
   "endSession": "Terminar sesión",
   "ending": "Terminando…",
   "endFailed": "El servidor no pudo terminar esta sesión. Inténtalo de nuevo.",
-  "typedCommandHint": "El comando está escrito en la terminal. Revísalo y presiona Enter para ejecutarlo.",
-  "typedCommandNotTyped": "Este comando tiene más de una línea o caracteres que no son ASCII simple, así que no se escribió. Cópialo de la lista y pégalo en la terminal.",
+  "typedCommandHint": "El comando se escribe en la terminal cuando el shell está listo. Los comandos de varias líneas se pegan sin ejecutarse. Revísalo y presiona Enter para ejecutarlo.",
+  "typedCommandNotTyped": "Este comando no se puede escribir de forma segura. La pestaña de la terminal explica por qué y tiene un botón Copiar comando.",
   "trustNewKey": "Confiar en la nueva clave",
   "identityChangedDetail": "La clave de identidad de este nodo cambió (nueva huella {{fingerprint}}). Confía en ella solo si reinstalaste o volviste a inscribir el nodo.",
   "trustFailed": "La identidad del nodo volvió a cambiar. Revísala antes de confiar en ella.",
@@ -321,5 +321,14 @@
   "endConfirm": {
     "title": "¿Terminar esta sesión?",
     "description": "El shell en {{node}} se detiene para todos los que lo ven, y se termina todo lo que se ejecuta en él. Para solo salir, usa Dejar de ver."
+  },
+  "commandLabel": "Comando por revisar",
+  "commandLines_one": "{{count}} línea",
+  "commandLines_other": "{{count}} líneas",
+  "typedCommandReason": {
+    "unsafe": "El comando no se escribió porque contiene caracteres no seguros o termina con un salto de línea. Selecciónalo y cópialo, o usa Copiar comando.",
+    "tooLarge": "El comando, o una de sus líneas, es demasiado largo para escribirlo de forma segura. Selecciónalo y cópialo, o usa Copiar comando.",
+    "unsupported": "No se pudo confirmar el pegado seguro de saltos de línea o tabulaciones con la salida en vivo del shell, así que el comando no se escribió. Usa Copiar comando para pegarlo manualmente. Si el pegado seguro se confirma después, se escribirá entonces.",
+    "typedFirst": "Escribiste o pegaste en esta pestaña primero, así que el comando no se escribió. Selecciónalo y cópialo, o usa Copiar comando."
   }
 }

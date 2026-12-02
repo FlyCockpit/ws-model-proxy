@@ -50,13 +50,15 @@ import {
 } from "@/lib/terminal-images";
 import {
   clampTerminalAxis,
+  commandNeedsPaste,
   encodeSealedFrame,
   type ListedCli,
   type SealedTerminalFrame,
   type TerminalClientMessage,
   type TerminalServerMessage,
   type TerminalWriterLabel,
-  typableCommand,
+  type TypedCommandRefusal,
+  typedCommandRefusal,
 } from "@/lib/terminal-protocol";
 import {
   OPENING,
@@ -107,6 +109,18 @@ const CLI_LIST_REFRESH_TIMEOUT_MS = 5_000;
  * and echoes; the person reads it before pressing Enter either way.
  */
 const TYPED_COMMAND_QUIET_MS = 300;
+const TYPED_COMMAND_PASTE_GRACE_MS = 2000;
+
+export type TypedCommandNote = {
+  command: string;
+  reason: TypedCommandRefusal | "unsupported" | "typedFirst";
+};
+
+type TypedCommand = {
+  text: string;
+  phase: "waiting" | "queued" | "sent" | "typedFirst" | TypedCommandRefusal;
+  lastOutputAt?: number;
+};
 /** Refusals that "Trust new key" can lift. A key swapped mid-handshake cannot. */
 const IDENTITY_RETRY_REASONS = new Set(["identity_changed", "identity_invalid"]);
 /** The CLI refuses a handshake that carries no browser identity with this reason. */
@@ -178,6 +192,7 @@ export type TerminalTab = {
    *   again.
    */
   ending: "pending" | "failed" | null;
+  typedCommandNote?: TypedCommandNote | null;
 };
 
 /**
@@ -350,7 +365,7 @@ function newTab(input: {
 export type OpenTicketInput = {
   cliDeviceId: string;
   ticket: string;
-  /** Typed into the shell once it shows output; never with a newline. */
+  /** Typed once the shell is ready; never with an Enter. */
   typedCommand?: string;
   /** An attach ticket for this interactive step's operator terminal. */
   stepId?: string;
@@ -396,7 +411,7 @@ export function useTerminalSessions(options: UseTerminalSessionsOptions = {}): {
   /**
    * Open a terminal from a ticket (`nodes.terminals.openTicket` / `nodes.queued.run`). Refreshes
    * the CLI list first, so a node that just came online can open. `typedCommand` is typed into
-   * the shell once it shows output, without a newline: the person presses Enter.
+   * the shell once ready, without Enter: multi-line text needs safe bracketed paste.
    */
   openTicket: (input: OpenTicketInput) => void;
   /** Ask the relay for the current CLI list; resolves when it arrives (or times out). */
@@ -420,6 +435,9 @@ export function useTerminalSessions(options: UseTerminalSessionsOptions = {}): {
    * reports). The origin decides what the send-time gateway allows; it defaults to `user`.
    */
   sendInput: (localId: string, data: string | Uint8Array, origin?: TerminalInputOrigin) => void;
+  /** Register this pane's live, fully parsed xterm paste-mode reader. */
+  registerPasteMode: (localId: string, read: (() => boolean) | null) => void;
+  pasteModeChanged: (localId: string) => void;
   uploadImage: (
     localId: string,
     file: File,
@@ -538,13 +556,17 @@ export function useTerminalSessions(options: UseTerminalSessionsOptions = {}): {
    * flight (a seal, a decryption) may finish, but it can neither send nor schedule anything.
    */
   const disposedRef = useRef(false);
-  /** localId -> a command to type (no newline) once the tab's shell shows output. */
-  const typedCommandsRef = useRef(new Map<string, string>());
+  /** State outlives an attach: a command is typed at most once per tab. */
+  const typedCommandsRef = useRef(new Map<string, TypedCommand>());
+  const pasteModeRef = useRef(new Map<string, () => boolean>());
+  const pasteGraceOverRef = useRef(new Set<string>());
+  const pasteNoticeTimersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   /**
-   * Tabs whose shell has shown output. A command waits for that first, then for the output to go
-   * quiet: showing, measuring or resuming a tab only restarts the quiet wait of one already here.
+   * Tabs whose shell has shown output on this attach. The value is true only after live output,
+   * never replay: a quiet gap in split scrollback cannot authorize a multi-line paste. Single
+   * lines keep the existing first-output heuristic, including after a reattach.
    */
-  const typedReadyRef = useRef(new Set<string>());
+  const typedReadyRef = useRef(new Map<string, boolean>());
   /** localId -> the quiet-period timer before its command is typed. */
   const typedTimersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   /** `sendInput`, for the output path defined before it. */
@@ -698,6 +720,9 @@ export function useTerminalSessions(options: UseTerminalSessionsOptions = {}): {
       abandonHandshake(localId, tab.terminalId);
       typedCommandsRef.current.delete(localId);
       typedReadyRef.current.delete(localId);
+      pasteModeRef.current.delete(localId);
+      pasteGraceOverRef.current.delete(localId);
+      clearTimer(pasteNoticeTimersRef.current, localId);
       clearTimer(typedTimersRef.current, localId);
       // A close still owed for it goes on without the tab.
       closes.forgetTab(localId);
@@ -812,33 +837,97 @@ export function useTerminalSessions(options: UseTerminalSessionsOptions = {}): {
     [attachments],
   );
 
+  const typedNote = useCallback(
+    (localId: string, reason: TypedCommandNote["reason"] | null) => {
+      const command = typedCommandsRef.current.get(localId);
+      if (!command) return;
+      updateTabNow(localId, (tab) => {
+        if ((tab.typedCommandNote?.reason ?? null) === reason) return tab;
+        return { ...tab, typedCommandNote: reason ? { command: command.text, reason } : null };
+      });
+    },
+    [updateTabNow],
+  );
+
+  const safePasteReady = useCallback(
+    (localId: string) =>
+      typedReadyRef.current.get(localId) === true && pasteModeRef.current.get(localId)?.() === true,
+    [],
+  );
+
+  const typedAllowed = useCallback(
+    (localId: string, item: InputItem): boolean => {
+      if (item.origin !== "typed") return true;
+      const command = typedCommandsRef.current.get(localId);
+      return (
+        command?.phase === "queued" &&
+        command.lastOutputAt !== undefined &&
+        performance.now() - command.lastOutputAt >= TYPED_COMMAND_QUIET_MS &&
+        (!commandNeedsPaste(command.text) || safePasteReady(localId))
+      );
+    },
+    [safePasteReady],
+  );
+
+  const userTyped = useCallback(
+    (localId: string) => {
+      const command = typedCommandsRef.current.get(localId);
+      if (!command || (command.phase !== "waiting" && command.phase !== "queued")) return;
+      command.phase = "typedFirst";
+      clearTimer(typedTimersRef.current, localId);
+      clearTimer(pasteNoticeTimersRef.current, localId);
+      typedNote(localId, "typedFirst");
+    },
+    [clearTimer, typedNote],
+  );
+
   const scheduleTypedCommand = useCallback(
     (localId: string) => {
       if (disposedRef.current) return;
-      if (!typedCommandsRef.current.has(localId) || !typedReadyRef.current.has(localId)) return;
+      const command = typedCommandsRef.current.get(localId);
+      if (command?.phase !== "waiting" || !typedReadyRef.current.has(localId)) return;
       const timers = typedTimersRef.current;
-      const previous = timers.get(localId);
-      if (previous) clearTimeout(previous);
+      clearTimer(timers, localId);
       timers.set(
         localId,
         setTimeout(() => {
           timers.delete(localId);
-          const typed = typedCommandsRef.current.get(localId);
-          // Not live now (the socket dropped): wait for output after the reattach.
-          if (typed === undefined || !liveSessionOf(localId)) return;
-          // Select text pauses input: the command waits until the mode ends.
+          if (command.phase !== "waiting" || !liveSessionOf(localId)) return;
           if (selectingRef.current === localId) return;
-          // Typing it as a follower takes over, which needs the visible, measured tab: it waits
-          // until the tab is shown and measured (sendResize schedules it again).
           const following = needsTakeover(viewRef.current.get(localId) ?? { writer: "you" });
           if (following && !(activeRef.current === localId && measurableRef.current.has(localId)))
             return;
-          typedCommandsRef.current.delete(localId);
-          sendInputRef.current(localId, typed, "typed");
+          if (commandNeedsPaste(command.text) && !safePasteReady(localId)) return;
+          command.phase = "queued";
+          sendInputRef.current(localId, command.text, "typed");
         }, TYPED_COMMAND_QUIET_MS),
       );
     },
-    [liveSessionOf],
+    [clearTimer, liveSessionOf, safePasteReady],
+  );
+
+  const registerPasteMode = useCallback(
+    (localId: string, read: (() => boolean) | null) => {
+      if (read) pasteModeRef.current.set(localId, read);
+      else pasteModeRef.current.delete(localId);
+      scheduleTypedCommand(localId);
+    },
+    [scheduleTypedCommand],
+  );
+  const pasteModeChanged = useCallback(
+    (localId: string) => {
+      const command = typedCommandsRef.current.get(localId);
+      if (
+        command &&
+        (command.phase === "waiting" || command.phase === "queued") &&
+        pasteGraceOverRef.current.has(localId) &&
+        commandNeedsPaste(command.text) &&
+        !safePasteReady(localId)
+      )
+        typedNote(localId, "unsupported");
+      scheduleTypedCommand(localId);
+    },
+    [safePasteReady, scheduleTypedCommand, typedNote],
   );
 
   /** Output as delivered to a pane: marked `retired` when its attach has ended. */
@@ -854,8 +943,36 @@ export function useTerminalSessions(options: UseTerminalSessionsOptions = {}): {
     (localId: string, event: TerminalOutputEvent) => {
       // A frame that was mid-decryption when its tab closed has nowhere to go.
       if (!tabsRef.current.some((tab) => tab.localId === localId)) return;
-      if (event.kind === "data") {
-        typedReadyRef.current.add(localId);
+      const stage = attachments.stage(localId);
+      if (
+        event.kind === "data" &&
+        stage?.stage === "live" &&
+        stage.session.attach === event.attach &&
+        event.attach > (retiredThroughRef.current.get(localId) ?? 0)
+      ) {
+        const firstOutput = !typedReadyRef.current.has(localId);
+        typedReadyRef.current.set(localId, !event.replay);
+        const command = typedCommandsRef.current.get(localId);
+        if (command) command.lastOutputAt = performance.now();
+        if (
+          firstOutput &&
+          command &&
+          (command.phase === "waiting" || command.phase === "queued") &&
+          commandNeedsPaste(command.text)
+        ) {
+          pasteNoticeTimersRef.current.set(
+            localId,
+            setTimeout(() => {
+              pasteNoticeTimersRef.current.delete(localId);
+              pasteGraceOverRef.current.add(localId);
+              if (
+                (command.phase === "waiting" || command.phase === "queued") &&
+                !safePasteReady(localId)
+              )
+                typedNote(localId, "unsupported");
+            }, TYPED_COMMAND_PASTE_GRACE_MS),
+          );
+        }
         scheduleTypedCommand(localId);
       }
       const listener = listenersRef.current.get(localId);
@@ -873,7 +990,7 @@ export function useTerminalSessions(options: UseTerminalSessionsOptions = {}): {
       if (queued.length > OUTPUT_BUFFER_EVENTS) queued.shift();
       buffersRef.current.set(localId, queued);
     },
-    [attachments, delivered, scheduleTypedCommand],
+    [attachments, delivered, safePasteReady, scheduleTypedCommand, typedNote],
   );
 
   const applyPtySize = useCallback(
@@ -1010,15 +1127,24 @@ export function useTerminalSessions(options: UseTerminalSessionsOptions = {}): {
           !disposedRef.current &&
           tab &&
           tab.ending !== "pending" &&
-          !typedCommandsRef.current.has(localId)
+          typedCommandsRef.current.get(localId)?.phase === "queued"
         ) {
-          typedCommandsRef.current.set(localId, item.text);
+          const command = typedCommandsRef.current.get(localId);
+          if (command) {
+            command.phase = "waiting";
+            if (
+              pasteGraceOverRef.current.has(localId) &&
+              commandNeedsPaste(command.text) &&
+              !safePasteReady(localId)
+            )
+              typedNote(localId, "unsupported");
+          }
           restored = true;
         }
       }
       if (restored) scheduleTypedCommand(localId);
     },
-    [scheduleTypedCommand],
+    [safePasteReady, scheduleTypedCommand, typedNote],
   );
 
   /**
@@ -1033,6 +1159,12 @@ export function useTerminalSessions(options: UseTerminalSessionsOptions = {}): {
       if (session.ended) return;
       session.ended = true;
       const localId = session.localId;
+      // A replacement attach needs fresh output; the old xterm's mode is not
+      // evidence that the reattached shell is ready for this command.
+      typedReadyRef.current.delete(localId);
+      clearTimer(typedTimersRef.current, localId);
+      clearTimer(pasteNoticeTimersRef.current, localId);
+      pasteGraceOverRef.current.delete(localId);
       const batch = session.batch;
       if (batch.timer) clearTimeout(batch.timer);
       batch.timer = null;
@@ -1089,15 +1221,14 @@ export function useTerminalSessions(options: UseTerminalSessionsOptions = {}): {
       if (items.length === 0) return;
       // Input waits in order; an image paste does not wait (Select text drops it).
       const hold = (held: readonly InputItem[]) => {
+        // A typed command returns to waiting, never bypassing its paste-mode check.
         settleUnsent(
           localId,
-          held.filter((item) => item.image),
+          held.filter((item) => item.image || item.origin === "typed"),
         );
         // Ahead of anything already back in the batch: it was made after these. Only input that
         // could take over waits: a reply or a scroll is for the moment it was made.
-        batch.returned.unshift(
-          ...held.filter((item) => !item.image && inputTakesOver(item.origin)),
-        );
+        batch.returned.unshift(...held.filter((item) => !item.image && item.origin === "user"));
       };
       if (selectingRef.current === localId) {
         hold(items);
@@ -1108,8 +1239,10 @@ export function useTerminalSessions(options: UseTerminalSessionsOptions = {}): {
       const takeOver =
         !writer && items.some((item) => inputTakesOver(item.origin)) && canTakeOver(localId);
       const own = ownSizeRef.current.get(localId);
-      const sending = items.filter((item) =>
-        inputTakesOver(item.origin) ? writer || takeOver : writer,
+      const sending = items.filter(
+        (item) =>
+          typedAllowed(localId, item) &&
+          (inputTakesOver(item.origin) ? writer || takeOver : writer),
       );
       const going = new Set(sending);
       settleUnsent(
@@ -1132,6 +1265,11 @@ export function useTerminalSessions(options: UseTerminalSessionsOptions = {}): {
         run = [];
       };
       for (const item of sending) {
+        if (item.origin === "typed") {
+          endRun();
+          frames.push({ plaintext: encodeTerminalData(item.bytes), items: [item] });
+          continue;
+        }
         if (item.image) {
           endRun();
           frames.push({
@@ -1164,6 +1302,7 @@ export function useTerminalSessions(options: UseTerminalSessionsOptions = {}): {
           () => {
             const tab = tabsRef.current.find((item) => item.localId === localId);
             if (!tab || tab.ending === "pending" || selectingRef.current === localId) return false;
+            if (!stepItems.every((item) => typedAllowed(localId, item))) return false;
             if (!takeOver) return mayWrite(localId);
             // Taking over: still a follower, still the visible measured tab, same measurement.
             return (
@@ -1197,11 +1336,30 @@ export function useTerminalSessions(options: UseTerminalSessionsOptions = {}): {
       }
       frames.forEach((frame, index) => {
         const sent = results?.[index] === true;
-        if (sent) for (const item of frame.items) item.image?.done(true);
+        if (sent)
+          for (const item of frame.items) {
+            item.image?.done(true);
+            if (item.origin === "typed") {
+              const command = typedCommandsRef.current.get(localId);
+              if (command) command.phase = "sent";
+              clearTimer(pasteNoticeTimersRef.current, localId);
+              typedNote(localId, null);
+            }
+          }
         else settleUnsent(localId, frame.items);
       });
     },
-    [canTakeOver, clearTimer, mayWrite, sealAndSend, setView, settleUnsent, viewOf],
+    [
+      canTakeOver,
+      clearTimer,
+      mayWrite,
+      sealAndSend,
+      setView,
+      settleUnsent,
+      typedAllowed,
+      typedNote,
+      viewOf,
+    ],
   );
 
   /** Queue a gateway step for the tab's batch on its attach's queue (one at a time). */
@@ -2357,8 +2515,13 @@ export function useTerminalSessions(options: UseTerminalSessionsOptions = {}): {
       });
       viewRef.current.set(tab.localId, { writer: tab.writer });
       attachments.add(tab.localId, { terminalId: null, ticket });
-      if (typedCommand !== undefined && typableCommand(typedCommand)) {
-        typedCommandsRef.current.set(tab.localId, typedCommand);
+      if (typedCommand !== undefined) {
+        const refusal = typedCommandRefusal(typedCommand);
+        typedCommandsRef.current.set(tab.localId, {
+          text: typedCommand,
+          phase: refusal ?? "waiting",
+        });
+        if (refusal) tab.typedCommandNote = { command: typedCommand, reason: refusal };
       }
       tabsRef.current = [...tabsRef.current, tab];
       setTabs((current) => [...current, tab]);
@@ -2467,20 +2630,26 @@ export function useTerminalSessions(options: UseTerminalSessionsOptions = {}): {
       // asynchronous paths can produce it. (Input queued before the mode started waits instead,
       // and a ticket's typed command is held by its own timer.)
       if (selectingRef.current === localId && origin !== "typed") return;
+      const original = typeof data === "string" ? data : undefined;
+      if (origin === "typed" && typeof data === "string" && commandNeedsPaste(data)) {
+        data = `\x1b[200~${data.replaceAll("\n", "\r")}\x1b[201~`;
+      }
       const bytes = typeof data === "string" ? textEncoder.encode(data) : data;
+      // IME composition starts user input before it produces committed bytes.
+      if (origin === "user") userTyped(localId);
       if (bytes.length === 0) return;
       // Input belongs to the attach it is made on. With none live it has nowhere to go (a
       // ticket's typed command waits for the next one).
       const session = liveSessionOf(localId);
       if (!session) {
         if (origin === "typed" && typeof data === "string")
-          settleUnsent(localId, [{ bytes, origin, text: data }]);
+          settleUnsent(localId, [{ bytes, origin, text: original }]);
         return;
       }
       const batch = session.batch;
       batch.items.push(
         origin === "typed" && typeof data === "string"
-          ? { bytes, origin, text: data }
+          ? { bytes, origin, text: original }
           : { bytes, origin },
       );
       batch.size += bytes.length;
@@ -2491,7 +2660,7 @@ export function useTerminalSessions(options: UseTerminalSessionsOptions = {}): {
       }
       batch.timer ??= setTimeout(() => flushInput(localId), wait);
     },
-    [flushInput, liveSessionOf, settleUnsent],
+    [flushInput, liveSessionOf, settleUnsent, userTyped],
   );
   // `emitOutput` types a ticket's command through it; it is defined before `sendInput`.
   useLayoutEffect(() => {
@@ -2507,6 +2676,7 @@ export function useTerminalSessions(options: UseTerminalSessionsOptions = {}): {
     (localId: string, id: string, data: string) => {
       const session = liveSessionOf(localId);
       if (!session || selectingRef.current === localId) return Promise.resolve(false);
+      userTyped(localId);
       return new Promise<boolean>((resolve) => {
         let settled = false;
         session.batch.items.push({
@@ -2525,7 +2695,7 @@ export function useTerminalSessions(options: UseTerminalSessionsOptions = {}): {
         flushInput(localId);
       });
     },
-    [flushInput, liveSessionOf],
+    [flushInput, liveSessionOf, userTyped],
   );
 
   const sendResize = useCallback(
@@ -2565,6 +2735,7 @@ export function useTerminalSessions(options: UseTerminalSessionsOptions = {}): {
 
   const uploadImage = useCallback(
     async (localId: string, file: File, progress: (percent: number) => void) => {
+      userTyped(localId);
       const tab = tabsRef.current.find((item) => item.localId === localId);
       const session = tab?.terminalId ? attachments.sessionOf(tab.terminalId) : undefined;
       const isCurrent = () => {
@@ -2590,7 +2761,7 @@ export function useTerminalSessions(options: UseTerminalSessionsOptions = {}): {
         progress,
       );
     },
-    [attachments, flushInput, sendOnQueue],
+    [attachments, flushInput, sendOnQueue, userTyped],
   );
 
   // Unmounting ends every attach through the one path (input settled, uploads aborted), then
@@ -2607,6 +2778,7 @@ export function useTerminalSessions(options: UseTerminalSessionsOptions = {}): {
       typedCommandsRef.current.clear();
       for (const timers of [
         typedTimersRef.current,
+        pasteNoticeTimersRef.current,
         resizeTimersRef.current,
         droppedNoticeRef.current,
       ]) {
@@ -2684,6 +2856,8 @@ export function useTerminalSessions(options: UseTerminalSessionsOptions = {}): {
     endSession,
     subscribeOutput,
     sendInput,
+    registerPasteMode,
+    pasteModeChanged,
     uploadImage,
     pasteImage,
     sendResize,

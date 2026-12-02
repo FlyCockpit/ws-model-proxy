@@ -285,14 +285,36 @@ export function parseTerminalServerMessage(value: unknown): TerminalServerMessag
 }
 
 /**
- * Whether a command can be typed into a shell for a person to confirm: one line of printable
- * ASCII. A newline would run it (or part of it) before anyone pressed Enter, and a tab or
- * escape would drive the shell's line editor. Characters past ASCII are refused too: readline
- * in a C locale reads their bytes as Meta keys (M-C-e is shell-expand-line) or strips the high
- * bit, which turns 0x8A / 0x8D into LF / CR. Anything else is shown for the person to copy.
+ * One data frame must fit both the sealed-body limit (one tag byte plus the 16-byte
+ * AES-GCM tag) and the CLI PTY's all-or-nothing 256 KiB input queue. The gateway's
+ * 16 KiB batch threshold is a flush trigger, not a frame splitter or size limit.
  */
+export const TERMINAL_INPUT_FRAME_MAX_BYTES = Math.min(
+  TERMINAL_FRAME_BODY_MAX_BYTES - 1 - 16,
+  256 * 1024,
+);
+export const TYPED_COMMAND_MAX_BYTES = TERMINAL_INPUT_FRAME_MAX_BYTES - 12;
+export const TYPED_COMMAND_LINE_MAX_BYTES = 2048;
+export type TypedCommandRefusal = "unsafe" | "tooLarge";
+
+/** ASCII only: C-locale line editors can interpret non-ASCII bytes as Meta keys. */
+export function typedCommandRefusal(command: string): TypedCommandRefusal | null {
+  if (!/^[\x20-\x7e\t\n]+$/.test(command) || command.endsWith("\n")) return "unsafe";
+  if (
+    command.length > TYPED_COMMAND_MAX_BYTES ||
+    command.split("\n").some((line) => line.length > TYPED_COMMAND_LINE_MAX_BYTES)
+  )
+    return "tooLarge";
+  return null;
+}
+
 export function typableCommand(command: string): boolean {
-  return /^[\x20-\x7e]+$/.test(command);
+  return typedCommandRefusal(command) === null;
+}
+
+/** Tabs and line breaks need one bracketed paste; a plain line keeps the quiet heuristic. */
+export function commandNeedsPaste(command: string): boolean {
+  return command.includes("\n") || command.includes("\t");
 }
 
 /** Clamp a terminal axis to the protocol range, or reject a non-positive value. */

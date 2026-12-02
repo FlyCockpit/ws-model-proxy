@@ -4,20 +4,36 @@ import {
   decodeSealedFrame,
   encodeSealedFrame,
   parseTerminalServerMessage,
+  TERMINAL_INPUT_FRAME_MAX_BYTES,
+  TYPED_COMMAND_MAX_BYTES,
   typableCommand,
+  typedCommandRefusal,
 } from "./terminal-protocol";
 
 describe("typableCommand", () => {
-  it("types one line of printable ASCII only", () => {
-    expect(typableCommand("nvidia-smi -L | head -n 2 && echo '~$HOME'")).toBe(true);
-    expect(typableCommand("")).toBe(false);
-    // Past ASCII: readline may read it as Meta keys or strip the high bit (0x8A -> LF).
-    expect(typableCommand("echo 'héllo'")).toBe(false);
-    expect(typableCommand("ls\u008a")).toBe(false);
-    expect(typableCommand("lså")).toBe(false);
-    for (const control of ["\n", "\r", "\t", "\u001b", "\u007f", "\u0085"]) {
-      expect(typableCommand(`ls${control}rm -rf ~`)).toBe(false);
+  it("allows ASCII, tabs and inner LF, but no trailing Enter or other characters", () => {
+    for (const command of ["echo hello", "printf a\n\tprintf b", "echo\thello"]) {
+      expect(typableCommand(command)).toBe(true);
+      expect(typedCommandRefusal(command)).toBeNull();
     }
+    for (const command of ["", "echo hi\n", "echo café", "echo \u202eevil", "a\x7fb", "a\x9bb"]) {
+      expect(typedCommandRefusal(command)).toBe("unsafe");
+    }
+    for (let code = 0; code < 32; code++) {
+      if (code === 9 || code === 10) continue;
+      expect(typedCommandRefusal(`a${String.fromCharCode(code)}b`)).toBe("unsafe");
+    }
+  });
+
+  it("fits the markers in one frame and refuses any line over 2048 bytes", () => {
+    expect(TERMINAL_INPUT_FRAME_MAX_BYTES).toBe(256 * 1024);
+    expect(TYPED_COMMAND_MAX_BYTES).toBe(256 * 1024 - 12);
+    const text = ("a".repeat(2048) + "\n").repeat(129).slice(0, TYPED_COMMAND_MAX_BYTES);
+    expect(typedCommandRefusal(text)).toBeNull();
+    expect(typedCommandRefusal(text + "a")).toBe("tooLarge");
+    expect(typedCommandRefusal("a".repeat(2048))).toBeNull();
+    expect(typedCommandRefusal("a".repeat(2049))).toBe("tooLarge");
+    expect(typedCommandRefusal("x\n" + "a".repeat(2049) + "\ny")).toBe("tooLarge");
   });
 });
 

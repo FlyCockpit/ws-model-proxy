@@ -35,10 +35,13 @@ import {
 } from "@/lib/terminal-writer";
 
 type XtermHandlers = {
+  /** Paste mode may have changed after queued output was parsed. */
+  onPasteModeChange?: () => void;
   /**
    * Input for the PTY: text (UTF-8), or raw bytes for xterm's binary mouse reports. `origin`
    * tells the session hook's send-time gateway what it is (a reply or the desktop wheel's input
-   * never claims the writer; a touch scroll's is `user`, as a key's is).
+   * never claims the writer; a touch scroll's is `user`, as a key's is). An empty `user`
+   * notification marks composition start before xterm has any committed bytes to send.
    */
   onData: (data: string | Uint8Array, origin: Exclude<TerminalInputOrigin, "typed">) => void;
   onImage?: (file: File) => Promise<TerminalImageAttachment>;
@@ -158,6 +161,7 @@ export function useXterm(options: XtermOptions): {
   /** The current xterm's input paths for on-screen controls, owned by the xterm effect. */
   const controlsImplRef = useRef<ControlsImpl | null>(null);
   const termRef = useRef<Terminal | null>(null);
+  const pendingWritesRef = useRef(0);
   const writerRef = useRef<ReturnType<typeof createReplayAwareWriter> | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   /** The current xterm's touch scrolling, owned by the xterm effect. */
@@ -284,7 +288,24 @@ export function useXterm(options: XtermOptions): {
     gate.clearReplay();
     gate.disarm();
     inputGate.disarm();
-    const writer = createReplayAwareWriter(term, gate);
+    pendingWritesRef.current = 0;
+    // Count every write the replay-aware writer hands to xterm, including reset
+    // barriers and split replay tails. A pending write can turn paste mode off.
+    const writer = createReplayAwareWriter(
+      {
+        write: (data, callback) => {
+          pendingWritesRef.current += 1;
+          term.write(data, () => {
+            if (termRef.current !== term) return;
+            pendingWritesRef.current -= 1;
+            callback?.();
+            handlersRef.current.onPasteModeChange?.();
+          });
+        },
+        reset: () => term.reset(),
+      },
+      gate,
+    );
     writerRef.current = writer;
     type ImagePaste = {
       attachment: TerminalImageAttachment;
@@ -341,7 +362,8 @@ export function useXterm(options: XtermOptions): {
       // xterm answering a touch's release with the release of an earlier touch press whose own
       // release never reached it: not this touch's input, and nothing to send.
       if (touchScroll.foreignRelease(view?.event)) return;
-      const dataOrigin = terminalDataOrigin(text, modifiedF3);
+      const dataOrigin =
+        pasting || view?.event?.type === "paste" ? "user" : terminalDataOrigin(text, modifiedF3);
       if (dataOrigin === "user") modifiedF3 = false;
       // The desktop wheel's input only scrolls: the gateway sends it only from the writer. A touch
       // scroll's is the person's own input, as a tap or a key is: it stays `user` and takes the
@@ -403,6 +425,10 @@ export function useXterm(options: XtermOptions): {
       handlersRef.current.onResize(size);
     });
     const armInput = () => inputGate.arm(performance.now());
+    const startComposition = () => {
+      armInput();
+      if (activeRef.current && !selectingRef.current) handlersRef.current.onData("", "user");
+    };
     // A modifier pressed alone sends nothing, so it must not let other data through.
     const armKey = (event: KeyboardEvent) => {
       if (MODIFIER_KEYS.has(event.key)) return;
@@ -598,7 +624,7 @@ export function useXterm(options: XtermOptions): {
     };
     controlsImplRef.current = controlsImpl;
     container.addEventListener("keydown", armKey, true);
-    container.addEventListener("compositionstart", armInput, true);
+    container.addEventListener("compositionstart", startComposition, true);
     container.addEventListener("compositionupdate", armInput, true);
     container.addEventListener("compositionend", armInput, true);
     container.addEventListener("beforeinput", armTextInput, true);
@@ -621,7 +647,7 @@ export function useXterm(options: XtermOptions): {
       touchScroll.dispose();
       if (touchScrollRef.current === touchScroll) touchScrollRef.current = null;
       container.removeEventListener("keydown", armKey, true);
-      container.removeEventListener("compositionstart", armInput, true);
+      container.removeEventListener("compositionstart", startComposition, true);
       container.removeEventListener("compositionupdate", armInput, true);
       container.removeEventListener("compositionend", armInput, true);
       container.removeEventListener("beforeinput", armTextInput, true);
@@ -731,7 +757,10 @@ export function useXterm(options: XtermOptions): {
     paste: (text) => controlsImplRef.current?.paste(text),
     pasteImages: (files) => controlsImplRef.current?.pasteImages(files),
     applicationCursor: () => termRef.current?.modes.applicationCursorKeysMode ?? false,
-    bracketedPaste: () => termRef.current?.modes.bracketedPasteMode ?? false,
+    bracketedPaste: () =>
+      pendingWritesRef.current === 0 &&
+      termRef.current?.options.ignoreBracketedPasteMode !== true &&
+      (termRef.current?.modes.bracketedPasteMode ?? false),
     focused: () => {
       const textarea = termRef.current?.textarea;
       return !!textarea && textarea.ownerDocument.activeElement === textarea;

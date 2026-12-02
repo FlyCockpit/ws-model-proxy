@@ -5,6 +5,12 @@ style. See [release notes](docs/release-notes/) for the 0.4.x history.
 
 ## [Unreleased]
 
+### Added
+
+- Commands queued for you: multi-line commands are put into the terminal as one bracketed paste
+  when its shell supports it, and never run on their own. Otherwise the terminal says why and has
+  a Copy button. Every queued command, recently closed ones included, has a Copy button.
+
 ### Fixed
 
 - `wsmp service install` no longer adds `network-online.target` to the systemd user unit: the

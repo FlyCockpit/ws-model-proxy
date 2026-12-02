@@ -1,12 +1,21 @@
 // @vitest-environment jsdom
+
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { toast } from "@ws-model-proxy/ui/lib/toast";
 import { createInstance } from "i18next";
 import type { ComponentType } from "react";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 /** The session hook's state for each test: tabs, the socket, and the actions the page calls. */
+const queue = vi.hoisted(() => ({
+  command: "printf a\n\tprintf b",
+  run: vi.fn(),
+}));
+vi.mock("@ws-model-proxy/ui/lib/toast", () => ({
+  toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() },
+}));
 const session = vi.hoisted(() => ({
   current: {} as Record<string, unknown>,
 }));
@@ -24,17 +33,67 @@ vi.mock("@/hooks/use-pointer-reorder", () => ({
   usePointerReorder: () => ({ itemRef: () => undefined, drag: null }),
 }));
 vi.mock("@/components/terminal-pane", () => ({ TerminalPane: () => null }));
+vi.mock("@/components/terminal-node-row", () => ({ TerminalNodeRow: () => null }));
 vi.mock("@/stores/node-live", () => ({ useNodeLive: () => "open" }));
 vi.mock("@/utils/orpc", () => ({
   orpc: {
+    activity: {
+      needsYou: {
+        key: () => ["needs"],
+        list: {
+          queryOptions: () => ({ queryKey: ["needs"], queryFn: async () => ({ items: [] }) }),
+        },
+      },
+    },
     nodes: {
+      terminals: {
+        openTicket: {
+          mutationOptions: (options: Record<string, unknown>) => ({
+            ...options,
+            mutationFn: vi.fn(),
+          }),
+        },
+      },
+      queued: {
+        list: {
+          key: () => ["queued"],
+          queryOptions: ({ input }: { input: { state?: string } }) => ({
+            queryKey: ["queued", input.state ?? "all"],
+            queryFn: async () => ({
+              items: [
+                {
+                  id: input.state ? "waiting" : "closed",
+                  nodeId: "node-1",
+                  command: queue.command,
+                  state: input.state ? "QUEUED" : "RUN",
+                  note: null,
+                  expiresAt: "2026-12-04T00:00:00Z",
+                  decidedAt: input.state ? null : "2026-12-02T00:00:00Z",
+                },
+              ],
+            }),
+          }),
+        },
+        run: {
+          mutationOptions: (options: Record<string, unknown>) => ({
+            ...options,
+            mutationFn: queue.run,
+          }),
+        },
+        dismiss: {
+          mutationOptions: (options: Record<string, unknown>) => ({
+            ...options,
+            mutationFn: vi.fn(),
+          }),
+        },
+      },
       list: {
         queryOptions: () => ({
           queryKey: ["nodes"],
           queryFn: async () => ({
             nodes: [
-              { id: "node-1", slug: "hermes" },
-              { id: "node-2", slug: "mini" },
+              { id: "node-1", slug: "hermes", trust: { effective: "RELAY" } },
+              { id: "node-2", slug: "mini", trust: { effective: "RELAY" } },
             ],
           }),
         }),
@@ -44,6 +103,7 @@ vi.mock("@/utils/orpc", () => ({
 }));
 
 import enDashboard from "@/locales/en-US/dashboard.json";
+import errorsEn from "@/locales/en-US/errors.json";
 import enTerminals from "@/locales/en-US/terminals.json";
 import { Route } from "@/routes/$lang/_auth/_app/terminals";
 import { useUiPreferences } from "@/stores/ui-preferences";
@@ -79,6 +139,7 @@ function setSession(overrides: Record<string, unknown>) {
     detachTab: vi.fn(),
     selectTab: vi.fn(),
     setSelecting: vi.fn(),
+    openTicket: vi.fn(),
     ...overrides,
   };
 }
@@ -94,11 +155,11 @@ function stubPhone(phone: boolean) {
 
 let rerenderPage: () => void = () => undefined;
 
-async function renderPage() {
+async function renderPage(waitForNode = true) {
   const i18n = createInstance();
   await i18n.init({
     lng: "en-US",
-    resources: { "en-US": { terminals: enTerminals, dashboard: enDashboard } },
+    resources: { "en-US": { terminals: enTerminals, dashboard: enDashboard, errors: errorsEn } },
   });
   const queryClient = new QueryClient();
   await Component.preload?.();
@@ -113,7 +174,8 @@ async function renderPage() {
     const view = render(tree());
     rerenderPage = () => view.rerender(tree());
   });
-  await screen.findAllByText("hermes");
+  if (waitForNode) await screen.findAllByText("hermes");
+  else await screen.findByText(enTerminals.queuedTitle);
 }
 
 beforeEach(() => {
@@ -235,4 +297,38 @@ describe("Terminals page header", () => {
     const icon = document.querySelector("[data-terminal-picker] svg[data-icon]") as SVGElement;
     expect(icon.dataset.icon).toBe("eye");
   });
+});
+
+describe("Queued command review", () => {
+  it.each(["printf a\n\tprintf b", "echo unsafe\n"])(
+    "copies waiting and recently closed commands and keeps %j with its tab after Run",
+    async (command) => {
+      stubPhone(false);
+      setSession({ tabs: [], activeLocalId: null });
+      useUiPreferences.getState().setTerminalMaximized(false);
+      queue.command = command;
+      queue.run.mockResolvedValue({ item: { command, nodeId: "node-1" }, ticket: "ticket" });
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+      await renderPage(false);
+      await screen.findByText(enTerminals.queuedClosedTitle);
+      const copies = screen.getAllByRole("button", { name: enTerminals.copyCommand });
+      expect(copies).toHaveLength(2);
+      for (const copy of copies) fireEvent.click(copy);
+      await waitFor(() => expect(writeText).toHaveBeenCalledTimes(2));
+      expect(writeText).toHaveBeenCalledWith(command);
+      expect(screen.getAllByRole("region", { name: enTerminals.commandLabel })).toHaveLength(2);
+      fireEvent.click(screen.getByRole("button", { name: enTerminals.run }));
+      await waitFor(() =>
+        expect(session.current.openTicket).toHaveBeenCalledWith({
+          cliDeviceId: "node-1",
+          ticket: "ticket",
+          typedCommand: command,
+        }),
+      );
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
+      fireEvent.click(copies[1] as HTMLElement);
+      await waitFor(() => expect(toast.error).toHaveBeenCalledWith(errorsEn.couldNotCopy));
+    },
+  );
 });

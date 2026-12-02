@@ -135,6 +135,28 @@ Terminals. Poll its `id` with `node_command_get` as well: the answer has
 `EXPIRED`, `REFUSED` or `WITHDRAWN`) and never output, since the person runs it
 in their terminal.
 
+Run opens a terminal; it never sends Enter. A single printable ASCII line is
+pre-typed after the shell's output settles. Commands with tabs or inner line
+breaks wait for that tab's shell to enable bracketed paste and for all output
+handed to xterm to finish parsing, then go as one bracketed paste in one encrypted
+input frame (LF becomes CR inside the markers). The mode is checked again after
+sealing and whenever held input resumes. A command is typed at most once per tab,
+and never after the person typed or pasted there first. Select text and follower
+takeover rules still apply. Live output on the current attach is also required
+for tabs and multi-line commands, on both a fresh open and a reattach: replayed
+safe-paste settings cannot establish readiness, even after a quiet gap. Without
+certain live output the tab keeps the Copy command fallback. Single lines keep
+their quiet-period behavior after replay.
+
+Empty commands, trailing line breaks, CR, escape/control characters and non-ASCII
+text are never pre-typed. No line may exceed 2048 bytes, and text plus the 12 paste
+marker bytes must fit the CLI's 256 KiB input queue and the sealed-frame limit.
+The terminal tab explains refusals and offers Copy command; a shell without safe
+paste gets that note about two seconds after its first output. If it enables safe
+paste later, the waiting command is typed then. Waiting and Recently closed items
+also offer Copy command, with a bounded, keyboard-scrollable review and line count.
+A failed clipboard write asks the person to select and copy manually.
+
 - **Expiry.** A queued command expires `expiresInHours` after it was queued
   (default 24, at most 168). Past that it reads as `EXPIRED` at once, and the
   hourly retention sweep stores `EXPIRED`. Revoking the credential that queued

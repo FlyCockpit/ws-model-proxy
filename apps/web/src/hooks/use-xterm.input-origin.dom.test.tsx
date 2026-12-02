@@ -248,6 +248,22 @@ describe("input origin: only xterm's own wheel handling is the wheel", () => {
     },
   );
 
+  it.each([
+    ["native", "writer", WRITER],
+    ["native", "follower", FOLLOWER],
+    ["Utilities", "writer", WRITER],
+    ["Utilities", "follower", FOLLOWER],
+  ] as const)("keeps reply-shaped %s paste `user` for a %s", async (source, _role, pane) => {
+    const p = await setup(pane);
+    expect(p.terminal.modes.bracketedPasteMode).toBe(false);
+    const text = "\x1b[1;2R";
+    act(() => {
+      if (source === "native") p.paste(text);
+      else p.view.result.current.controls.paste(text);
+    });
+    expect(p.calls()).toEqual([[text, "user"]]);
+  });
+
   it("keeps insertText `user`, inside or after a wheel", async () => {
     const p = await setup(FOLLOWER);
     p.wheel();
@@ -277,7 +293,10 @@ describe("input origin: only xterm's own wheel handling is the wheel", () => {
     });
     p.wheel();
     await settle();
-    expect(p.calls()).toEqual([["漢", "user"]]);
+    expect(p.calls()).toEqual([
+      ["", "user"],
+      ["漢", "user"],
+    ]);
 
     p.onData.mockClear();
     p.textarea.value = "";
@@ -286,6 +305,7 @@ describe("input origin: only xterm's own wheel handling is the wheel", () => {
     p.duringNextWheel(() => p.key());
     p.wheel();
     expect(p.calls()).toEqual([
+      ["", "user"],
       ["漢", "user"],
       ["\x1b[A", "user"],
     ]);

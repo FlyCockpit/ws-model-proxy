@@ -416,6 +416,9 @@ function TerminalWorkspace({
                   selecting={selecting && tab.localId === activeLocalId}
                   onDoneSelecting={() => sessions.setSelecting(null)}
                   sendInput={sessions.sendInput}
+                  typedCommandNote={tab.typedCommandNote}
+                  registerPasteMode={sessions.registerPasteMode}
+                  pasteModeChanged={sessions.pasteModeChanged}
                   uploadImage={sessions.uploadImage}
                   pasteImage={sessions.pasteImage}
                   sendResize={sessions.sendResize}
@@ -1070,7 +1073,7 @@ function QueuedCommands({
         openTerminal({
           cliDeviceId: data.item.nodeId,
           ticket: data.ticket,
-          ...(typed ? { typedCommand: data.item.command } : {}),
+          typedCommand: data.item.command,
         });
         if (typed) toast.info(t("terminals:typedCommandHint"));
         else toast.warning(t("terminals:typedCommandNotTyped"));
@@ -1102,7 +1105,11 @@ function QueuedCommands({
         ) : (
           queued.data.items.map((item) => (
             <div key={item.id} className="flex min-w-0 flex-col gap-2 py-3 first:pt-0 last:pb-0">
-              <CodeSnippet code={item.command} copyLabel={t("terminals:copyCommand")} />
+              <CodeSnippet
+                code={item.command}
+                copyLabel={t("terminals:copyCommand")}
+                reviewLabel={t("terminals:commandLabel")}
+              />
               {item.note ? <p className="text-sm">{item.note}</p> : null}
               <p className="text-xs text-muted-foreground">
                 {t("terminals:onNode", { node: slugOf(item.nodeId) ?? t("terminals:unknownNode") })}{" "}
@@ -1137,7 +1144,11 @@ function QueuedCommands({
             <ul className="flex min-w-0 flex-col gap-2">
               {closed.map((item) => (
                 <li key={item.id} className="flex min-w-0 flex-col gap-0.5">
-                  <code className="truncate font-mono text-xs">{item.command}</code>
+                  <CodeSnippet
+                    code={item.command}
+                    copyLabel={t("terminals:copyCommand")}
+                    reviewLabel={t("terminals:commandLabel")}
+                  />
                   <p className="text-xs text-muted-foreground">
                     {t(`terminals:queuedState.${item.state}`)} ·{" "}
                     {t("terminals:onNode", {

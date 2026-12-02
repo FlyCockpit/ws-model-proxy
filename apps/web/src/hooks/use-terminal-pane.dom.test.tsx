@@ -21,8 +21,12 @@ type FakeTerminal = {
   keyHandler: ((event: KeyboardEvent) => boolean) | null;
   gate: CopyOutGate | null;
   binary: ((data: string) => void) | null;
-  modes: { mouseTrackingMode: string; applicationCursorKeysMode?: boolean };
-  options: { fontSize?: number };
+  modes: {
+    mouseTrackingMode: string;
+    applicationCursorKeysMode?: boolean;
+    bracketedPasteMode?: boolean;
+  };
+  options: { fontSize?: number; ignoreBracketedPasteMode?: boolean };
   cols: number;
   rows: number;
   /** Lines scrolled in the scrollback (the normal buffer's wheel). */
@@ -49,7 +53,7 @@ vi.mock("@xterm/xterm", () => ({
     focused = 0;
     /** Writes the parser has not reached yet, as xterm queues them. */
     queue: { data: string | Uint8Array; callback?: () => void }[] = [];
-    options: { fontSize?: number };
+    options: { fontSize?: number; ignoreBracketedPasteMode?: boolean };
     constructor(options: { fontSize?: number } = {}) {
       this.options = { ...options };
       xterm.instances.push(this);
@@ -239,6 +243,49 @@ const attachment = (text: string): TerminalImageAttachment => ({
 });
 
 describe("useTerminalPane", () => {
+  it("reports safe paste only after every handed write is parsed, including replay and reset", () => {
+    const source = outputSource();
+    let read: (() => boolean) | null = null;
+    const changed = vi.fn();
+    const { result } = renderHook(() =>
+      useTerminalPane({
+        localId: "local_1",
+        active: true,
+        follow: null,
+        sendInput: vi.fn(),
+        sendResize: vi.fn(),
+        subscribeOutput: source.subscribeOutput,
+        registerPasteMode: (_id, reader) => {
+          read = reader;
+        },
+        pasteModeChanged: changed,
+      }),
+    );
+    act(() => result.current.containerRef(document.createElement("div")));
+    const term = xterm.instances[0];
+    if (!term) throw new Error("no terminal");
+    const safePaste = () => (read as (() => boolean) | null)?.() ?? false;
+    term.modes.bracketedPasteMode = true;
+    act(() => term.parse());
+    expect(safePaste()).toBe(true);
+    act(() => {
+      source.emit(data("pending mode change", true));
+      source.emit(data("pending tail"));
+    });
+    expect(safePaste()).toBe(false);
+    term.modes.bracketedPasteMode = false;
+    act(() => term.parse());
+    expect(changed).toHaveBeenCalled();
+    expect(safePaste()).toBe(false);
+    term.modes.bracketedPasteMode = true;
+    act(() => source.resetSession());
+    expect(safePaste()).toBe(false);
+    act(() => term.parse());
+    expect(safePaste()).toBe(true);
+    term.options.ignoreBracketedPasteMode = true;
+    expect(safePaste()).toBe(false);
+  });
+
   it("keeps copy-out closed until replayed output is parsed, even after a gesture", () => {
     const source = outputSource();
     const container = document.createElement("div");

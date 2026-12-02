@@ -20,6 +20,8 @@ import { useTerminalModifiers } from "@/stores/terminal-modifiers";
 export const TERMINAL_FONT_BADGE_MS = 1400;
 
 type TerminalPaneHandlers = {
+  registerPasteMode?: (localId: string, read: (() => boolean) | null) => void;
+  pasteModeChanged?: (localId: string) => void;
   localId: string;
   active: boolean;
   /** The PTY size to show while someone else is typing, or null to fit. */
@@ -104,6 +106,7 @@ export function useTerminalPane(handlers: TerminalPaneHandlers): {
       }, TERMINAL_FONT_BADGE_MS);
     },
     onCopy: (copy) => handlersRef.current.onCopy?.(copy),
+    onPasteModeChange: () => handlersRef.current.pasteModeChanged?.(handlersRef.current.localId),
     currentSession: () => handlersRef.current.currentSession?.(handlersRef.current.localId) ?? null,
     onData: (data, origin) =>
       handlersRef.current.sendInput(handlersRef.current.localId, data, origin),
@@ -124,6 +127,12 @@ export function useTerminalPane(handlers: TerminalPaneHandlers): {
   const { localId, active } = handlers;
   const selecting = handlers.selecting ?? false;
   const { host } = xterm;
+
+  useEffect(() => {
+    if (!host) return;
+    handlersRef.current.registerPasteMode?.(localId, xtermRef.current.controls.bracketedPaste);
+    return () => handlersRef.current.registerPasteMode?.(localId, null);
+  }, [handlersRef, host, localId, xtermRef]);
 
   // Subscribe only once xterm exists. Until then the session hook keeps the
   // output (data and PTY sizes, in order) and hands it over on subscribe.

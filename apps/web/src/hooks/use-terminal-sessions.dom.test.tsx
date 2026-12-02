@@ -33,11 +33,18 @@ import {
 import type { TerminalSendResult, TerminalSocketHandlers } from "@/hooks/use-terminal-socket";
 import { useXterm } from "@/hooks/use-xterm";
 import { createMemoryCliPinStore } from "@/lib/terminal-cli-identity";
+import { CopyOutGate, createReplayAwareWriter } from "@/lib/terminal-copy-out";
+import {
+  encodeTerminalImageControl,
+  TERMINAL_IMAGE_PASTE,
+  TerminalImageTransfer,
+} from "@/lib/terminal-images";
 import {
   decodeSealedFrame,
   type ListedCli,
   type SealedTerminalFrame,
   type TerminalClientMessage,
+  TYPED_COMMAND_MAX_BYTES,
 } from "@/lib/terminal-protocol";
 
 import {
@@ -187,6 +194,7 @@ type Cli = {
   keys: TerminalSessionKeys;
   unicastSeq: bigint;
   viewerId: string;
+  output?: { key: Uint8Array; seq: number };
 };
 
 type CliKey = Awaited<ReturnType<typeof generateEphemeralHandshake>>;
@@ -336,6 +344,16 @@ async function sealBroadcast(
 async function broadcast(outKey: Uint8Array, epoch: number, seq: number, text: string) {
   const frame = await sealBroadcast(outKey, epoch, seq, text);
   act(() => handlers().onSealed(frame));
+}
+
+/** Live PTY output is broadcast, even on a fresh open; unicast data is replay. */
+async function liveOutput(cli: Cli, value: string) {
+  if (!cli.output) {
+    cli.output = { key: crypto.getRandomValues(new Uint8Array(32)), seq: 0 };
+    await unicast(cli, encodeTerminalOutputKey(1, cli.output.key));
+  }
+  cli.output.seq += 1;
+  await broadcast(cli.output.key, 1, cli.output.seq, value);
 }
 
 function text(value: string): Uint8Array {
@@ -2003,6 +2021,455 @@ describe("useTerminalSessions terminal tickets", () => {
     return view;
   }
 
+  function pasteMode(view: Awaited<ReturnType<typeof openWith>>, initial = false) {
+    const localId = view.result.current.tabs[0]?.localId ?? "";
+    let on = initial;
+    act(() => view.result.current.registerPasteMode(localId, () => on));
+    return (next: boolean) =>
+      act(() => {
+        on = next;
+        view.result.current.pasteModeChanged(localId);
+      });
+  }
+
+  it.each(["echo queued", "echo a\necho b"])(
+    "cancels %j when IME composition stays uncommitted across the quiet timeout",
+    async (command) => {
+      const view = await openWith(command);
+      const cli = await openAsCli();
+      await waitFor(() => expect(view.result.current.tabs[0]?.status.phase).toBe("live"));
+      const localId = view.result.current.tabs[0]?.localId ?? "";
+      pasteMode(view, true);
+      const globals = globalThis as unknown as Record<string, unknown>;
+      const saved = { ResizeObserver: globals.ResizeObserver, matchMedia: globals.matchMedia };
+      globals.ResizeObserver = class {
+        observe() {}
+        disconnect() {}
+      };
+      globals.matchMedia = () => ({
+        matches: false,
+        addListener() {},
+        removeListener() {},
+        addEventListener() {},
+        removeEventListener() {},
+      });
+      const context: Partial<CanvasRenderingContext2D> = {
+        measureText: () => ({ width: 8 }) as TextMetrics,
+        createLinearGradient: () => ({ addColorStop() {} }),
+        fillRect() {},
+        clearRect() {},
+        getImageData: () => ({ data: new Uint8ClampedArray([0, 0, 0, 255]) }) as ImageData,
+      };
+      const canvas = vi
+        .spyOn(HTMLCanvasElement.prototype, "getContext")
+        .mockImplementation(() => context as CanvasRenderingContext2D);
+      const container = document.body.appendChild(document.createElement("div"));
+      const xterm = renderHook(() =>
+        useXterm({
+          active: true,
+          selecting: false,
+          follow: null,
+          shiftEnter: "off",
+          onResize() {},
+          onData: (data, origin) => view.result.current.sendInput(localId, data, origin),
+        }),
+      );
+      try {
+        act(() => xterm.result.current.containerRef(container));
+        const textarea = container.querySelector("textarea");
+        if (!textarea) throw new Error("xterm not open");
+        useFakeClock();
+        await liveOutput(cli, "$ ");
+        await settle();
+        await advanceClock(100);
+        act(() => {
+          textarea.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+          textarea.value = "漢";
+          textarea.dispatchEvent(
+            new CompositionEvent("compositionupdate", { data: "漢", bubbles: true }),
+          );
+        });
+        expect(view.result.current.tabs[0]?.typedCommandNote?.reason).toBe("typedFirst");
+        await advanceClock(2500);
+        expect(socket.sendFrame).not.toHaveBeenCalled();
+        act(() => {
+          textarea.dispatchEvent(
+            new CompositionEvent("compositionend", { data: "漢", bubbles: true }),
+          );
+        });
+        await advanceClock(400);
+        expect((await browserFrames(cli)).filter((frame) => "data" in frame)).toEqual([
+          { seq: 1, data: "漢" },
+        ]);
+      } finally {
+        xterm.unmount();
+        container.remove();
+        canvas.mockRestore();
+        Object.assign(globals, saved);
+      }
+    },
+  );
+
+  it.each(["fresh open", "reattach"])(
+    "%s: delayed split replay cannot authorize multi-line typing, even after parsing",
+    async (attach) => {
+      const view = await openWith("echo a\necho b");
+      let cli = await openAsCli();
+      await waitFor(() => expect(view.result.current.tabs[0]?.status.phase).toBe("live"));
+      const localId = view.result.current.tabs[0]?.localId ?? "";
+      if (attach === "reattach") {
+        // The command was waiting when its first attach ended.
+        message({ type: "detached", terminalId: TERMINAL_ID, reason: "slow" });
+        await waitFor(() => expect(sentOfType("attach")).toHaveLength(1));
+        cli = await attachAsCli(VIEWER_ID);
+        await waitFor(() => expect(view.result.current.tabs[0]?.status.phase).toBe("live"));
+        message({ type: "viewers", terminalId: TERMINAL_ID, count: 1, writer: "you" });
+      }
+      const term = new Terminal();
+      let pending = 0;
+      const writer = createReplayAwareWriter(
+        {
+          reset: () => term.reset(),
+          write: (data, callback) => {
+            pending += 1;
+            term.write(data, () => {
+              pending -= 1;
+              callback?.();
+              view.result.current.pasteModeChanged(localId);
+            });
+          },
+        },
+        new CopyOutGate(),
+      );
+      let unsubscribe = () => {};
+      act(() => {
+        view.result.current.registerPasteMode(
+          localId,
+          () => pending === 0 && term.modes.bracketedPasteMode,
+        );
+        unsubscribe = view.result.current.subscribeOutput(
+          localId,
+          (event) => {
+            if (event.kind === "data") writer.write(event.data, event.replay);
+          },
+          () => writer.reset(),
+          () => writer.retire(),
+        );
+      });
+      try {
+        useFakeClock();
+        // Historical prompt: this chunk is fully parsed, and the next chunk is delayed
+        // longer than both the quiet period and the fallback note's grace period.
+        await unicast(cli, text("\x1b[?2004h$ "));
+        await settle();
+        await advanceClock(2100);
+        expect(pending).toBe(0);
+        expect(term.modes.bracketedPasteMode).toBe(true);
+        expect(socket.sendFrame).not.toHaveBeenCalled();
+        expect(view.result.current.tabs[0]?.typedCommandNote?.reason).toBe("unsupported");
+        // Later replay proves the actual shell had already disabled safe paste.
+        await unicast(cli, text("\x1b[?2004lrunning"));
+        await settle();
+        await advanceClock(400);
+        expect(term.modes.bracketedPasteMode).toBe(false);
+        expect(socket.sendFrame).not.toHaveBeenCalled();
+        // Even a replay ending with safe paste on is insufficient; without a live
+        // boundary the note and Copy fallback must remain.
+        await unicast(cli, text("\x1b[?2004h$ "));
+        await settle();
+        await advanceClock(400);
+        expect(term.modes.bracketedPasteMode).toBe(true);
+        expect(socket.sendFrame).not.toHaveBeenCalled();
+        expect(view.result.current.tabs[0]?.typedCommandNote?.reason).toBe("unsupported");
+        await liveOutput(cli, "\x1b[?2004lrunning");
+        await settle();
+        await advanceClock(400);
+        expect(socket.sendFrame).not.toHaveBeenCalled();
+        await liveOutput(cli, "\x1b[?2004h$ ");
+        await settle();
+        await advanceClock(400);
+        expect(await browserFrames(cli)).toEqual([
+          { seq: 1, data: "\x1b[200~echo a\recho b\x1b[201~" },
+        ]);
+        expect(view.result.current.tabs[0]?.typedCommandNote).toBeNull();
+      } finally {
+        unsubscribe();
+        writer.dispose();
+        term.dispose();
+      }
+    },
+  );
+
+  it.each(["echo queued", "echo a\necho b"])(
+    "cancels %j as soon as an image upload starts, before the quiet timeout",
+    async (command) => {
+      const view = await openWith(command);
+      const cli = await openAsCli();
+      await waitFor(() => expect(view.result.current.tabs[0]?.status.phase).toBe("live"));
+      const localId = view.result.current.tabs[0]?.localId ?? "";
+      pasteMode(view, true);
+      let release = () => {};
+      const upload = vi.spyOn(TerminalImageTransfer.prototype, "upload").mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            release = () =>
+              resolve({ id: "0".repeat(32), text: "/tmp/image.png ", cancel: () => {} });
+          }),
+      );
+      try {
+        useFakeClock();
+        await liveOutput(cli, "$ ");
+        await settle();
+        await advanceClock(100);
+        let uploading: ReturnType<typeof view.result.current.uploadImage> | undefined;
+        act(() => {
+          uploading = view.result.current.uploadImage(
+            localId,
+            new File(["image"], "image.png", { type: "image/png" }),
+            () => {},
+          );
+        });
+        expect(upload).toHaveBeenCalledTimes(1);
+        expect(view.result.current.tabs[0]?.typedCommandNote?.reason).toBe("typedFirst");
+        await advanceClock(2500);
+        expect(socket.sendFrame).not.toHaveBeenCalled();
+        await act(async () => {
+          release();
+          const attachment = await uploading;
+          if (!attachment) throw new Error("upload did not start");
+          await view.result.current.pasteImage(localId, attachment.id, attachment.text);
+        });
+        await advanceClock(400);
+        expect(socket.sendFrame).toHaveBeenCalledTimes(1);
+        const frame = socket.sendFrame.mock.calls[0]?.[0];
+        if (!frame) throw new Error("no image paste frame");
+        const sealed = decodeSealedFrame(frame);
+        const plaintext = await openTerminalBytesV2({
+          key: cli.keys.browserToCli,
+          terminalId: TERMINAL_ID,
+          viewerId: cli.viewerId,
+          direction: DIRECTION_BROWSER_TO_CLI,
+          seq: BigInt(sealed.seq),
+          ciphertext: sealed.body,
+        });
+        expect(Array.from(plaintext)).toEqual(
+          Array.from(
+            encodeTerminalImageControl(TERMINAL_IMAGE_PASTE, "0".repeat(32), "/tmp/image.png "),
+          ),
+        );
+        expect(view.result.current.tabs[0]?.typedCommandNote?.reason).toBe("typedFirst");
+      } finally {
+        release();
+        upload.mockRestore();
+      }
+    },
+  );
+
+  it.each(["printf a\nprintf b", "echo\thi"])(
+    "waits for safe paste, then sends %j once, bracketed with no Enter",
+    async (command) => {
+      const view = await openWith(command);
+      const cli = await openAsCli();
+      await waitFor(() => expect(view.result.current.tabs[0]?.status.phase).toBe("live"));
+      const setPaste = pasteMode(view);
+      // Another tab's safe-paste mode never authorizes this tab.
+      act(() => view.result.current.registerPasteMode("another-tab", () => true));
+      useFakeClock();
+      await liveOutput(cli, "$ ");
+      await settle();
+      await advanceClock(2100);
+      expect(socket.sendFrame).not.toHaveBeenCalled();
+      expect(view.result.current.tabs[0]?.typedCommandNote?.reason).toBe("unsupported");
+      setPaste(true);
+      await advanceClock(400);
+      expect(await browserFrames(cli)).toEqual([
+        { seq: 1, data: `\x1b[200~${command.replaceAll("\n", "\r")}\x1b[201~` },
+      ]);
+      expect(view.result.current.tabs[0]?.typedCommandNote).toBeNull();
+      setPaste(false);
+      setPaste(true);
+      await unicast(cli, text("another prompt"));
+      await advanceClock(2500);
+      expect(socket.sendFrame).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("sends the maximum command in one frame, without mixing a terminal reply into it", async () => {
+    const command = ("a".repeat(2048) + "\n").repeat(129).slice(0, TYPED_COMMAND_MAX_BYTES);
+    const view = await openWith(command);
+    const cli = await openAsCli();
+    await waitFor(() => expect(view.result.current.tabs[0]?.status.phase).toBe("live"));
+    pasteMode(view, true);
+    const localId = view.result.current.tabs[0]?.localId ?? "";
+    useFakeClock();
+    await liveOutput(cli, "$ ");
+    await settle();
+    act(() => view.result.current.sendInput(localId, "\x1b[?1;2c", "reply"));
+    await advanceClock(400);
+    const frames = await browserFrames(cli);
+    expect(frames).toHaveLength(2);
+    expect(frames[0]).toMatchObject({ data: "\x1b[?1;2c" });
+    expect(frames[1]).toMatchObject({
+      data: `\x1b[200~${command.replaceAll("\n", "\r")}\x1b[201~`,
+    });
+    expect(socket.sendFrame).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ["", "unsafe"],
+    ["echo a\n", "unsafe"],
+    ["a".repeat(2049), "tooLarge"],
+  ] as const)("keeps a refusal with the opened tab (%j)", async (command, reason) => {
+    const view = await openWith(command);
+    await waitFor(() =>
+      expect(view.result.current.tabs[0]?.typedCommandNote).toEqual({ command, reason }),
+    );
+  });
+
+  it.each(["x", "\x1b[200~a\rb\x1b[201~"])(
+    "refuses after the person typed or pasted %j first, but replies do not count",
+    async (input) => {
+      const view = await openWith("echo a\necho b");
+      const cli = await openAsCli();
+      await waitFor(() => expect(view.result.current.tabs[0]?.status.phase).toBe("live"));
+      const setPaste = pasteMode(view);
+      const localId = view.result.current.tabs[0]?.localId ?? "";
+      useFakeClock();
+      act(() => view.result.current.sendInput(localId, input, "user"));
+      await advanceClock(100);
+      await liveOutput(cli, "$ ");
+      setPaste(true);
+      await advanceClock(2500);
+      expect((await browserFrames(cli)).filter((f) => "data" in f).map((f) => f.data)).toEqual([
+        input,
+      ]);
+      expect(view.result.current.tabs[0]?.typedCommandNote?.reason).toBe("typedFirst");
+    },
+  );
+
+  it.each(["echo queued", "echo a\necho b"])(
+    "returns %j to waiting when output arrives during sealing, without holding replies",
+    async (command) => {
+      const view = await openWith(command);
+      const cli = await openAsCli();
+      await waitFor(() => expect(view.result.current.tabs[0]?.status.phase).toBe("live"));
+      pasteMode(view, true);
+      const localId = view.result.current.tabs[0]?.localId ?? "";
+      useFakeClock();
+      await liveOutput(cli, "$ ");
+      await settle();
+      let entered = () => {};
+      const started = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      let release = () => {};
+      sealing.hold = {
+        text: "echo",
+        entered,
+        release: new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+      };
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(400);
+        await started;
+      });
+      await advanceClock(500);
+      await liveOutput(cli, "more startup output\n$ ");
+      await settle();
+      act(() => view.result.current.sendInput(localId, "\x1b[0n", "reply"));
+      await act(async () => release());
+      await settle();
+      expect(
+        (await browserFrames(cli)).filter((frame) => "data" in frame).map((frame) => frame.data),
+      ).toEqual(["\x1b[0n"]);
+      await advanceClock(200);
+      expect(socket.sendFrame).toHaveBeenCalledTimes(1);
+      await advanceClock(150);
+      const expected = command.includes("\n")
+        ? `\x1b[200~${command.replaceAll("\n", "\r")}\x1b[201~`
+        : command;
+      expect(
+        (await browserFrames(cli)).filter((frame) => "data" in frame).map((frame) => frame.data),
+      ).toEqual(["\x1b[0n", expected]);
+      await liveOutput(cli, "echoed output");
+      await advanceClock(400);
+      expect(socket.sendFrame).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it.each(["mode", "selecting", "detach", "user"] as const)(
+    "rechecks paste safety after sealing and %s",
+    async (change) => {
+      const command = "echo a\necho b";
+      const view = await openWith(command);
+      const cli = await openAsCli();
+      await waitFor(() => expect(view.result.current.tabs[0]?.status.phase).toBe("live"));
+      const setPaste = pasteMode(view, true);
+      const localId = view.result.current.tabs[0]?.localId ?? "";
+      useFakeClock();
+      await liveOutput(cli, "$ ");
+      await settle();
+      let entered = () => {};
+      const started = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      let release = () => {};
+      sealing.hold = {
+        text: "echo a",
+        entered,
+        release: new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+      };
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(400);
+        await started;
+      });
+      setPaste(false);
+      if (change === "selecting") act(() => view.result.current.setSelecting(localId));
+      if (change === "detach")
+        message({ type: "detached", terminalId: TERMINAL_ID, reason: "slow" });
+      if (change === "user") act(() => view.result.current.sendInput(localId, "x"));
+      await act(async () => release());
+      await settle();
+      if (change === "detach") {
+        await advanceClock(2000);
+        vi.useRealTimers();
+        await waitFor(() => expect(sentOfType("attach")).toHaveLength(1), { timeout: 3000 });
+        const next = await attachAsCli(VIEWER_ID, 0);
+        await waitFor(() => expect(view.result.current.tabs[0]?.status.phase).toBe("live"));
+        act(() => view.result.current.sendResize(localId, 100, 30));
+        useFakeClock();
+        // Even an old view still reporting mode on is insufficient: this attach
+        // has not shown fresh output yet.
+        setPaste(true);
+        await advanceClock(400);
+        expect((await browserFrames(next)).filter((f) => "data" in f)).toEqual([]);
+        setPaste(false);
+        await liveOutput(next, "$ ");
+        await advanceClock(400);
+        expect((await browserFrames(next)).filter((f) => "data" in f)).toEqual([]);
+        setPaste(true);
+        await advanceClock(400);
+        expect((await browserFrames(next)).filter((f) => "data" in f).map((f) => f.data)).toEqual([
+          "\x1b[200~echo a\recho b\x1b[201~",
+        ]);
+        return;
+      }
+      if (change === "selecting") act(() => view.result.current.setSelecting(null));
+      await advanceClock(2500);
+      expect((await browserFrames(cli)).filter((f) => "data" in f).map((f) => f.data)).toEqual(
+        change === "user" ? ["x"] : [],
+      );
+      setPaste(true);
+      await advanceClock(400);
+      expect((await browserFrames(cli)).filter((f) => "data" in f).map((f) => f.data)).toEqual(
+        change === "user" ? ["x"] : ["\x1b[200~echo a\recho b\x1b[201~"],
+      );
+    },
+  );
+
   it("redeems the ticket in its open instead of naming the node", async () => {
     await openWith();
     await waitFor(() => expect(sentOfType("open")).toHaveLength(1));
@@ -2143,6 +2610,35 @@ describe("useTerminalSessions terminal tickets", () => {
     );
   });
 
+  it("never types a command again when a tab with a sent command reattaches", async () => {
+    const view = await openWith("echo a\necho b");
+    const cli = await openAsCli();
+    await waitFor(() => expect(view.result.current.tabs[0]?.status.phase).toBe("live"));
+    const setPaste = pasteMode(view, true);
+    const localId = view.result.current.tabs[0]?.localId ?? "";
+    useFakeClock();
+    await liveOutput(cli, "$ ");
+    await settle();
+    await advanceClock(400);
+    expect((await browserFrames(cli)).filter((f) => "data" in f)).toHaveLength(1);
+    message({ type: "detached", terminalId: TERMINAL_ID, reason: "slow" });
+    await advanceClock(2000);
+    vi.useRealTimers();
+    await waitFor(() => expect(sentOfType("attach")).toHaveLength(1), { timeout: 3000 });
+    // Recorded frames before this point use the previous attach's keys.
+    socket.sendFrame.mockClear();
+    const next = await attachAsCli(VIEWER_ID, 0);
+    await waitFor(() => expect(view.result.current.tabs[0]?.status.phase).toBe("live"));
+    act(() => view.result.current.sendResize(localId, 100, 30));
+    useFakeClock();
+    setPaste(false);
+    await unicast(next, text("$ "));
+    setPaste(true);
+    await advanceClock(2500);
+    expect((await browserFrames(next)).filter((f) => "data" in f)).toEqual([]);
+    expect(view.result.current.tabs[0]?.typedCommandNote).toBeFalsy();
+  });
+
   it("makes a listed tab active after a disconnect removed the active opening tab", async () => {
     const view = await openWith();
     await waitFor(() => expect(sentOfType("open")).toHaveLength(1));
@@ -2172,8 +2668,8 @@ describe("useTerminalSessions terminal tickets", () => {
   });
 
   it.each([
-    ["a newline", "echo one\nrm -rf ~/scratch"],
-    ["a tab", "ls\t-la"],
+    ["a trailing newline", "echo one\n"],
+    ["an escape", "echo \x1b[201~"],
     ["text past ASCII", "echo 'héllo'"],
   ])("never types a command that holds %s", async (_label, command) => {
     const view = await openWith(command);

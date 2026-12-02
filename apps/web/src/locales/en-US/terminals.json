@@ -30,7 +30,7 @@
     "wsl": "WSL: {{distro}}"
   },
   "queuedTitle": "Commands queued for you",
-  "queuedDescription": "An agent asked you to run these. Run opens a terminal with the command typed; you press Enter.",
+  "queuedDescription": "An agent asked you to run these. Run opens a terminal and types the command when safe; you press Enter.",
   "queuedEmpty": "Nothing waiting for you.",
   "queuedLoadFailed": "Could not load queued commands.",
   "run": "Run",
@@ -75,8 +75,8 @@
   "endSession": "End session",
   "ending": "Ending…",
   "endFailed": "The server could not end this session. Try again.",
-  "typedCommandHint": "The command is typed into the terminal. Check it, then press Enter to run it.",
-  "typedCommandNotTyped": "This command has more than one line or characters other than plain ASCII, so it was not typed. Copy it from the queue and paste it into the terminal.",
+  "typedCommandHint": "The command is typed into the terminal when the shell is ready. Multi-line commands are pasted without running. Check it, then press Enter to run it.",
+  "typedCommandNotTyped": "This command cannot be typed safely. The terminal tab explains why and has a Copy command button.",
   "trustNewKey": "Trust the new key",
   "identityChangedDetail": "This node's identity key changed (new fingerprint {{fingerprint}}). Trust it only if you reinstalled or re-enrolled the node.",
   "trustFailed": "The node's identity changed again. Check it before you trust it.",
@@ -321,5 +321,14 @@
   "endConfirm": {
     "title": "End this session?",
     "description": "The shell on {{node}} stops for everyone viewing it, and anything running in it is ended. To just leave, use Stop viewing instead."
+  },
+  "commandLabel": "Command to review",
+  "commandLines_one": "{{count}} line",
+  "commandLines_other": "{{count}} lines",
+  "typedCommandReason": {
+    "unsafe": "This command was not typed because it contains unsafe characters or ends with a line break. Select and copy it, or use Copy command.",
+    "tooLarge": "This command, or one of its lines, is too long to type safely. Select and copy it, or use Copy command.",
+    "unsupported": "Safe paste for line breaks or tabs could not be confirmed from live shell output, so the command was not typed. Use Copy command to paste it yourself. If safe paste is confirmed later, it will be typed then.",
+    "typedFirst": "You typed or pasted in this tab first, so the command was not typed. Select and copy it, or use Copy command."
   }
 }

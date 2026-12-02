@@ -376,3 +376,26 @@ Its translated skip link and loading status use the route locale explicitly; `na
 are eager in every locale so lazy chunk timing cannot change the first render. All remaining
 non-default namespaces stay lazy. Never use the browser singleton's detected language alone
 for text in this server-rendered shell.
+
+## Queued terminal commands
+
+Waiting and Recently closed commands show all line breaks in a bounded,
+keyboard-focusable scroll region with a localized label, both overflow axes
+explicit, and a line count for multi-line text. Every item has Copy command;
+clipboard failures show the manual-selection fallback.
+
+Run keeps the command with its terminal tab. Printable single lines use the
+quiet-period heuristic. Tabs and multi-line text require the tab's fully parsed
+xterm bracketed-paste mode and live output on the current attach, checked again
+at send time, and stay together in one frame with no Enter appended. Scrollback
+replay cannot establish readiness, even on a fresh open; without certain live
+output the note offers Copy command. Single lines keep their quiet-period
+behavior after reattach. User input first cancels automatic typing, including
+starting an image upload; replies and focus reports do not. Select text and
+follower takeover restrictions apply.
+A dismissible status note with the full command and Copy command explains unsafe
+content, excessive size, user input first, or no safe paste about two seconds
+after first output. Confirmed safe paste in live output types a waiting command
+and clears the note. Dismissing the note returns focus to xterm; Select text
+hides it so the selection toolbar stays accessible.
+See [MCP queued commands](mcp.md) for content and frame limits.
