@@ -876,6 +876,16 @@ fn running_as_root() -> bool {
     false
 }
 
+/// When the per-user service starts, without promising a system service.
+fn service_install_prompt(os: &str) -> &'static str {
+    match os {
+        "linux" => "Install as a user service (starts at boot once lingering is on)? [Y/n]: ",
+        "macos" => "Install as a service so it starts when you log in? [Y/n]: ",
+        "windows" => "Install as a service so it starts when you log on? [Y/n]: ",
+        _ => "Install as a service? [Y/n]: ",
+    }
+}
+
 fn offer_service(args: &Args, started_by_wsmp: Option<&str>) -> Result<bool> {
     if args.no_service {
         return Ok(false);
@@ -888,7 +898,7 @@ fn offer_service(args: &Args, started_by_wsmp: Option<&str>) -> Result<bool> {
         || (args.yes && cfg!(any(target_os = "linux", target_os = "macos")))
         || (interactive()
             && matches!(
-                ask("Install as a service so it starts at boot? [Y/n]: ")?
+                ask(service_install_prompt(std::env::consts::OS))?
                     .trim()
                     .to_ascii_lowercase()
                     .as_str(),
@@ -903,6 +913,26 @@ fn offer_service(args: &Args, started_by_wsmp: Option<&str>) -> Result<bool> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn service_prompt_states_each_platform_start_condition() {
+        assert_eq!(
+            service_install_prompt("linux"),
+            "Install as a user service (starts at boot once lingering is on)? [Y/n]: "
+        );
+        assert_eq!(
+            service_install_prompt("macos"),
+            "Install as a service so it starts when you log in? [Y/n]: "
+        );
+        assert_eq!(
+            service_install_prompt("windows"),
+            "Install as a service so it starts when you log on? [Y/n]: "
+        );
+        assert_eq!(
+            service_install_prompt("freebsd"),
+            "Install as a service? [Y/n]: "
+        );
+    }
+
     #[test]
     fn offline_windows_read_in_whole_units() {
         assert_eq!(super::offline_window(3_600_000), "1 hour");

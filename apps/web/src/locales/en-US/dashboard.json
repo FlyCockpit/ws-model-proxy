@@ -280,7 +280,7 @@
         "install": "The script installs wsmp (where and how is under the command).",
         "login": "`wsmp login` uses the code: the computer joins your account as a node, with no other approval.",
         "trust": "It asks how much control this server gets: Full control (the default) or Relay only, where agents cannot change anything on the node.",
-        "service": "It offers to install a per-user service, so the node starts at boot."
+        "service": "It offers to install a per-user service: on Linux it starts at boot (with lingering on), on macOS and Windows when you log in."
       },
       "readingHardware": "Connected. Reading its hardware…"
     },

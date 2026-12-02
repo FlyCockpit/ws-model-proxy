@@ -280,7 +280,7 @@
         "install": "El script instala wsmp (dónde y cómo, debajo del comando).",
         "login": "`wsmp login` usa el código: la computadora se une a tu cuenta como nodo, sin otra aprobación.",
         "trust": "Pregunta cuánto control tiene este servidor: control total (el predeterminado) o solo retransmisión, donde los agentes no pueden cambiar nada en el nodo.",
-        "service": "Ofrece instalar un servicio de usuario para que el nodo arranque al iniciar el sistema."
+        "service": "Ofrece instalar un servicio de usuario: en Linux arranca con el sistema (con lingering activado); en macOS y Windows, al iniciar sesión."
       },
       "readingHardware": "Conectado. Leyendo su hardware…"
     },

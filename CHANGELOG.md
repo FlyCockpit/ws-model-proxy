@@ -9,6 +9,8 @@ style. See [release notes](docs/release-notes/) for the 0.4.x history.
 
 - `wsmp service install` no longer adds `network-online.target` to the systemd user unit: the
   user manager has no such target, so it did nothing.
+- The service prompt and the enrollment page no longer promise a start at boot everywhere: it
+  does on Linux with lingering on; on macOS and Windows the service starts when you log in.
 
 ## [1.0.0] - 2026-11-30
 
