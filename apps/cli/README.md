@@ -210,6 +210,13 @@ journal is not persistent, user units may log only to the system journal, which 
 `~/Library/Logs/ws-model-proxy/relay.*.log` on macOS. Upgrading from 0.3: run `wsmp service
 install` again so the unit stops loading `service.env`, then delete that file.
 
+`wsmp service status` and `wsmp status` check the service's binary: it must exist, be a
+regular file, and be executable by your account. Linux uses systemd's effective `ExecStart`
+(including drop-ins); macOS reads the generated wrapper; Windows reads the registered task
+or its kept definition. A missing or unusable binary is reported before the manager's status,
+and `service status` exits nonzero. An unreadable program is reported as unknown. JSON status
+adds `binary` and `problem` under `service`, on all three platforms; `linger` is null outside Linux.
+
 `wsmp service uninstall` refuses while an update rollback is running: try again when it
 finished. It stops and unloads the relay first, confirms that it stopped, then removes and
 verifies the update dead-man before removing the service files (including the macOS wrapper).

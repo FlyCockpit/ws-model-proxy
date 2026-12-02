@@ -84,37 +84,60 @@ struct ServiceCheck {
     linger: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     warning: Option<String>,
+    binary: Option<String>,
+    problem: Option<String>,
 }
 
-#[cfg(target_os = "linux")]
 fn service_check() -> Option<ServiceCheck> {
-    use crate::app::commands::setup::service;
-    if !crate::host::service::installed() {
+    let check = crate::host::service::binary::inspect();
+    if !check.installed {
         return None;
     }
-    let linger = service::linger_on();
+    #[cfg(target_os = "linux")]
+    let (manager, linger, warning) = {
+        use crate::app::commands::setup::service;
+        let linger = service::linger_on();
+        (
+            "systemd-user",
+            linger,
+            service::linger_status_warning(linger, &service::login_account()),
+        )
+    };
+    #[cfg(target_os = "macos")]
+    let (manager, linger, warning) = ("launchd", None, None);
+    #[cfg(windows)]
+    let (manager, linger, warning) = ("task-scheduler", None, None);
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    let (manager, linger, warning) = ("unknown", None, None);
     Some(ServiceCheck {
-        manager: "systemd-user",
+        manager,
         linger,
-        warning: service::linger_status_warning(linger, &service::login_account()),
+        warning,
+        binary: check.binary,
+        problem: check.problem,
     })
 }
 
-#[cfg(not(target_os = "linux"))]
-fn service_check() -> Option<ServiceCheck> {
-    None
-}
-
 fn format_service(service: &ServiceCheck) -> Vec<String> {
-    let mut lines = vec![format!(
-        "service: {} (linger {})",
-        service.manager,
-        match service.linger {
-            Some(true) => "on",
-            Some(false) => "off",
-            None => "unknown",
-        }
-    )];
+    let mut lines = vec![if service.manager == "systemd-user" {
+        format!(
+            "service: {} (linger {})",
+            service.manager,
+            match service.linger {
+                Some(true) => "on",
+                Some(false) => "off",
+                None => "unknown",
+            }
+        )
+    } else {
+        format!("service: {}", service.manager)
+    }];
+    if let Some(binary) = &service.binary {
+        lines.push(format!("binary: `{binary}`"));
+    }
+    if let Some(problem) = &service.problem {
+        lines.push(format!("problem: {problem}"));
+    }
     if let Some(warning) = &service.warning {
         lines.push(format!("warning: {warning}"));
     }
@@ -198,6 +221,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn service_json_adds_binary_and_problem_on_every_manager() {
+        for manager in ["systemd-user", "launchd", "task-scheduler"] {
+            let check = ServiceCheck {
+                manager,
+                linger: None,
+                warning: None,
+                binary: Some("/missing/wsmp".into()),
+                problem: Some("the service binary is missing".into()),
+            };
+            let json = serde_json::to_value(&check).expect("json");
+            assert_eq!(json["manager"], manager);
+            assert!(json["linger"].is_null());
+            assert_eq!(json["binary"], "/missing/wsmp");
+            assert_eq!(json["problem"], "the service binary is missing");
+            assert!(
+                format_service(&check)
+                    .iter()
+                    .any(|line| line.starts_with("problem: "))
+            );
+        }
+    }
+
+    #[test]
     fn status_lines_follow_the_control_response() {
         let response = serde_json::json!({
             "ok": true,
@@ -221,6 +267,8 @@ mod tests {
     fn a_user_service_without_linger_is_flagged() {
         let off = ServiceCheck {
             manager: "systemd-user",
+            binary: None,
+            problem: None,
             linger: Some(false),
             warning: crate::app::commands::setup::service::linger_status_warning(
                 Some(false),
@@ -240,6 +288,8 @@ mod tests {
         );
         let on = ServiceCheck {
             manager: "systemd-user",
+            binary: None,
+            problem: None,
             linger: Some(true),
             warning: crate::app::commands::setup::service::linger_status_warning(
                 Some(true),
@@ -255,6 +305,8 @@ mod tests {
         );
         let unknown = format_service(&ServiceCheck {
             manager: "systemd-user",
+            binary: None,
+            problem: None,
             linger: None,
             warning: crate::app::commands::setup::service::linger_status_warning(None, "alice"),
         });

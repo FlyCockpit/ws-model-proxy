@@ -19,6 +19,9 @@ style. See [release notes](docs/release-notes/) for the 0.4.x history.
   does on Linux with lingering on; on macOS and Windows the service starts when you log in.
 - `wsmp service uninstall` stops and unloads the service first, and stops with the error instead
   of deleting the files anyway. It also removes the update rollback job it used to leave behind.
+- `wsmp service status` and `wsmp status` say when the binary the service runs is missing or not
+  executable, and `service status` then exits non-zero. `wsmp status` shows the service on macOS and
+  Windows too.
 
 ## [1.0.0] - 2026-11-30
 

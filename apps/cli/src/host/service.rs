@@ -21,6 +21,7 @@ use std::process::Command;
 use anyhow::Context;
 use anyhow::Result;
 
+pub mod binary;
 pub mod files;
 #[cfg(any(target_os = "macos", test))]
 pub mod launchd;

@@ -302,8 +302,27 @@ fn uninstall() -> Result<()> {
     unreachable!()
 }
 
-#[cfg(target_os = "linux")]
 fn status() -> Result<()> {
+    let check = crate::host::service::binary::inspect();
+    if check.installed {
+        output::line(format!(
+            "binary: {}",
+            check.binary.as_deref().unwrap_or("unknown")
+        ))?;
+    }
+    if let Some(problem) = &check.problem {
+        output::diagnostic(format!("problem: {problem}"))?;
+    }
+    manager_status()?;
+    anyhow::ensure!(
+        check.problem.is_none(),
+        "the relay service binary needs attention"
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn manager_status() -> Result<()> {
     // Checked first: `systemctl status` exits non-zero for a stopped unit,
     // which is exactly when this warning matters.
     if crate::host::service::installed()
@@ -318,14 +337,14 @@ fn status() -> Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-fn status() -> Result<()> {
+fn manager_status() -> Result<()> {
     use crate::host::service::MACOS_LABEL;
     let domain = crate::host::service::launchd::launchd_domain()?;
     crate::host::service::run_command("launchctl", &["print", &format!("{domain}/{MACOS_LABEL}")])
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-fn status() -> Result<()> {
+fn manager_status() -> Result<()> {
     let _ = crate::host::service::service_file()?;
     unreachable!()
 }
@@ -656,7 +675,7 @@ pub fn install(to_stderr: bool) -> Result<()> {
 }
 
 #[cfg(windows)]
-fn status() -> Result<()> {
+fn manager_status() -> Result<()> {
     let name = crate::host::service::task_scheduler::windows_task_name()?;
     output::line(crate::host::service::task_scheduler::schtasks(&[
         "/Query", "/TN", &name, "/V", "/FO", "LIST",
