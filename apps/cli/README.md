@@ -186,7 +186,8 @@ its OS total. On a unified node GPU-side memory is capped by the effective
 `acceleratorMemoryGb`, not by a declared `memoryGb` (declare `acceleratorMemoryGb` to change it);
 one declared earlier is now a real cap; review overrides made to work around the old RAM figures.
 
-The service is a systemd user unit on Linux and a launchd agent on macOS. It needs no
+The service is a systemd user unit on Linux and a launchd agent on macOS. The Linux user
+unit does not wait for `network-online.target`; the relay retries connections itself. It needs no
 environment file: the node credential and node secrets (`wsmp secret`) are files the relay reads
 itself, and the unit pins only the config and state paths and the installing shell's `PATH`.
 The pinned `PATH` keeps every existing absolute directory except world-writable ones, so the

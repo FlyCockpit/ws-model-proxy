@@ -1080,3 +1080,11 @@ fn publishing_through_a_symlink_replaces_its_target_and_keeps_the_link() {
     assert_eq!(std::fs::read_to_string(&real).expect("read"), "new");
     assert_eq!(mode_of(&real), SERVICE_FILE_MODE);
 }
+
+#[test]
+fn older_units_remain_generated_without_changing_the_opening() {
+    let old = "[Unit]\nDescription=WS Model Proxy relay\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\n";
+    assert!(ServiceKind::SystemdUnit.generated(old.as_bytes()));
+    let current = render_systemd_user_unit("/usr/bin/wsmp", &[]).expect("unit");
+    assert!(ServiceKind::SystemdUnit.generated(current.as_bytes()));
+}

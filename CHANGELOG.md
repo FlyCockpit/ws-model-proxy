@@ -3,6 +3,13 @@
 Notable changes are recorded here in [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 style. See [release notes](docs/release-notes/) for the 0.4.x history.
 
+## [Unreleased]
+
+### Fixed
+
+- `wsmp service install` no longer adds `network-online.target` to the systemd user unit: the
+  user manager has no such target, so it did nothing.
+
 ## [1.0.0] - 2026-11-30
 
 ### Breaking

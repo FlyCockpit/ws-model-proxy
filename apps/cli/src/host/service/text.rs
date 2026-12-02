@@ -149,8 +149,6 @@ pub fn render_systemd_user_unit(executable: &str, pinned: &[(&str, String)]) -> 
     Ok(format!(
         "[Unit]\n\
          Description=WS Model Proxy relay\n\
-         After=network-online.target\n\
-         Wants=network-online.target\n\
          \n\
          [Service]\n\
          Type=simple\n\
@@ -368,6 +366,7 @@ mod tests {
             crate::exit::ExitCode::RelayProtocolMismatch as i32
         )));
         assert!(unit.contains("WantedBy=default.target"));
+        assert!(!unit.contains("network-online.target"));
         assert!(
             unit.contains(
                 "Environment=WSMP_CONFIG=/home/user/.config/ws-model-proxy/config.json\n"
