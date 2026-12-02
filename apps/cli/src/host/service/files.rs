@@ -64,12 +64,13 @@ pub fn ensure_stable_executable(stable: &Path) -> Result<()> {
             ],
             stable,
             || {
+                let domain = super::launchd::launchd_domain()?;
                 Ok(vec![
                     super::text::render_macos_service_wrapper(
                         executable()?,
                         &super::path_env::pinned_service_env()?,
                     )?,
-                    super::text::macos_plist(&wrapper)?,
+                    super::text::macos_plist(&wrapper, &domain)?,
                 ])
             },
             &publish_file,

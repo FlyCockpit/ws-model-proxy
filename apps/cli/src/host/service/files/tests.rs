@@ -132,6 +132,7 @@ impl Keg {
             ServiceKind::SystemdUnit => render_systemd_user_unit(executable, pinned),
             ServiceKind::LaunchdWrapper => render_macos_service_wrapper(executable, pinned),
             ServiceKind::LaunchdPlist => render_launch_agent_plist(
+                "gui/501",
                 "com.flycockpit.wsmp",
                 &self.path("wsmp-service-run.sh").display().to_string(),
                 "/Users/u",
@@ -1087,4 +1088,18 @@ fn older_units_remain_generated_without_changing_the_opening() {
     assert!(ServiceKind::SystemdUnit.generated(old.as_bytes()));
     let current = render_systemd_user_unit("/usr/bin/wsmp", &[]).expect("unit");
     assert!(ServiceKind::SystemdUnit.generated(current.as_bytes()));
+}
+
+#[test]
+fn background_plists_keep_wsmps_opening_and_are_safe_to_rerender() {
+    let plist = render_launch_agent_plist(
+        "user/501",
+        "com.flycockpit.wsmp",
+        "/wrapper",
+        "/home",
+        "/out",
+        "/err",
+    )
+    .expect("background plist");
+    assert!(ServiceKind::LaunchdPlist.generated(plist.as_bytes()));
 }

@@ -392,6 +392,7 @@ impl Scheduler for SystemdTimer {
 /// ([`crate::host::service::text::path_text`]): an error, with nothing
 /// rendered, for one XML cannot carry.
 pub fn render_macos_plist(
+    domain: &str,
     label: &str,
     program: &Path,
     args: &[String],
@@ -417,6 +418,7 @@ pub fn render_macos_plist(
          <dict>\n\
          \t<key>Label</key>\n\
          \t<string>{label}</string>\n\
+         {session}\
          \t<key>ProgramArguments</key>\n\
          \t<array>\n\
          {arguments}\
@@ -438,6 +440,7 @@ pub fn render_macos_plist(
          \t<string>{log}</string>\n\
          </dict>\n\
          </plist>\n",
+        session = crate::host::service::text::launchd_session_type(domain)?,
         label = escape("the LaunchAgent label", label)?,
         log = escape("the dead-man log path", log)?,
     ))
@@ -448,8 +451,8 @@ pub struct LaunchAgent;
 
 #[cfg(target_os = "macos")]
 impl LaunchAgent {
-    fn domain() -> String {
-        format!("gui/{}", nix::unistd::Uid::effective().as_raw())
+    fn domain() -> Result<String> {
+        crate::host::service::launchd::launchd_domain()
     }
     pub fn plist_path() -> Result<PathBuf> {
         let home = dirs::home_dir().context("could not determine the user home directory")?;
@@ -457,10 +460,11 @@ impl LaunchAgent {
             .join("Library/LaunchAgents")
             .join(format!("{MACOS_LABEL}.plist")))
     }
-    fn print() -> Result<Option<String>> {
-        crate::host::service::launchd::agent_output(
+    fn prints() -> Result<Vec<(String, String)>> {
+        crate::host::service::launchd::domain::job_outputs(
             &mut crate::host::service::launchd::SystemLaunchctl,
-            &format!("{}/{MACOS_LABEL}", Self::domain()),
+            &nix::unistd::Uid::effective().as_raw().to_string(),
+            MACOS_LABEL,
             Instant::now() + Duration::from_secs(15),
         )
     }
@@ -469,16 +473,25 @@ impl LaunchAgent {
 #[cfg(target_os = "macos")]
 impl Scheduler for LaunchAgent {
     fn present(&self) -> Result<bool> {
-        Ok(Self::print()?.is_some() || Self::plist_path()?.exists())
+        Ok(!Self::prints()?.is_empty() || Self::plist_path()?.exists())
     }
     fn running(&self) -> Result<bool> {
-        Ok(Self::print()?.is_some_and(|text| text.contains("state = running")))
+        Ok(Self::prints()?
+            .iter()
+            .any(|(_, text)| text.contains("state = running")))
     }
     fn register(&self, spec: &DeadmanSpec) -> Result<()> {
         let plist = Self::plist_path()?;
         // Everything rendered and checked before anything is written.
         let log = spec.state_dir.join("update").join("deadman.log");
-        let body = render_macos_plist(MACOS_LABEL, &spec.program, &spec.rollback_args()?, &log)?;
+        let domain = Self::domain()?;
+        let body = render_macos_plist(
+            &domain,
+            MACOS_LABEL,
+            &spec.program,
+            &spec.rollback_args()?,
+            &log,
+        )?;
         let plist_arg =
             crate::host::service::text::path_text("the dead-man LaunchAgent", &plist)?.to_string();
         if let Some(parent) = plist.parent() {
@@ -486,17 +499,12 @@ impl Scheduler for LaunchAgent {
                 .with_context(|| format!("creating `{}`", parent.display()))?;
         }
         std::fs::write(&plist, body).with_context(|| format!("writing `{}`", plist.display()))?;
-        let (ok, output) = crate::process::bounded_run::management::run_bounded(
-            "launchctl",
-            &["bootstrap".into(), Self::domain(), plist_arg],
-            &[],
-            Duration::from_secs(15),
+        crate::host::service::launchd::domain::bootstrap_job(
+            &mut crate::host::service::launchd::SystemLaunchctl,
+            &domain,
+            &plist_arg,
+            Instant::now() + Duration::from_secs(15),
         )?;
-        anyhow::ensure!(
-            ok,
-            "`launchctl bootstrap` refused the update dead-man: {}",
-            output.trim()
-        );
         Ok(())
     }
     fn remove(&self) -> Result<()> {
@@ -508,9 +516,10 @@ impl Scheduler for LaunchAgent {
         if running {
             remove_job_file(&plist)?;
         }
-        crate::host::service::launchd::unload_agent(
+        crate::host::service::launchd::domain::unload_jobs(
             &mut crate::host::service::launchd::SystemLaunchctl,
-            &format!("{}/{MACOS_LABEL}", Self::domain()),
+            &nix::unistd::Uid::effective().as_raw().to_string(),
+            MACOS_LABEL,
             Instant::now() + Duration::from_secs(15),
         )?;
         remove_job_file(&plist)?;
@@ -891,6 +900,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn background_deadman_adds_only_the_required_session_key() {
+        let args = spec("abc").rollback_args().expect("args");
+        let render = |domain| {
+            render_macos_plist(
+                domain,
+                MACOS_LABEL,
+                Path::new("/wsmp"),
+                &args,
+                Path::new("/log"),
+            )
+            .expect("plist")
+        };
+        let gui = render("gui/501");
+        let background = render("user/501");
+        let key = crate::host::service::text::launchd_session_type("user/501").expect("session");
+        assert_eq!(background.replace(key, ""), gui);
+        assert!(background.contains(&format!(
+            "<string>{MACOS_LABEL}</string>\n{key}\t<key>ProgramArguments</key>"
+        )));
+    }
+
+    #[test]
     fn task_names_are_quoted_for_powershell() {
         assert_eq!(
             powershell_quote("wsmp-update-deadman-O'Brien"),
@@ -1050,6 +1081,7 @@ mod tests {
     #[test]
     fn the_macos_dead_man_runs_once_and_again_after_a_failed_run() {
         let plist = render_macos_plist(
+            "gui/501",
             MACOS_LABEL,
             Path::new("/Users/u/.cargo/bin/.wsmp-recovery-abc"),
             &spec("abc").rollback_args().expect("args"),
@@ -1088,6 +1120,7 @@ mod tests {
         let error = systemd_units(&bad, 1_793_188_890).expect_err("newline");
         assert!(format!("{error:#}").contains("U+000A"), "{error:#}");
         let error = render_macos_plist(
+            "gui/501",
             MACOS_LABEL,
             &bad.program,
             &bad.rollback_args().expect("args"),
@@ -1148,10 +1181,18 @@ mod tests {
         );
         let args = spec("abc").rollback_args().expect("args");
         assert!(
-            render_macos_plist(MACOS_LABEL, &prev.program, &args, Path::new("/tmp/l")).is_err()
+            render_macos_plist(
+                "gui/501",
+                MACOS_LABEL,
+                &prev.program,
+                &args,
+                Path::new("/tmp/l")
+            )
+            .is_err()
         );
         assert!(
             render_macos_plist(
+                "gui/501",
                 MACOS_LABEL,
                 Path::new("/tmp/wsmp.prev"),
                 &args,

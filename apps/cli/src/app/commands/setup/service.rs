@@ -254,7 +254,8 @@ pub fn install(to_stderr: bool) -> Result<()> {
     // hold is an error with the old files as they were.
     let wrapper_body =
         crate::host::service::text::render_macos_service_wrapper(&executable, &pinned)?;
-    let plist = crate::host::service::text::macos_plist(&wrapper)?;
+    let domain = crate::host::service::launchd::installation_domain()?;
+    let plist = crate::host::service::text::macos_plist(&wrapper, &domain)?;
     if let Some(parent) = wrapper.parent() {
         fs::create_dir_all(parent).with_context(|| format!("creating `{}`", parent.display()))?;
         crate::host::service::files::set_private_dir(parent)?;
@@ -265,18 +266,19 @@ pub fn install(to_stderr: bool) -> Result<()> {
     fs::create_dir_all(&log_dir).with_context(|| format!("creating `{}`", log_dir.display()))?;
     crate::host::service::files::write_service_file(&file, &plist)?;
 
-    let domain = crate::host::service::launchd::launchd_domain()?;
-    // Reinstall: boot out the loaded agent, wait until launchd has unloaded
-    // it, then bootstrap (tried again while it fails) and kickstart; a first
-    // install only bootstraps and kickstarts. All bounded, in one deadline.
-    crate::host::service::launchd::restart_launch_agent(
+    crate::host::service::launchd::domain::install_agent(
         &mut crate::host::service::launchd::SystemLaunchctl,
-        crate::host::service::launchd::LaunchAgentCaller::Install,
         &domain,
-        &format!("{domain}/{MACOS_LABEL}"),
+        MACOS_LABEL,
         file_text,
         std::time::Instant::now() + crate::host::service::FINITE_COMMAND_TIMEOUT,
     )?;
+    if domain.starts_with("user/") {
+        say(
+            to_stderr,
+            "the relay runs in your background session, not the desktop session; after a restart it starts once you log in",
+        )?;
+    }
 
     print_install_notes(&pinned, to_stderr)?;
     say(

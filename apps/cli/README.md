@@ -216,6 +216,16 @@ stderr if the file cannot be opened. At startup it renames crash logs larger tha
 file-and-stderr behavior. Upgrading from 0.3: run `wsmp service
 install` again so the unit stops loading `service.env`, then delete that file.
 
+**macOS sessions.** Install uses `gui/<uid>` when the desktop session exists. Over SSH
+without a GUI session it uses `user/<uid>` with `LimitLoadToSessionType=Background` and says:
+“the relay runs in your background session, not the desktop session; after a restart it
+starts once you log in”. The relay keeps normal (`Standard`) process priority in both sessions.
+Status, restarts, Homebrew service re-rendering, and the update dead-man follow the loaded
+relay's domain. Installing after a desktop login unloads a background copy first and waits
+for it to disappear; uninstall checks and unloads both domains. Only launchctl's confirmed
+absence statuses select a fallback: an unexpected response is retried for a bounded time,
+then reported with the domain that needs attention.
+
 `wsmp service status` and `wsmp status` check the service's binary: it must exist, be a
 regular file, and be executable by your account. Linux uses systemd's effective `ExecStart`
 (including drop-ins); macOS reads the generated wrapper; Windows reads the registered task

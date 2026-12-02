@@ -24,6 +24,8 @@ style. See [release notes](docs/release-notes/) for the 0.4.x history.
   Windows too.
 - macOS: the relay service writes a rotating `relay.log` (10 MiB, 4 older files); the launchd logs
   that grew forever now hold only crash output and are rolled over at start.
+- macOS: `wsmp service install` works over SSH with no desktop session (in the `user/<uid>`
+  launchd domain), where it used to fail.
 
 ## [1.0.0] - 2026-11-30
 

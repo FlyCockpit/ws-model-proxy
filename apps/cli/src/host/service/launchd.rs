@@ -5,6 +5,8 @@ use anyhow::{Context, Result};
 
 use super::Restart;
 
+pub(crate) mod domain;
+
 /// The `launchctl` calls [`restart_launch_agent`] makes, and its clock:
 /// [`SystemLaunchctl`] on macOS, a fake in tests.
 #[cfg(any(target_os = "macos", test))]
@@ -201,7 +203,9 @@ pub(crate) fn restart_launch_agent(
     deadline: std::time::Instant,
 ) -> Result<()> {
     let (how, recovery) = match caller {
-        LaunchAgentCaller::Restart(how) => (how, LAUNCHD_RECOVERY.to_string()),
+        LaunchAgentCaller::Restart(how) => {
+            (how, format!("{LAUNCHD_RECOVERY}; relay domain `{domain}`"))
+        }
         LaunchAgentCaller::Install => (
             Restart::Reloaded,
             format!(
@@ -401,16 +405,21 @@ pub(crate) fn unload_agent(
 
 #[cfg(target_os = "macos")]
 pub(crate) fn launchd_domain() -> Result<String> {
-    let (ok, uid, errors) = crate::process::bounded_run::management::run_bounded_split(
-        "id",
-        &["-u".to_string()],
-        &[],
-        super::FINITE_COMMAND_TIMEOUT,
+    domain::choose(
+        &mut SystemLaunchctl,
+        &nix::unistd::Uid::effective().as_raw().to_string(),
+        super::MACOS_LABEL,
+        std::time::Instant::now() + super::FINITE_COMMAND_TIMEOUT,
     )
-    .context("determining the current user ID")?;
-    anyhow::ensure!(ok, "`id -u` failed: {}", errors.trim());
-    // LaunchAgents for the logged-in GUI session use the `gui/<uid>` domain.
-    Ok(format!("gui/{}", uid.trim()))
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn installation_domain() -> Result<String> {
+    domain::for_install(
+        &mut SystemLaunchctl,
+        &nix::unistd::Uid::effective().as_raw().to_string(),
+        std::time::Instant::now() + super::FINITE_COMMAND_TIMEOUT,
+    )
 }
 
 #[cfg(test)]

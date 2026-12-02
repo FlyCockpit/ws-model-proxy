@@ -62,10 +62,10 @@ impl Manager for SystemManager {
         }
         #[cfg(target_os = "macos")]
         {
-            let domain = crate::host::service::launchd::launchd_domain()?;
-            crate::host::service::launchd::unload_agent(
+            crate::host::service::launchd::domain::unload_jobs(
                 &mut crate::host::service::launchd::SystemLaunchctl,
-                &format!("{domain}/{}", crate::host::service::MACOS_LABEL),
+                &nix::unistd::Uid::effective().as_raw().to_string(),
+                crate::host::service::MACOS_LABEL,
                 std::time::Instant::now() + crate::host::service::FINITE_COMMAND_TIMEOUT,
             )
         }

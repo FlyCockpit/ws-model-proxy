@@ -176,6 +176,21 @@ pub fn render_systemd_user_unit(executable: &str, pinned: &[(&str, String)]) -> 
     ))
 }
 
+/// The session constraint required by `user/<uid>` bootstrap. It is not
+/// ProcessType: the relay keeps Standard QoS in either session.
+pub(crate) fn launchd_session_type(domain: &str) -> Result<&'static str> {
+    let (kind, uid) = domain.split_once('/').context("invalid launchd domain")?;
+    anyhow::ensure!(
+        !uid.is_empty() && uid.bytes().all(|byte| byte.is_ascii_digit()),
+        "invalid launchd domain `{domain}`"
+    );
+    match kind {
+        "gui" => Ok(""),
+        "user" => Ok("\t<key>LimitLoadToSessionType</key>\n\t<string>Background</string>\n"),
+        _ => anyhow::bail!("unsupported launchd domain `{domain}`"),
+    }
+}
+
 /// Render a macOS LaunchAgent plist. `program` is the wrapper script path so the
 /// plist never embeds secret environment values. Each value is XML text
 /// ([`plist_text`]); an error, with nothing rendered, for one XML cannot
@@ -188,6 +203,7 @@ pub fn render_systemd_user_unit(executable: &str, pinned: &[(&str, String)]) -> 
 /// Only the update dead-man runs at `Background`
 /// ([`crate::relay::update::deadman::render_macos_plist`]).
 pub fn render_launch_agent_plist(
+    domain: &str,
     label: &str,
     program: &str,
     working_directory: &str,
@@ -201,6 +217,7 @@ pub fn render_launch_agent_plist(
          <dict>\n\
          \t<key>Label</key>\n\
          \t<string>{label}</string>\n\
+         {session}\
          \t<key>ProgramArguments</key>\n\
          \t<array>\n\
          \t\t<string>{program}</string>\n\
@@ -221,6 +238,7 @@ pub fn render_launch_agent_plist(
          \t<string>{stderr_path}</string>\n\
          </dict>\n\
          </plist>\n",
+        session = launchd_session_type(domain)?,
         label = plist_text("the LaunchAgent label", label)?,
         program = plist_text("the wrapper path", program)?,
         working_directory = plist_text("the home directory", working_directory)?,
@@ -286,11 +304,12 @@ pub(crate) fn xml_escape(value: &str) -> String {
 /// and logs to [`super::macos_log_dir`]. A Homebrew update renders it again
 /// ([`ensure_stable_executable`](super::files::ensure_stable_executable)).
 #[cfg(target_os = "macos")]
-pub(crate) fn macos_plist(wrapper: &Path) -> Result<String> {
+pub(crate) fn macos_plist(wrapper: &Path, domain: &str) -> Result<String> {
     let log_dir = super::macos_log_dir()?;
     let home = dirs::home_dir().context("could not determine the user home directory")?;
     // Each path as it is ([`path_text`]): the plist is UTF-8 XML.
     render_launch_agent_plist(
+        domain,
         super::MACOS_LABEL,
         path_text("the wrapper path", wrapper)?,
         path_text("the home directory", &home)?,
@@ -310,6 +329,26 @@ mod tests {
     /// relative one. Inverses: spaces, quotes, `%`, `$` and non-ASCII in pins
     /// still render.
     #[test]
+    fn background_plist_only_adds_the_session_type_after_the_label() {
+        let render = |domain| {
+            render_launch_agent_plist(domain, "com.flycockpit.wsmp", "/w", "/h", "/o", "/e")
+                .expect("plist")
+        };
+        let gui = render("gui/501");
+        let background = render("user/501");
+        let key = launchd_session_type("user/501").expect("session");
+        assert!(!gui.contains("LimitLoadToSessionType"));
+        assert_eq!(background.replace(key, ""), gui);
+        assert!(background.contains(&format!(
+            "<string>com.flycockpit.wsmp</string>\n{key}\t<key>ProgramArguments</key>"
+        )));
+        assert!(background.contains("<key>ProcessType</key>\n\t<string>Standard</string>"));
+        for bad in ["system", "gui/", "user/x", "wrong/501"] {
+            assert!(launchd_session_type(bad).is_err());
+        }
+    }
+
+    #[test]
     fn a_value_no_service_file_can_hold_is_refused_by_every_renderer() {
         let pin = |value: &str| vec![("WSMP_CONFIG", value.to_string())];
         let ok = pin("/u/c.json");
@@ -323,9 +362,15 @@ mod tests {
             assert!(render_systemd_user_unit("/u/wsmp", &pin(&value)).is_err());
             assert!(render_macos_service_wrapper(&value, &ok).is_err());
             assert!(render_macos_service_wrapper("/u/wsmp", &pin(&value)).is_err());
-            assert!(render_launch_agent_plist("l", &value, "/u", "/u/o", "/u/e").is_err());
-            assert!(render_launch_agent_plist("l", "/u/w", &value, "/u/o", "/u/e").is_err());
-            assert!(render_launch_agent_plist("l", "/u/w", "/u", "/u/o", &value).is_err());
+            assert!(
+                render_launch_agent_plist("gui/501", "l", &value, "/u", "/u/o", "/u/e").is_err()
+            );
+            assert!(
+                render_launch_agent_plist("gui/501", "l", "/u/w", &value, "/u/o", "/u/e").is_err()
+            );
+            assert!(
+                render_launch_agent_plist("gui/501", "l", "/u/w", "/u", "/u/o", &value).is_err()
+            );
             assert!(systemd_exec_arg(&value).is_err());
             assert!(systemd_environment("WSMP_CONFIG", &value).is_err());
         }
@@ -340,7 +385,7 @@ mod tests {
             "{unit}"
         );
         assert!(render_macos_service_wrapper("/u/a b'c/wsmp", &pin(odd)).is_ok());
-        assert!(render_launch_agent_plist("l", odd, odd, odd, odd).is_ok());
+        assert!(render_launch_agent_plist("gui/501", "l", odd, odd, odd, odd).is_ok());
     }
 
     #[test]
@@ -436,6 +481,7 @@ mod tests {
             fixed.join("wsmp-service-run.sh")
         );
         let plist = render_launch_agent_plist(
+            "gui/501",
             crate::host::service::MACOS_LABEL,
             path_text("the wrapper path", &wrapper).expect("text"),
             "/Users/u",
@@ -456,6 +502,7 @@ mod tests {
     fn launch_agent_plist_uses_wrapper_and_escapes_xml() {
         let label = "com.flycockpit.wsmp";
         let plist = render_launch_agent_plist(
+            "gui/501",
             label,
             "/tmp/wsmp-service-run.sh",
             "/Users/test",
@@ -463,6 +510,10 @@ mod tests {
             "/Users/test/Library/Logs/ws-model-proxy/relay.err.log",
         )
         .expect("render");
+        assert_eq!(
+            plist,
+            include_str!("../../../tests/fixtures/launchd-gui.plist")
+        );
         assert!(plist.contains(&format!("<string>{label}</string>")));
         assert!(plist.contains("<string>/tmp/wsmp-service-run.sh</string>"));
         assert!(plist.contains("<key>KeepAlive</key>"));
@@ -480,6 +531,7 @@ mod tests {
             "{plist}"
         );
         let escaped = render_launch_agent_plist(
+            "gui/501",
             "label",
             "/tmp/a&b<c>.sh",
             "/Users/test",

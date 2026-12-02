@@ -627,6 +627,7 @@ fn pair_wrapper(executable: &Path) -> Result<String> {
 #[cfg(target_os = "linux")]
 fn pair_plist(prefix: &Path) -> Result<String> {
     render_launch_agent_plist(
+        "gui/501",
         crate::host::service::MACOS_LABEL,
         path_text("the wrapper", &prefix.join("wsmp-service-run.sh"))?,
         "/Users/u",
