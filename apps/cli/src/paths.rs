@@ -20,7 +20,7 @@ struct Pinned {
 static PINNED: std::sync::OnceLock<Pinned> = std::sync::OnceLock::new();
 
 /// Pin the config file and state dir for the rest of this process. Call
-/// before anything reads a path; only `wsmp run` does.
+/// before using state-dependent resources (`run`, recovery, or service uninstall).
 pub fn pin(config_file: Option<PathBuf>, state_dir: Option<PathBuf>) -> Result<()> {
     PINNED
         .set(Pinned {

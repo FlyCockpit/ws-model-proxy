@@ -92,6 +92,9 @@ pub fn rollback_if_unconfirmed(
         }
         current.swap()?;
     }
+    // `_lock` stays held across the entire restore and final state save.
+    // Service uninstall relies on this to distinguish a restore from a
+    // sleeping dead-man; the later relay restart happens outside this lock.
     if restore_durably(update_dir, &mut current, &layout)? == Restored::NoCopy {
         current.fail(
             UpdateReason::Internal,

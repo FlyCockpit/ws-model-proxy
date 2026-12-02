@@ -26,6 +26,7 @@ pub mod files;
 #[cfg(any(target_os = "macos", test))]
 pub mod launchd;
 pub mod path_env;
+pub(crate) mod state_dir;
 #[cfg(any(target_os = "linux", test))]
 pub(crate) mod systemd;
 pub mod task_scheduler;
@@ -211,13 +212,13 @@ pub(crate) const FINITE_COMMAND_TIMEOUT: std::time::Duration =
 /// ([`crate::process::bounded_run::management::run_bounded`]: its own process group, both pipes
 /// drained, killed at the deadline and on shutdown). Its output on failure.
 /// Commands a person watches (`status`, `logs --follow`) keep [`run_command`].
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", all(test, unix)))]
 pub(crate) fn run_finite(program: &str, args: &[&str]) -> Result<()> {
     run_finite_within(program, args, FINITE_COMMAND_TIMEOUT)
 }
 
 /// [`run_finite`], stopped after `timeout`.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", all(test, unix)))]
 pub(crate) fn run_finite_within(
     program: &str,
     args: &[&str],

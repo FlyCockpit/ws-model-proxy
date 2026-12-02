@@ -167,10 +167,17 @@ const PLUTIL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 /// plist is then taken as one by hand.
 #[cfg(target_os = "macos")]
 fn macos_plist_label(file: &Path) -> Option<String> {
+    macos_plist_value(file, "Label")
+}
+
+/// Read one raw plist value, including indexed ProgramArguments, without
+/// assuming XML text or the caller's state-directory override.
+#[cfg(target_os = "macos")]
+pub(super) fn macos_plist_value(file: &Path, key: &str) -> Option<String> {
     // The file's path as it is (never as text: it would name another file).
     let args = [
         std::ffi::OsStr::new("-extract"),
-        "Label".as_ref(),
+        key.as_ref(),
         "raw".as_ref(),
         "-o".as_ref(),
         "-".as_ref(),

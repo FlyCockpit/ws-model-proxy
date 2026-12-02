@@ -9,6 +9,13 @@ use std::path::PathBuf;
 use anyhow::Context;
 use anyhow::Result;
 
+#[cfg(any(windows, test))]
+mod relay_process;
+#[cfg(any(windows, test))]
+mod relay_stop;
+#[cfg(windows)]
+pub(crate) use relay_process::RelayProcesses;
+
 #[cfg(windows)]
 use super::task_names;
 
@@ -108,6 +115,41 @@ impl task_names::Tasks for SystemTasks {
     }
     fn end(&self, name: &str) {
         end_windows_task(name);
+    }
+    fn enabled(&self, name: &str) -> Result<bool> {
+        let script = format!(
+            "(Get-ScheduledTask -TaskName '{name}' -TaskPath '\\' -ErrorAction Stop).Settings.Enabled"
+        );
+        let argv = ["-NoProfile", "-NonInteractive", "-Command", &script].map(str::to_string);
+        let (ok, stdout, stderr) = crate::process::bounded_run::management::run_bounded_split(
+            "powershell",
+            &argv,
+            &[],
+            super::FINITE_COMMAND_TIMEOUT,
+        )?;
+        match (ok, stdout.trim()) {
+            (true, "True") => Ok(true),
+            (true, "False") => Ok(false),
+            _ => anyhow::bail!(
+                "cannot read enabled state of relay task `{name}`: {}",
+                stderr.trim()
+            ),
+        }
+    }
+    fn set_enabled(&self, name: &str, enabled: bool) -> Result<()> {
+        schtasks(&[
+            "/Change",
+            "/TN",
+            name,
+            if enabled { "/ENABLE" } else { "/DISABLE" },
+        ])
+        .map(|_| ())
+    }
+    fn end_for_uninstall(&self, name: &str) -> Result<()> {
+        relay_stop::stop(&mut relay_stop::SystemStop, name)
+    }
+    fn confirm_stopped_for_uninstall(&self, name: &str) -> Result<()> {
+        relay_stop::confirm_stopped(&mut relay_stop::SystemStop, name)
     }
     fn delete(&self, name: &str) -> Result<()> {
         schtasks(&["/Delete", "/TN", name, "/F"]).map(|_| ())
@@ -269,4 +311,23 @@ pub(crate) fn end_windows_task(name: &str) {
         }
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
+}
+
+/// A missing registration does not prove that an orphan relay has exited.
+#[cfg(windows)]
+pub(crate) fn confirm_relay_stopped() -> Result<()> {
+    anyhow::ensure!(
+        crate::process::control::request_if_running(
+            crate::process::control::ControlCommand::Status
+        )?
+        .is_none(),
+        "the relay control pipe is still running; stop the relay before removing service files"
+    );
+    Ok(())
+}
+
+/// Checked final stop after the task registration and kept file are gone.
+#[cfg(windows)]
+pub(crate) fn stop_unregistered_relay() -> Result<()> {
+    relay_stop::stop_unregistered(&mut relay_stop::SystemStop)
 }

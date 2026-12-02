@@ -48,12 +48,25 @@ pub(crate) fn choose(
     label: &str,
     deadline: Instant,
 ) -> Result<String> {
+    match loaded_job(ctl, uid, label, deadline)? {
+        Some((domain, _)) => Ok(domain),
+        None => for_install(ctl, uid, deadline),
+    }
+}
+
+/// Read the loaded definition, gui first. None means both jobs are confirmed absent.
+pub(crate) fn loaded_job(
+    ctl: &mut dyn Launchctl,
+    uid: &str,
+    label: &str,
+    deadline: Instant,
+) -> Result<Option<(String, String)>> {
     for domain in [format!("gui/{uid}"), format!("user/{uid}")] {
-        if job(ctl, &domain, label, deadline)?.is_some() {
-            return Ok(domain);
+        if let Some(text) = job(ctl, &domain, label, deadline)? {
+            return Ok(Some((domain, text)));
         }
     }
-    for_install(ctl, uid, deadline)
+    Ok(None)
 }
 
 /// A new install prefers gui, regardless of where an older copy runs.
@@ -63,6 +76,28 @@ pub(crate) fn for_install(ctl: &mut dyn Launchctl, uid: &str, deadline: Instant)
     } else {
         format!("user/{uid}")
     })
+}
+
+/// Confirm the one-shot job is unloaded before removing its persistence.
+/// Self-removal has a different order because bootout can kill its caller.
+pub(crate) fn remove_job_for_uninstall(
+    ctl: &mut dyn Launchctl,
+    uid: &str,
+    label: &str,
+    file: &std::path::Path,
+    deadline: Instant,
+) -> Result<()> {
+    unload_jobs(ctl, uid, label, deadline)?;
+    match std::fs::remove_file(file) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error).with_context(|| format!("removing `{}`", file.display())),
+    }
+    anyhow::ensure!(
+        job_outputs(ctl, uid, label, deadline)?.is_empty() && !file.exists(),
+        "update dead-man `{label}` is still present"
+    );
+    Ok(())
 }
 
 /// All copies, including a dead-man in a domain the relay has since left.
@@ -179,10 +214,65 @@ mod tests {
             self.start + Duration::from_secs(3)
         }
         fn add(&mut self, domain: &str, label: &str) {
-            self.jobs
-                .insert(format!("{domain}/{label}"), "state = running".into());
+            let job = format!("{domain}/{label}");
+            self.unloading.remove(&job);
+            self.jobs.insert(job, "state = running".into());
         }
     }
+    #[test]
+    fn loaded_definition_uses_gui_then_user_and_requires_confirmed_absence() {
+        let mut ctl = Fake::new(true);
+        ctl.add("gui/501", "relay");
+        ctl.add("user/501", "relay");
+        let deadline = ctl.deadline();
+        assert_eq!(
+            loaded_job(&mut ctl, "501", "relay", deadline)
+                .expect("gui")
+                .expect("job")
+                .0,
+            "gui/501"
+        );
+        assert!(!ctl.calls.iter().any(|call| call.contains("user/501")));
+        ctl.jobs.remove("gui/501/relay");
+        assert_eq!(
+            loaded_job(&mut ctl, "501", "relay", deadline)
+                .expect("user")
+                .expect("job")
+                .0,
+            "user/501"
+        );
+        ctl.jobs.clear();
+        assert!(
+            loaded_job(&mut ctl, "501", "relay", deadline)
+                .expect("absent")
+                .is_none()
+        );
+        ctl.always_unknown = true;
+        assert!(loaded_job(&mut ctl, "501", "relay", deadline).is_err());
+    }
+
+    #[test]
+    fn final_unload_catches_a_job_reloaded_between_the_second_stop_and_plist_deletion() {
+        let dir = tempfile::tempdir().expect("dir");
+        let plist = dir.path().join("relay.plist");
+        std::fs::write(&plist, "fake plist").expect("plist");
+        let mut ctl = Fake::new(true);
+        ctl.add("gui/501", "relay");
+        let deadline = ctl.deadline();
+        assert!(unload_jobs(&mut ctl, "501", "relay", deadline).expect("first stop"));
+        assert!(!unload_jobs(&mut ctl, "501", "relay", deadline).expect("second stop"));
+        // A paused updater resumes bootstrap while the plist still exists.
+        ctl.add("gui/501", "relay");
+        std::fs::remove_file(&plist).expect("remove persistence");
+        assert!(unload_jobs(&mut ctl, "501", "relay", deadline).expect("final unload"));
+        assert!(
+            job_outputs(&mut ctl, "501", "relay", deadline)
+                .expect("confirmed gone")
+                .is_empty()
+        );
+        assert!(!plist.exists());
+    }
+
     impl Launchctl for Fake {
         fn run(&mut self, args: &[&str], timeout: Duration) -> Result<Exited> {
             assert!(!timeout.is_zero());
@@ -370,5 +460,30 @@ mod tests {
         assert_eq!(jobs[0].0, "user/501");
         assert!(unload_jobs(&mut ctl, "501", "deadman", deadline).expect("deadman removed"));
         assert!(ctl.jobs.contains_key("gui/501/relay"));
+    }
+    #[test]
+    fn uninstall_keeps_deadman_plist_until_bootout_and_absence_are_confirmed() {
+        for failure in ["", "bootout", "still loaded"] {
+            let dir = tempfile::tempdir().expect("dir");
+            let file = dir.path().join("deadman.plist");
+            std::fs::write(&file, "persist across reboot").expect("plist");
+            let mut ctl = Fake::new(true);
+            ctl.add("gui/501", "deadman");
+            ctl.bootout_fails = failure == "bootout";
+            ctl.unload_after = if failure == "still loaded" {
+                usize::MAX
+            } else {
+                2
+            };
+            let deadline = ctl.deadline();
+            let result = remove_job_for_uninstall(&mut ctl, "501", "deadman", &file, deadline);
+            assert_eq!(result.is_err(), !failure.is_empty(), "{failure}");
+            assert_eq!(file.exists(), !failure.is_empty(), "{failure}");
+            if failure.is_empty() {
+                assert!(ctl.jobs.is_empty());
+                remove_job_for_uninstall(&mut ctl, "501", "deadman", &file, deadline)
+                    .expect("already gone");
+            }
+        }
     }
 }

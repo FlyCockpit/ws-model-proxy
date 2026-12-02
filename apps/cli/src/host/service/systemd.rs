@@ -76,6 +76,25 @@ pub(crate) fn stop_disable(sys: &mut dyn Systemctl, unit: &str, file: bool) -> R
     Ok(true)
 }
 
+/// Drop the unit definition before the final stop. An older updater can
+/// restart after releasing its update lock; after reload it cannot start a
+/// new instance, but systemd may still have the instance it just started.
+pub(crate) fn finish_uninstall(sys: &mut dyn Systemctl, unit: &str) -> Result<bool> {
+    checked(sys, &["daemon-reload"]).context("reload systemd after removing the service files")?;
+    let before = show(sys, unit).context("query the service after removal and reload")?;
+    let active = !stopped(&before);
+    if active {
+        checked(sys, &["stop", unit])
+            .context("stop the relay still active after removal and reload")?;
+        anyhow::ensure!(
+            stopped(&show(sys, unit).context("confirm the final relay stop")?),
+            "`{unit}` is still active after removal and reload; stop it before installing again"
+        );
+    }
+    reset_failed(sys, unit).context("reset the removed service's failed state")?;
+    Ok(active)
+}
+
 /// A deleted unit can still have a failed state. Clear that tombstone too;
 /// only an unknown, inactive unit has nothing for reset-failed to reset.
 pub(crate) fn reset_failed(sys: &mut dyn Systemctl, unit: &str) -> Result<()> {
@@ -89,12 +108,14 @@ pub(crate) fn reset_failed(sys: &mut dyn Systemctl, unit: &str) -> Result<()> {
 }
 
 /// A timer must be stopped even when its files have already gone. Its
-/// service may be the rollback calling this, so it is never stopped here.
+/// service may be the rollback calling this. Only uninstall, holding the
+/// update lock across removal, may stop that service too.
 pub(crate) fn remove_timer(
     sys: &mut dyn Systemctl,
     timer: &str,
     service: &str,
     timer_file: bool,
+    for_uninstall: bool,
     remove_files: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
     let state = show(sys, timer)?;
@@ -107,6 +128,16 @@ pub(crate) fn remove_timer(
     }
     if timer_file {
         checked(sys, &["disable", timer])?;
+    }
+    if for_uninstall {
+        let state = show(sys, service)?;
+        if !stopped(&state) {
+            checked(sys, &["stop", service])?;
+            anyhow::ensure!(
+                stopped(&show(sys, service)?),
+                "update dead-man service `{service}` did not stop"
+            );
+        }
     }
     remove_files()?;
     checked(sys, &["daemon-reload"])?;
@@ -141,6 +172,81 @@ mod tests {
             format!("LoadState={load}\nActiveState={active}\n"),
         ))
     }
+    fn final_replies() -> Vec<Result<(bool, String)>> {
+        vec![
+            Ok((true, String::new())),
+            state("not-found", "active"),
+            Ok((true, String::new())),
+            state("not-found", "failed"),
+            state("not-found", "failed"),
+            Ok((true, String::new())),
+        ]
+    }
+
+    #[test]
+    fn final_stop_after_reload_catches_a_restart_before_deletion_then_resets() {
+        let mut fake = Fake {
+            replies: final_replies().into(),
+            calls: vec![],
+        };
+        assert!(finish_uninstall(&mut fake, "wsmp.service").expect("final stop"));
+        assert_eq!(
+            fake.calls,
+            [
+                "daemon-reload",
+                "show wsmp.service -p LoadState,ActiveState",
+                "stop wsmp.service",
+                "show wsmp.service -p LoadState,ActiveState",
+                "show wsmp.service -p LoadState,ActiveState",
+                "reset-failed wsmp.service",
+            ]
+        );
+        for active in ["inactive", "failed"] {
+            let mut replies = vec![
+                Ok((true, String::new())),
+                state("not-found", active),
+                state("not-found", active),
+            ];
+            if active == "failed" {
+                replies.push(Ok((true, String::new())));
+            }
+            let mut fake = Fake {
+                replies: replies.into(),
+                calls: vec![],
+            };
+            assert!(!finish_uninstall(&mut fake, "wsmp.service").expect("already stopped"));
+            assert!(!fake.calls.contains(&"stop wsmp.service".into()));
+        }
+    }
+
+    #[test]
+    fn final_reload_stop_confirmation_and_reset_failures_are_errors() {
+        for failed in 0..6 {
+            let mut replies = final_replies();
+            replies[failed] = Err(anyhow::anyhow!("refused"));
+            let mut fake = Fake {
+                replies: replies.into(),
+                calls: vec![],
+            };
+            assert!(finish_uninstall(&mut fake, "wsmp.service").is_err());
+            assert_eq!(fake.calls.len(), failed + 1);
+        }
+        for failed in [0, 2, 3, 5] {
+            let mut replies = final_replies();
+            replies[failed] = if failed == 3 {
+                state("not-found", "active")
+            } else {
+                Ok((false, "refused".into()))
+            };
+            let mut fake = Fake {
+                replies: replies.into(),
+                calls: vec![],
+            };
+            assert!(finish_uninstall(&mut fake, "wsmp.service").is_err());
+            assert_eq!(fake.calls.len(), failed + 1);
+        }
+    }
+
     #[test]
     fn a_deleted_failed_unit_is_reset_and_reset_errors_are_reported() {
         for load in ["loaded", "not-found"] {
@@ -181,7 +287,7 @@ mod tests {
             replies: timer_replies().into(),
             calls: vec![],
         };
-        remove_timer(&mut fake, "d.timer", "d.service", false, || Ok(())).expect("removed");
+        remove_timer(&mut fake, "d.timer", "d.service", false, false, || Ok(())).expect("removed");
         assert!(fake.calls.contains(&"stop d.timer".into()));
         assert!(
             !fake
@@ -189,6 +295,89 @@ mod tests {
                 .iter()
                 .any(|call| call.starts_with("disable") || call == "stop d.service")
         );
+    }
+    fn uninstall_timer_replies() -> Vec<Result<(bool, String)>> {
+        let mut replies = timer_replies();
+        replies.splice(
+            3..3,
+            [
+                state("loaded", "active"),
+                Ok((true, String::new())),
+                state("loaded", "inactive"),
+            ],
+        );
+        replies
+    }
+    #[test]
+    fn only_uninstall_stops_an_active_deadman_service_before_removing_files() {
+        let mut fake = Fake {
+            replies: uninstall_timer_replies().into(),
+            calls: vec![],
+        };
+        remove_timer(&mut fake, "d.timer", "d.service", false, true, || Ok(())).expect("removed");
+        assert_eq!(
+            fake.calls,
+            [
+                "show d.timer -p LoadState,ActiveState",
+                "stop d.timer",
+                "show d.timer -p LoadState,ActiveState",
+                "show d.service -p LoadState,ActiveState",
+                "stop d.service",
+                "show d.service -p LoadState,ActiveState",
+                "daemon-reload",
+                "show d.timer -p LoadState,ActiveState",
+                "show d.service -p LoadState,ActiveState",
+                "show d.timer -p LoadState,ActiveState",
+            ]
+        );
+        for active in ["inactive", "failed"] {
+            let mut replies = timer_replies();
+            replies.insert(3, state("loaded", active));
+            let mut fake = Fake {
+                replies: replies.into(),
+                calls: vec![],
+            };
+            remove_timer(&mut fake, "d.timer", "d.service", false, true, || Ok(()))
+                .expect("stopped");
+            assert!(!fake.calls.contains(&"stop d.service".into()));
+        }
+    }
+    #[test]
+    fn uninstall_deadman_service_failures_preserve_files_and_do_not_reload() {
+        for failed in 3..6 {
+            let mut replies = uninstall_timer_replies();
+            replies[failed] = Err(anyhow::anyhow!("refused"));
+            let mut fake = Fake {
+                replies: replies.into(),
+                calls: vec![],
+            };
+            assert!(
+                remove_timer(&mut fake, "d.timer", "d.service", false, true, || {
+                    panic!("files must stay on a stop failure")
+                })
+                .is_err()
+            );
+            assert_eq!(fake.calls.len(), failed + 1);
+        }
+        for failed in [4, 5] {
+            let mut replies = uninstall_timer_replies();
+            replies[failed] = if failed == 4 {
+                Ok((false, "stop refused".into()))
+            } else {
+                state("loaded", "active")
+            };
+            let mut fake = Fake {
+                replies: replies.into(),
+                calls: vec![],
+            };
+            assert!(
+                remove_timer(&mut fake, "d.timer", "d.service", false, true, || {
+                    panic!("files must stay until the dead-man service is stopped")
+                })
+                .is_err()
+            );
+            assert_eq!(fake.calls.len(), failed + 1);
+        }
     }
     #[test]
     fn timer_removal_propagates_each_manager_and_file_failure() {
@@ -199,7 +388,9 @@ mod tests {
                 replies: replies.into(),
                 calls: vec![],
             };
-            assert!(remove_timer(&mut fake, "d.timer", "d.service", false, || Ok(())).is_err());
+            assert!(
+                remove_timer(&mut fake, "d.timer", "d.service", false, false, || Ok(())).is_err()
+            );
             assert_eq!(fake.calls.len(), failed + 1);
         }
         let mut replies = timer_replies();
@@ -208,14 +399,14 @@ mod tests {
             replies: replies.into(),
             calls: vec![],
         };
-        assert!(remove_timer(&mut fake, "d.timer", "d.service", true, || Ok(())).is_err());
+        assert!(remove_timer(&mut fake, "d.timer", "d.service", true, false, || Ok(())).is_err());
         assert_eq!(fake.calls.last().expect("disable"), "disable d.timer");
         let mut fake = Fake {
             replies: timer_replies().into(),
             calls: vec![],
         };
         assert!(
-            remove_timer(&mut fake, "d.timer", "d.service", false, || Err(
+            remove_timer(&mut fake, "d.timer", "d.service", false, false, || Err(
                 anyhow::anyhow!("file refused")
             ))
             .is_err()
@@ -227,7 +418,7 @@ mod tests {
             replies: replies.into(),
             calls: vec![],
         };
-        assert!(remove_timer(&mut fake, "d.timer", "d.service", false, || Ok(())).is_err());
+        assert!(remove_timer(&mut fake, "d.timer", "d.service", false, false, || Ok(())).is_err());
     }
 
     #[test]

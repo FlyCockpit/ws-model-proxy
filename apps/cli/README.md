@@ -224,20 +224,67 @@ Status, restarts, Homebrew service re-rendering, and the update dead-man follow 
 relay's domain. Installing after a desktop login unloads a background copy first and waits
 for it to disappear; uninstall checks and unloads both domains. Only launchctl's confirmed
 absence statuses select a fallback: an unexpected response is retried for a bounded time,
-then reported with the domain that needs attention.
+then reported with the domain that needs attention. If an update is Armed, Swapped, or
+RollingBack and the relay is not already loaded in `user/<uid>`, an SSH install that would
+choose that domain refuses before writing any files: log in to the desktop, or wait until
+the update is confirmed. This keeps older recovery jobs usable during a trial.
 
 `wsmp service status` and `wsmp status` check the service's binary: it must exist, be a
 regular file, and be executable by your account. Linux uses systemd's effective `ExecStart`
-(including drop-ins); macOS reads the generated wrapper; Windows reads the registered task
+(including drop-ins); macOS reads the loaded job's program/arguments from `launchctl print`
+and then that generated wrapper, using `ProgramArguments[0]` from the plist on disk only
+when the job is confirmed unloaded (including a custom state directory). A malformed loaded
+definition or failed query stays unknown, never falls back to a newer plist. Windows reads
+the registered task
 or its kept definition. A missing or unusable binary is reported before the manager's status,
 and `service status` exits nonzero. An unreadable program is reported as unknown. JSON status
 adds `binary` and `problem` under `service`, on all three platforms; `linger` is null outside Linux.
 
-`wsmp service uninstall` refuses while an update rollback is running: try again when it
-finished. It stops and unloads the relay first, confirms that it stopped, then removes and
-verifies the update dead-man before removing the service files (including the macOS wrapper).
-A failed step names what needs attention and preserves the remaining files. Linux reloads
-systemd after removal and reports reload errors. Repeating uninstall with nothing installed
+`wsmp service uninstall` first reads the installed service's pinned state directory:
+Linux uses the loaded unit's effective `Environment`, and macOS reads the loaded job's
+wrapper (GUI domain first, then user). They use the disk unit/plist only after the manager
+confirms the job absent. An unreadable wrapper or unresolved state directory refuses
+before any changes and names the next step. Windows reads `--state-dir` in the registered
+task definition; it uses the kept copy only after Task Scheduler confirms absence.
+An export, parse or query failure refuses removal and names the next step.
+The installed directory overrides the caller's for this process, so the update lock,
+trial settlement, control pipe and wrapper removal all target the installed relay.
+Uninstall always creates the update lock directory if needed, takes the
+lock (waiting up to three seconds), and holds it through removal. If an install or file
+rollback holds the lock, it refuses with “an update or its rollback is in progress; try
+again when it has finished”, changing nothing. A saved RollingBack with the lock free is
+an interrupted rollback: uninstall refuses before stopping anything with “an update
+rollback is unfinished; try again when it has finished”.
+
+A pending Armed or Swapped trial is removable, including a macOS dead-man sleeping until
+its deadline. Uninstall first stops and unloads the relay, then saves the update as Failed
+with “the service was uninstalled”. A surviving dead-man child, including one from a 1.0.0
+recovery binary, reads that terminal phase and neither restores nor restarts; no process
+trees are chased. If a later removal step fails, the update stays settled. A later relay
+start keeps the live binary, never re-arms the settled trial, and sweeps unused recovery
+copies once the dead-man job is gone.
+
+Uninstall removes the dead-man job and verifies it is gone, then stops and unloads the
+relay again before removing service files (including the macOS wrapper). The second stop
+covers a dead-man that had just restored the files and was restarting the relay. Windows
+disables all owned relay tasks before ending them, confirms both task termination
+(including Running/Queued tasks that have not bound their pipe yet) and relay control-pipe
+disappearance. A bounded, read-only `Win32_Process` query then checks for relay children
+running with `run --service` and the resolved `--state-dir`, including children paused
+before opening their pipe. A survivor reports its PID; a failed query refuses removal.
+Only then does uninstall delete the disabled definitions and recheck task/pipe state.
+A failure best-effort restores each surviving task's original enabled or disabled state
+and reports the result, with a recovery command if restoration fails. macOS confirms the
+dead-man is unloaded before deleting its plist; a failed bootout leaves it intact. Self-removal keeps its delete-first
+order because bootout can terminate its caller. After deleting the files, Linux reloads
+systemd, stops and confirms any still-active relay, then resets failed state. macOS unloads
+both session domains again after plist removal; Windows requests a final relay stop and
+confirms its control pipe is gone after task deletion, then repeats the process query
+as the last step. Neither process query kills a survivor. This catches an updater that had
+released its lock and restarted between the second stop and deletion, without masking the
+unit. An already absent service is fine at every stop. A failed step names what needs
+attention and preserves remaining files; reload and final-stop errors are reported even
+after removal. Repeating uninstall with nothing installed
 succeeds and says so; systemd lingering and your drop-ins are left alone.
 
 **Windows.** The service is a Task Scheduler task of yours, `wsmp-relay-<your account SID>`

@@ -1090,6 +1090,38 @@ fn the_lock_keeps_the_dead_man_and_a_confirmation_apart() {
 
 #[cfg(unix)]
 #[test]
+fn the_dead_man_keeps_its_lock_after_restoring_until_the_final_save() {
+    let (node, saved) = swapped_node();
+    let update_dir = node.update_dir();
+    assert_eq!(
+        rollback_if_unconfirmed(&update_dir, &saved.update_id, saved.deadline, None, || {
+            assert!(node.live_text().contains("0.4.2"), "files already restored");
+            assert!(
+                state::UpdateLock::acquire(&update_dir)
+                    .expect("lock")
+                    .is_none()
+            );
+            None
+        })
+        .expect("rolled back"),
+        Rollback::RolledBack
+    );
+    assert!(
+        state::UpdateLock::acquire(&update_dir)
+            .expect("lock")
+            .is_some()
+    );
+    assert_eq!(
+        state::load(&update_dir)
+            .expect("load")
+            .expect("state")
+            .phase(),
+        Phase::RolledBack
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn another_build_of_the_same_version_is_not_the_update() {
     // The install stopped before the swap; the old build has the same version.
     let (node, saved) = swapped_node();

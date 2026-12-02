@@ -194,16 +194,18 @@ fn rotate_crash_logs(dir: &Path) -> Vec<String> {
     warnings
 }
 
-/// The relay's rotating file plus nonempty launchd crash output.
+/// The relay's rotating file plus launchd crash output (including empty files when following).
 #[cfg(any(target_os = "macos", test))]
-pub(crate) fn macos_service_log_files(dir: &Path) -> Vec<PathBuf> {
+pub(crate) fn macos_service_log_files(dir: &Path, follow: bool) -> Vec<PathBuf> {
     ["relay.log", "relay.err.log", "relay.out.log"]
         .iter()
         .map(|name| dir.join(name))
         .filter(|path| {
             std::fs::metadata(path).is_ok_and(|meta| {
                 meta.is_file()
-                    && (path.file_name().is_some_and(|name| name == "relay.log") || meta.len() > 0)
+                    && (follow
+                        || path.file_name().is_some_and(|name| name == "relay.log")
+                        || meta.len() > 0)
             })
         })
         .collect()
@@ -508,17 +510,42 @@ mod tests {
     #[test]
     fn macos_log_tail_files_include_only_nonempty_supplemental_output() {
         let dir = tempfile::tempdir().expect("dir");
-        assert!(macos_service_log_files(dir.path()).is_empty());
+        assert!(macos_service_log_files(dir.path(), false).is_empty());
         std::fs::write(dir.path().join("relay.log"), "").expect("relay");
         std::fs::write(dir.path().join("relay.err.log"), "crash").expect("err");
         std::fs::write(dir.path().join("relay.out.log"), "").expect("out");
         assert_eq!(
-            macos_service_log_files(dir.path()),
+            macos_service_log_files(dir.path(), false),
             [
                 dir.path().join("relay.log"),
                 dir.path().join("relay.err.log")
             ]
         );
+    }
+
+    #[test]
+    fn macos_log_follow_includes_empty_crash_files_that_later_receive_output() {
+        use std::io::Read;
+        let dir = tempfile::tempdir().expect("dir");
+        for name in ["relay.log", "relay.err.log", "relay.out.log"] {
+            File::create(dir.path().join(name)).expect("empty log");
+        }
+        let files = macos_service_log_files(dir.path(), true);
+        assert_eq!(files.len(), 3);
+        for path in &files[1..] {
+            let mut reader = File::open(path).expect("follow crash file");
+            let mut output = String::new();
+            reader.read_to_string(&mut output).expect("initial read");
+            assert!(output.is_empty());
+            OpenOptions::new()
+                .append(true)
+                .open(path)
+                .expect("crash file")
+                .write_all(b"panic diagnostic\n")
+                .expect("crash output");
+            reader.read_to_string(&mut output).expect("follow read");
+            assert_eq!(output, "panic diagnostic\n");
+        }
     }
 
     #[test]

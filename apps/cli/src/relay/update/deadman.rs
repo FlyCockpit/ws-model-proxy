@@ -35,6 +35,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 
+#[cfg(any(windows, test))]
+mod task_removal;
+
 pub const LINUX_UNIT: &str = "wsmp-update-deadman";
 pub const MACOS_LABEL: &str = "com.flycockpit.wsmp.update-deadman";
 /// Windows task names are machine-wide: one per account, like the relay
@@ -149,11 +152,16 @@ impl DeadmanSpec {
 pub trait Scheduler {
     /// A dead-man is registered under the fixed name (pending or running).
     fn present(&self) -> Result<bool>;
-    /// The dead-man runs right now (a rollback in progress).
+    /// The scheduler reports a running instance (it may just be sleeping).
     fn running(&self) -> Result<bool>;
     fn register(&self, spec: &DeadmanSpec) -> Result<()>;
     /// Remove a pending registration (never kills a running rollback).
     fn remove(&self) -> Result<()>;
+    /// Uninstall only: the caller holds the update lock, so an instance may
+    /// be ended safely even when the scheduler reports it running.
+    fn remove_for_uninstall(&self) -> Result<()> {
+        self.remove()
+    }
 }
 
 /// How long [`arm`] waits for a running rollback and for the name to be free.
@@ -281,6 +289,23 @@ pub struct SystemdTimer;
 
 #[cfg(target_os = "linux")]
 impl SystemdTimer {
+    fn remove_job(&self, for_uninstall: bool) -> Result<()> {
+        let timer = format!("{LINUX_UNIT}.timer");
+        let service = format!("{LINUX_UNIT}.service");
+        let (service_file, timer_file) = Self::files()?;
+        crate::host::service::systemd::remove_timer(
+            &mut crate::host::service::systemd::UserSystemctl,
+            &timer,
+            &service,
+            timer_file.exists(),
+            for_uninstall,
+            || {
+                remove_job_file(&timer_file)?;
+                remove_job_file(&service_file)
+            },
+        )
+    }
+
     fn env() -> Vec<(&'static str, String)> {
         crate::host::service::user_bus_env()
     }
@@ -362,19 +387,10 @@ impl Scheduler for SystemdTimer {
         Ok(())
     }
     fn remove(&self) -> Result<()> {
-        let timer = format!("{LINUX_UNIT}.timer");
-        let service = format!("{LINUX_UNIT}.service");
-        let (service_file, timer_file) = Self::files()?;
-        crate::host::service::systemd::remove_timer(
-            &mut crate::host::service::systemd::UserSystemctl,
-            &timer,
-            &service,
-            timer_file.exists(),
-            || {
-                remove_job_file(&timer_file)?;
-                remove_job_file(&service_file)
-            },
-        )
+        self.remove_job(false)
+    }
+    fn remove_for_uninstall(&self) -> Result<()> {
+        self.remove_job(true)
     }
 }
 
@@ -510,8 +526,8 @@ impl Scheduler for LaunchAgent {
     fn remove(&self) -> Result<()> {
         let plist = Self::plist_path()?;
         // A rollback removes itself: its bootout ends this process, so the
-        // plist must be gone first in that case. External uninstall refuses
-        // a running rollback before it reaches here.
+        // plist must be gone first in that case. External uninstall holds
+        // the update lock, so a running instance cannot be restoring files.
         let running = self.running()?;
         if running {
             remove_job_file(&plist)?;
@@ -528,6 +544,15 @@ impl Scheduler for LaunchAgent {
             "update dead-man `{MACOS_LABEL}` is still present"
         );
         Ok(())
+    }
+    fn remove_for_uninstall(&self) -> Result<()> {
+        crate::host::service::launchd::domain::remove_job_for_uninstall(
+            &mut crate::host::service::launchd::SystemLaunchctl,
+            &nix::unistd::Uid::effective().as_raw().to_string(),
+            MACOS_LABEL,
+            &Self::plist_path()?,
+            Instant::now() + Duration::from_secs(15),
+        )
     }
 }
 
@@ -634,6 +659,35 @@ pub struct ScheduledTask;
 
 #[cfg(windows)]
 impl ScheduledTask {
+    fn task_running(name: &str) -> Result<bool> {
+        let script = format!(
+            "(Get-ScheduledTask -TaskName {} -ErrorAction Stop).State",
+            powershell_quote(name)
+        );
+        let (ok, output) = crate::process::bounded_run::management::run_bounded(
+            "powershell",
+            &[
+                "-NoProfile".into(),
+                "-NonInteractive".into(),
+                "-Command".into(),
+                script,
+            ],
+            &[],
+            Duration::from_secs(30),
+        )?;
+        anyhow::ensure!(
+            ok,
+            "querying update dead-man task `{name}` failed: {}",
+            output.trim()
+        );
+        anyhow::ensure!(
+            matches!(output.trim(), "Running" | "Ready" | "Disabled" | "Queued"),
+            "unknown state for update dead-man task `{name}`: {}",
+            output.trim()
+        );
+        Ok(matches!(output.trim(), "Running" | "Queued"))
+    }
+
     fn names() -> Result<(
         crate::host::service::task_names::TaskNames,
         crate::host::service::task_names::Account,
@@ -695,32 +749,7 @@ impl Scheduler for ScheduledTask {
     }
     fn running(&self) -> Result<bool> {
         for name in Self::registered()? {
-            let script = format!(
-                "(Get-ScheduledTask -TaskName {} -ErrorAction Stop).State",
-                powershell_quote(&name)
-            );
-            let (ok, output) = crate::process::bounded_run::management::run_bounded(
-                "powershell",
-                &[
-                    "-NoProfile".into(),
-                    "-NonInteractive".into(),
-                    "-Command".into(),
-                    script,
-                ],
-                &[],
-                Duration::from_secs(30),
-            )?;
-            anyhow::ensure!(
-                ok,
-                "querying update dead-man task `{name}` failed: {}",
-                output.trim()
-            );
-            anyhow::ensure!(
-                matches!(output.trim(), "Running" | "Ready" | "Disabled" | "Queued"),
-                "unknown state for update dead-man task `{name}`: {}",
-                output.trim()
-            );
-            if output.trim() == "Running" || output.trim() == "Queued" {
+            if Self::task_running(&name)? {
                 return Ok(true);
             }
         }
@@ -769,6 +798,14 @@ impl Scheduler for ScheduledTask {
         );
         remove_job_file(&crate::paths::state_dir()?.join("update/deadman-task.xml"))?;
         Ok(())
+    }
+    fn remove_for_uninstall(&self) -> Result<()> {
+        for name in Self::registered()? {
+            task_removal::stop_and_delete(self, &name, Duration::from_secs(15))
+                .with_context(|| format!("removing update dead-man task `{name}`"))?;
+        }
+        // Verify no registration remains and remove the kept XML definition.
+        self.remove()
     }
 }
 

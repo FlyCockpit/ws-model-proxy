@@ -21,7 +21,7 @@
 //! The logic is behind [`Tasks`], so it is tested everywhere with a fake
 //! scheduler; `task_scheduler.rs` implements it with `schtasks` and PowerShell.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 pub const RELAY_PREFIX: &str = "wsmp-relay-";
 pub const DEADMAN_PREFIX: &str = "wsmp-update-deadman-";
@@ -196,8 +196,16 @@ pub trait Tasks {
     fn definition(&self, name: &str) -> Option<String>;
     /// Register (or replace) `name` from the XML file `xml_file`.
     fn create(&self, name: &str, xml_file: &str) -> Result<()>;
-    /// Stop what the task runs now; best effort, bounded.
+    /// Stop what the task runs now; best effort, bounded (restart/update).
     fn end(&self, name: &str);
+    /// Capture the original setting before uninstall fences new starts.
+    fn enabled(&self, name: &str) -> Result<bool>;
+    /// Fence new starts before uninstall ends any owned relay task.
+    fn set_enabled(&self, name: &str, enabled: bool) -> Result<()>;
+    /// Uninstall requires both the task and its relay to have exited.
+    fn end_for_uninstall(&self, name: &str) -> Result<()>;
+    /// Recheck scheduler state where still available, and the control pipe.
+    fn confirm_stopped_for_uninstall(&self, name: &str) -> Result<()>;
     fn delete(&self, name: &str) -> Result<()>;
 }
 
@@ -288,6 +296,34 @@ pub fn active_name(tasks: &dyn Tasks, names: &TaskNames, account: &Account) -> R
         Legacy::Ours(name) => name,
         _ => names.current.clone(),
     })
+}
+
+/// Uninstall cannot treat an unresolved old registration as absent and lock
+/// the caller's directory instead of the directory that task actually runs.
+#[cfg(any(windows, test))]
+pub(crate) fn uninstall_name(
+    tasks: &dyn Tasks,
+    names: &TaskNames,
+    account: &Account,
+) -> Result<String> {
+    if own_task_exists(tasks, &names.current)? {
+        return Ok(names.current.clone());
+    }
+    if let Some(name) = &names.legacy
+        && tasks.exists(name)? == Presence::Present
+    {
+        let xml = tasks.definition(name).with_context(|| {
+            format!("cannot export registered relay task `{name}`; check `Export-ScheduledTask -TaskName '{name}'`, then retry")
+        })?;
+        match task_owner(&xml, account) {
+            Owner::Ours => return Ok(name.clone()),
+            Owner::Other(_) => {}
+            Owner::Unknown => anyhow::bail!(
+                "cannot resolve registered relay task `{name}`; restore its principal and --state-dir definition in Task Scheduler, then retry"
+            ),
+        }
+    }
+    Ok(names.current.clone())
 }
 
 fn left_alone_note(name: &str, owner: Option<&str>) -> String {
@@ -468,14 +504,18 @@ pub(crate) fn delete_verified(tasks: &dyn Tasks, name: &str) -> Result<()> {
     Ok(())
 }
 
-/// Uninstall: end and delete the 1.0 task and this account's 0.4.x task.
+/// Uninstall: disable, end and delete the 1.0 task and this account's 0.4.x task.
 /// A task already gone is fine; another account's is never touched, and one
 /// whose owner cannot be read is reported. An error, before the caller
 /// removes anything else, when Task Scheduler cannot be asked or a delete
 /// fails.
-pub fn unregister(tasks: &dyn Tasks, names: &TaskNames, account: &Account) -> Result<Unregistered> {
+pub fn unregister(
+    tasks: &dyn Tasks,
+    names: &TaskNames,
+    account: &Account,
+    verify_relay_exit: impl FnOnce() -> Result<()>,
+) -> Result<Unregistered> {
     let mut done = Unregistered::default();
-    let mut failed = Vec::new();
     let mut targets = Vec::new();
     if own_task_exists(tasks, &names.current)? {
         targets.push(names.current.clone());
@@ -485,18 +525,60 @@ pub fn unregister(tasks: &dyn Tasks, names: &TaskNames, account: &Account) -> Re
         Legacy::Ours(old) => targets.push(old),
         Legacy::NotOurs { name, owner } => done.left_alone = Some((name, owner)),
     }
-    for name in targets {
-        tasks.end(&name);
-        match delete_verified(tasks, &name) {
-            Ok(()) => done.removed.push(name),
-            Err(error) => failed.push(format!("`{name}`: {error:#}")),
+    // Read every original setting before changing any task.
+    let targets = targets.iter().map(|name| {
+        tasks.enabled(name).map(|enabled| (name, enabled)).with_context(||
+            format!("read relay task `{name}` enabled state in Task Scheduler, then retry; nothing disabled"))
+    }).collect::<Result<Vec<_>>>()?;
+    let mut disabled = Vec::new();
+    let removal = (|| -> Result<()> {
+        // Fence both names before ending either: a trigger or old updater can
+        // otherwise start a relay between its confirmed exit and deletion.
+        for &(name, enabled) in &targets {
+            disabled.push((name, enabled));
+            tasks.set_enabled(name, false).with_context(|| {
+                format!("disable relay task `{name}` with `schtasks /Change /TN {name} /DISABLE` before stopping it")
+            })?;
         }
+        for &(name, _) in &targets {
+            tasks.end_for_uninstall(name).with_context(|| {
+                format!("stop the relay scheduled task `{name}` before deleting it")
+            })?;
+        }
+        // /End stops the console host, not necessarily its pre-pipe child.
+        // Refuse all deletion until the actual relays are confirmed gone.
+        verify_relay_exit()?;
+        for &(name, _) in &targets {
+            delete_verified(tasks, name).with_context(|| {
+                format!("delete disabled relay task `{name}` with `schtasks /Delete /TN {name} /F`")
+            })?;
+            done.removed.push(name.clone());
+            tasks.confirm_stopped_for_uninstall(name).with_context(|| {
+                format!("confirm relay task `{name}` and its control pipe stopped after deletion")
+            })?;
+        }
+        Ok(())
+    })();
+    if let Err(error) = removal {
+        // A failed stop/delete leaves recovery possible. Never recreate a
+        // deleted registration; restore only those still present, best effort.
+        let recovery: Vec<String> = disabled.into_iter().map(|(name, enabled)| {
+            let action = if enabled { "ENABLE" } else { "DISABLE" };
+            let restored = if enabled { "re-enabled" } else { "kept disabled" };
+            match tasks.exists(name) {
+                Ok(Presence::Absent) => format!("`{name}` already deleted"),
+                Ok(Presence::Present) => match tasks.set_enabled(name, enabled) {
+                    Ok(()) => format!("{restored} `{name}`"),
+                    Err(error) => format!("could not restore `{name}` enabled={enabled}: {error:#}; run `schtasks /Change /TN {name} /{action}`"),
+                },
+                other => format!("could not confirm/restore `{name}` ({other:?}); check `schtasks /Query /TN {name}` and run `schtasks /Change /TN {name} /{action}`"),
+            }
+        }).collect();
+        return Err(error).context(format!(
+            "best-effort task enabled-state restore: {}",
+            recovery.join("; ")
+        ));
     }
-    anyhow::ensure!(
-        failed.is_empty(),
-        "could not delete the scheduled task {}; delete it with `schtasks /Delete /TN <name> /F`",
-        failed.join(", ")
-    );
     Ok(done)
 }
 
@@ -516,7 +598,7 @@ pub fn uses_sid_names(version: &str) -> bool {
 mod tests {
     use super::*;
     use std::cell::RefCell;
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
 
     const SID: &str = "S-1-5-21-1004336348-1177238915-682003330-1001";
     const OTHER_SID: &str = "S-1-5-21-2004336348-2177238915-782003330-1001";
@@ -555,6 +637,13 @@ mod tests {
         calls: RefCell<Vec<String>>,
         fail_delete: RefCell<Vec<String>>,
         fail_create: bool,
+        fail_end: bool,
+        fail_disable: Option<String>,
+        fail_enable: bool,
+        fail_enabled_read: Option<String>,
+        fail_confirm: bool,
+        delayed_start: bool,
+        disabled: RefCell<BTreeSet<String>>,
         fail_query: bool,
         retain_deleted: bool,
         unreadable: RefCell<Vec<String>>,
@@ -607,8 +696,57 @@ mod tests {
         fn end(&self, name: &str) {
             self.calls.borrow_mut().push(format!("end {name}"));
         }
+        fn enabled(&self, name: &str) -> Result<bool> {
+            anyhow::ensure!(
+                self.fail_enabled_read.as_deref() != Some(name),
+                "enabled query failed"
+            );
+            Ok(!self.disabled.borrow().contains(name))
+        }
+        fn set_enabled(&self, name: &str, enabled: bool) -> Result<()> {
+            self.calls.borrow_mut().push(format!(
+                "{} {name}",
+                if enabled { "enable" } else { "disable" }
+            ));
+            anyhow::ensure!(
+                if enabled {
+                    !self.fail_enable
+                } else {
+                    self.fail_disable.as_deref() != Some(name)
+                },
+                "change enabled state refused"
+            );
+            if enabled {
+                self.disabled.borrow_mut().remove(name);
+            } else {
+                self.disabled.borrow_mut().insert(name.into());
+            }
+            Ok(())
+        }
+        fn end_for_uninstall(&self, name: &str) -> Result<()> {
+            assert!(
+                self.disabled.borrow().contains(name),
+                "disable before ending"
+            );
+            self.end(name);
+            anyhow::ensure!(!self.fail_end, "task or relay did not stop");
+            Ok(())
+        }
+        fn confirm_stopped_for_uninstall(&self, name: &str) -> Result<()> {
+            self.calls.borrow_mut().push(format!("confirm {name}"));
+            anyhow::ensure!(!self.fail_confirm, "task still running after deletion");
+            Ok(())
+        }
         fn delete(&self, name: &str) -> Result<()> {
             self.calls.borrow_mut().push(format!("delete {name}"));
+            if self.delayed_start {
+                // A periodic trigger or a 1.0.0 updater resumes after /End,
+                // before /Delete. A new pre-pipe relay must be fenced here.
+                assert!(
+                    self.disabled.borrow().contains(name),
+                    "late start was allowed"
+                );
+            }
             anyhow::ensure!(
                 !self.fail_delete.borrow().iter().any(|n| n == name),
                 "access denied"
@@ -620,8 +758,36 @@ mod tests {
         }
     }
 
+    fn unregister(tasks: &FakeTasks, names: &TaskNames, account: &Account) -> Result<Unregistered> {
+        super::unregister(tasks, names, account, || Ok(()))
+    }
+
     fn relay_names() -> TaskNames {
         TaskNames::new(RELAY_PREFIX, &account())
+    }
+
+    #[test]
+    fn uninstall_cannot_skip_an_unresolved_registered_legacy_definition() {
+        let names = relay_names();
+        for xml in [None, Some("malformed definition".into())] {
+            let tasks = FakeTasks::with(&[("wsmp-relay-jo", xml)]);
+            let error = uninstall_name(&tasks, &names, &account()).expect_err("unresolved");
+            let message = format!("{error:#}");
+            assert!(message.contains("wsmp-relay-jo") && message.contains("then retry"));
+            assert!(tasks.calls().is_empty());
+        }
+        for (principal, expected) in [(SID, "wsmp-relay-jo"), (OTHER_SID, &names.current)] {
+            let tasks = FakeTasks::with(&[("wsmp-relay-jo", Some(definition(principal, STATE)))]);
+            assert_eq!(
+                uninstall_name(&tasks, &names, &account()).expect("known owner"),
+                expected
+            );
+        }
+        let tasks = FakeTasks::default();
+        assert_eq!(
+            uninstall_name(&tasks, &names, &account()).expect("absent"),
+            names.current
+        );
     }
 
     #[test]
@@ -1071,5 +1237,205 @@ mod tests {
         assert!(!uses_sid_names("0.9.9"));
         assert!(!uses_sid_names(""));
         assert!(!uses_sid_names("main"));
+    }
+    #[test]
+    fn uninstall_disables_both_names_before_stopping_and_deletes_while_disabled() {
+        let names = relay_names();
+        let tasks = FakeTasks {
+            delayed_start: true,
+            ..FakeTasks::with(&[
+                (&names.current, Some(definition(SID, STATE))),
+                ("wsmp-relay-jo", Some(definition(SID, STATE))),
+            ])
+        };
+        unregister(&tasks, &names, &account()).expect("uninstall");
+        assert_eq!(
+            tasks.calls(),
+            [
+                format!("disable {}", names.current),
+                "disable wsmp-relay-jo".into(),
+                format!("end {}", names.current),
+                "end wsmp-relay-jo".into(),
+                format!("delete {}", names.current),
+                format!("confirm {}", names.current),
+                "delete wsmp-relay-jo".into(),
+                "confirm wsmp-relay-jo".into(),
+            ]
+        );
+        assert!(tasks.names().is_empty());
+    }
+
+    #[test]
+    fn uninstall_failures_reenable_remaining_registrations_and_report_recovery() {
+        let names = relay_names();
+        for failure in [
+            "disable first",
+            "disable second",
+            "stop",
+            "delete first",
+            "delete second",
+            "confirm",
+            "retained",
+        ] {
+            let tasks = FakeTasks {
+                fail_disable: match failure {
+                    "disable first" => Some(names.current.clone()),
+                    "disable second" => Some("wsmp-relay-jo".into()),
+                    _ => None,
+                },
+                fail_end: failure == "stop",
+                fail_confirm: failure == "confirm",
+                retain_deleted: failure == "retained",
+                ..FakeTasks::with(&[
+                    (&names.current, Some(definition(SID, STATE))),
+                    ("wsmp-relay-jo", Some(definition(SID, STATE))),
+                ])
+            };
+            if failure.starts_with("delete") {
+                tasks
+                    .fail_delete
+                    .borrow_mut()
+                    .push(if failure == "delete first" {
+                        names.current.clone()
+                    } else {
+                        "wsmp-relay-jo".into()
+                    });
+            }
+            let error = format!(
+                "{:#}",
+                unregister(&tasks, &names, &account()).expect_err(failure)
+            );
+            assert!(
+                error.contains("best-effort task enabled-state restore")
+                    && error.contains("re-enabled"),
+                "{failure}: {error}"
+            );
+            assert!(
+                tasks
+                    .disabled
+                    .borrow()
+                    .iter()
+                    .all(|name| !tasks.tasks.borrow().contains_key(name)),
+                "remaining tasks must be re-enabled: {failure}"
+            );
+            for call in tasks
+                .calls()
+                .iter()
+                .filter(|call| call.starts_with("enable "))
+            {
+                assert!(
+                    tasks
+                        .tasks
+                        .borrow()
+                        .contains_key(call.strip_prefix("enable ").expect("prefix")),
+                    "never re-create deleted tasks"
+                );
+            }
+            if failure.starts_with("disable") || failure == "stop" {
+                assert!(!tasks.calls().iter().any(|call| call.starts_with("delete ")));
+            }
+        }
+        let tasks = FakeTasks {
+            fail_end: true,
+            fail_enable: true,
+            ..FakeTasks::with(&[(&names.current, Some(definition(SID, STATE)))])
+        };
+        let error = format!(
+            "{:#}",
+            unregister(&tasks, &names, &account()).expect_err("re-enable failed")
+        );
+        assert!(
+            error.contains("could not restore")
+                && error.contains("/ENABLE")
+                && error.contains("task or relay did not stop"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn uninstall_restores_each_original_setting_and_refuses_an_unknown_setting() {
+        let names = relay_names();
+        let tasks = FakeTasks {
+            fail_end: true,
+            ..FakeTasks::with(&[
+                (&names.current, Some(definition(SID, STATE))),
+                ("wsmp-relay-jo", Some(definition(SID, STATE))),
+            ])
+        };
+        tasks.disabled.borrow_mut().insert(names.current.clone());
+        let error = format!(
+            "{:#}",
+            unregister(&tasks, &names, &account()).expect_err("stop failed")
+        );
+        assert!(error.contains("kept disabled"), "{error}");
+        assert_eq!(
+            *tasks.disabled.borrow(),
+            BTreeSet::from([names.current.clone()])
+        );
+        assert!(!tasks.calls().contains(&format!("enable {}", names.current)));
+        let tasks = FakeTasks {
+            fail_enabled_read: Some("wsmp-relay-jo".into()),
+            ..tasks
+        };
+        tasks.calls.borrow_mut().clear();
+        assert!(unregister(&tasks, &names, &account()).is_err());
+        assert!(
+            tasks.calls().is_empty(),
+            "no mutation without original settings"
+        );
+    }
+
+    #[test]
+    fn a_surviving_child_or_failed_process_query_prevents_all_task_deletion() {
+        let names = relay_names();
+        for failure in [
+            "relay process pid 42 is still running",
+            "Win32_Process query failed",
+        ] {
+            let tasks = FakeTasks::with(&[(&names.current, Some(definition(SID, STATE)))]);
+            let error = super::unregister(&tasks, &names, &account(), || {
+                assert!(tasks.calls().contains(&format!("end {}", names.current)));
+                anyhow::bail!("{failure}")
+            })
+            .expect_err("relay exit not verified");
+            assert!(format!("{error:#}").contains(failure));
+            assert!(!tasks.calls().iter().any(|call| call.starts_with("delete ")));
+            assert_eq!(tasks.names(), std::slice::from_ref(&names.current));
+        }
+    }
+
+    #[test]
+    fn uninstall_stop_failure_preserves_every_task_definition() {
+        let names = relay_names();
+        let tasks = FakeTasks {
+            fail_end: true,
+            ..FakeTasks::with(&[
+                (&names.current, Some(definition(SID, STATE))),
+                ("wsmp-relay-jo", Some(definition(SID, STATE))),
+            ])
+        };
+        let error = format!(
+            "{:#}",
+            unregister(&tasks, &names, &account()).expect_err("stop")
+        );
+        assert!(
+            error.contains(&names.current) && error.contains("before deleting"),
+            "{error}"
+        );
+        assert_eq!(tasks.names().len(), 2);
+        assert_eq!(
+            tasks.calls(),
+            [
+                format!("disable {}", names.current),
+                "disable wsmp-relay-jo".into(),
+                format!("end {}", names.current),
+                format!("enable {}", names.current),
+                "enable wsmp-relay-jo".into(),
+            ]
+        );
+        assert!(
+            error.contains("best-effort task enabled-state restore")
+                && error.contains("re-enabled")
+        );
     }
 }

@@ -240,6 +240,47 @@ pub fn install(to_stderr: bool) -> Result<()> {
     )
 }
 
+/// An old recovery binary may only restart the GUI service. Do not move
+/// its unconfirmed trial into a newly loaded background session.
+#[cfg(any(target_os = "macos", test))]
+fn check_macos_trial_install(
+    domain: &str,
+    lifecycle: Option<crate::relay::update::state::Lifecycle>,
+    loaded_in_background: bool,
+) -> Result<()> {
+    anyhow::ensure!(
+        !domain.starts_with("user/")
+            || loaded_in_background
+            || !lifecycle.is_some_and(|state| state.in_progress()),
+        "cannot install into the background session while an update is unconfirmed; log in to the desktop, or wait until the update is confirmed"
+    );
+    Ok(())
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn check_macos_trial_install_dirs(
+    domain: &str,
+    caller: &std::path::Path,
+    installed: impl FnOnce() -> Result<Option<std::path::PathBuf>>,
+    loaded_in_background: bool,
+) -> Result<()> {
+    // Nothing moves into the background session: a broken service (its
+    // wrapper gone, say) must stay repairable by installing again.
+    if !domain.starts_with("user/") || loaded_in_background {
+        return Ok(());
+    }
+    let installed = crate::host::service::state_dir::override_dir(caller, installed()?);
+    for dir in std::iter::once(caller).chain(installed.as_deref()) {
+        let update = crate::relay::update::state::load(&dir.join("update"))?;
+        check_macos_trial_install(
+            domain,
+            update.map(|current| current.lifecycle),
+            loaded_in_background,
+        )?;
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "macos")]
 pub fn install(to_stderr: bool) -> Result<()> {
     use crate::host::service::MACOS_LABEL;
@@ -255,6 +296,22 @@ pub fn install(to_stderr: bool) -> Result<()> {
     let wrapper_body =
         crate::host::service::text::render_macos_service_wrapper(&executable, &pinned)?;
     let domain = crate::host::service::launchd::installation_domain()?;
+    let loaded_in_background = if domain.starts_with("user/") {
+        crate::host::service::launchd::agent_output(
+            &mut crate::host::service::launchd::SystemLaunchctl,
+            &format!("{domain}/{MACOS_LABEL}"),
+            std::time::Instant::now() + crate::host::service::FINITE_COMMAND_TIMEOUT,
+        )?
+        .is_some()
+    } else {
+        false
+    };
+    check_macos_trial_install_dirs(
+        &domain,
+        &crate::paths::state_dir()?,
+        crate::host::service::state_dir::installed,
+        loaded_in_background,
+    )?;
     let plist = crate::host::service::text::macos_plist(&wrapper, &domain)?;
     if let Some(parent) = wrapper.parent() {
         fs::create_dir_all(parent).with_context(|| format!("creating `{}`", parent.display()))?;
@@ -401,7 +458,7 @@ fn logs(args: &LogsArgs) -> Result<()> {
 fn logs(args: &LogsArgs) -> Result<()> {
     let dir = crate::host::service::macos_log_dir()?;
     // The paths go to `tail` as they are (never as text).
-    let files = crate::app::logging::macos_service_log_files(&dir);
+    let files = crate::app::logging::macos_service_log_files(&dir, args.follow);
     anyhow::ensure!(
         !files.is_empty(),
         "no relay service logs in `{}` yet",
@@ -976,5 +1033,78 @@ mod tests {
                 "--follow"
             ]
         );
+    }
+    #[test]
+    fn background_install_checks_both_caller_and_installed_state_directories() {
+        use crate::relay::update::state;
+        let root = tempfile::tempdir().expect("root");
+        let caller = root.path().join("caller");
+        let installed = root.path().join("installed");
+        let check = || {
+            check_macos_trial_install_dirs(
+                "user/501",
+                &caller,
+                || Ok(Some(installed.clone())),
+                false,
+            )
+        };
+        check().expect("no trial");
+        for dir in [&installed, &caller] {
+            let update = dir.join("update");
+            state::save(&update, &state::sample(root.path(), state::Phase::Swapped))
+                .expect("save trial");
+            assert!(
+                check()
+                    .expect_err("unconfirmed trial")
+                    .to_string()
+                    .contains("unconfirmed")
+            );
+            state::save(
+                &update,
+                &state::sample(root.path(), state::Phase::Confirmed),
+            )
+            .expect("confirm trial");
+            check().expect("confirmed trial");
+        }
+        let unresolved = || Err(anyhow::anyhow!("unresolved installed state directory"));
+        assert!(check_macos_trial_install_dirs("user/501", &caller, unresolved, false).is_err());
+        // A missing wrapper is repaired by installing again: in the desktop
+        // session, and over a relay already loaded in the background.
+        for (domain, loaded) in [("gui/501", false), ("user/501", true)] {
+            check_macos_trial_install_dirs(domain, &caller, unresolved, loaded)
+                .expect("repair by install");
+        }
+    }
+
+    #[test]
+    fn background_install_refuses_only_unsettled_trials_without_a_loaded_background_relay() {
+        use crate::relay::update::state::Lifecycle::*;
+        for lifecycle in [
+            None,
+            Some(Armed),
+            Some(Swapped),
+            Some(RollingBack),
+            Some(Confirmed { reported: false }),
+            Some(Failed { reported: false }),
+            Some(RolledBack {
+                restart_pending: true,
+                reported: false,
+            }),
+        ] {
+            for domain in ["gui/501", "user/501"] {
+                for loaded in [false, true] {
+                    let result = check_macos_trial_install(domain, lifecycle, loaded);
+                    let refuse = domain == "user/501"
+                        && !loaded
+                        && matches!(lifecycle, Some(Armed | Swapped | RollingBack));
+                    assert_eq!(result.is_err(), refuse, "{domain} {lifecycle:?} {loaded}");
+                    if let Err(error) = result {
+                        assert!(error.to_string().contains(
+                            "log in to the desktop, or wait until the update is confirmed"
+                        ));
+                    }
+                }
+            }
+        }
     }
 }
