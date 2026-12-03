@@ -29,6 +29,10 @@ style. See [release notes](docs/release-notes/) for the 0.4.x history.
 - Run on a node with browser terminals off no longer opens a refused terminal tab and marks the
   command as run: the command stays waiting, and the page says how to turn browser terminals on.
 - A long toast no longer shows its text twice with the second copy cut off.
+- A queued command shows one note in its terminal, and after Dismiss it stays gone. Once the note says
+  safe paste was not confirmed, the command is never typed later, so your own paste of it cannot run
+  twice. On such a shell the note warns that pasted lines run at once, and the Run hint no longer
+  promises a safe paste there.
 
 ## [1.0.0] - 2026-11-30
 

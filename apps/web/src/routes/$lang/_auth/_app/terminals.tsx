@@ -424,6 +424,7 @@ function TerminalWorkspace({
                   onDoneSelecting={() => sessions.setSelecting(null)}
                   sendInput={sessions.sendInput}
                   typedCommandNote={tab.typedCommandNote}
+                  dismissTypedCommandNote={sessions.dismissTypedCommandNote}
                   registerPasteMode={sessions.registerPasteMode}
                   pasteModeChanged={sessions.pasteModeChanged}
                   uploadImage={sessions.uploadImage}

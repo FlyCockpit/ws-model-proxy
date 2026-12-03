@@ -63,6 +63,11 @@ async function mount(reason: "unsupported" | "typedFirst" | "unsafe" | "tooLarge
     currentSession: () => null,
     subscribeOutput: () => () => {},
     typedCommandNote: { command, reason },
+    // As the sessions hook does: the tab's note is gone for good.
+    dismissTypedCommandNote: vi.fn(() => {
+      props.typedCommandNote = null;
+      view.rerender(tree());
+    }),
   };
   const tree = () => (
     <I18nextProvider i18n={i18n}>
@@ -72,6 +77,7 @@ async function mount(reason: "unsupported" | "typedFirst" | "unsafe" | "tooLarge
   const view = render(tree());
   return {
     ...view,
+    dismissed: props.dismissTypedCommandNote,
     selectText: () => {
       pane.selectionText = "shell output";
       view.rerender(tree());
@@ -103,10 +109,7 @@ it.each(["en-US", "es-MX"])(
     }
     fireEvent.click(screen.getByRole("button", { name: copy.dismiss }));
     expect(screen.queryByRole("status")).toBeNull();
-    view.update({ command, reason: "unsupported" });
-    expect(screen.getByRole("status")).toBeTruthy();
-    view.update(null);
-    expect(screen.queryByRole("status")).toBeNull();
+    expect(view.dismissed).toHaveBeenCalledWith("a");
   },
 );
 it.each(["missing", "rejected"])("shows manual-copy help when clipboard is %s", async (failure) => {

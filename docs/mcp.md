@@ -154,8 +154,9 @@ Empty commands, trailing line breaks, CR, escape/control characters and non-ASCI
 text are never pre-typed. No line may exceed 2048 bytes, and text plus the 12 paste
 marker bytes must fit the CLI's 256 KiB input queue and the sealed-frame limit.
 The terminal tab explains refusals and offers Copy command; a shell without safe
-paste gets that note about two seconds after its first output. If it enables safe
-paste later, the waiting command is typed then. Waiting and Recently closed items
+paste gets that note about two seconds after its first output. A command shows one
+note: once dismissed it does not come back, whatever the person types next. It is never typed
+after that note, even if the shell enables safe paste later. Waiting and Recently closed items
 also offer Copy command, with a bounded, keyboard-scrollable review and line count.
 A failed clipboard write asks the person to select and copy manually.
 

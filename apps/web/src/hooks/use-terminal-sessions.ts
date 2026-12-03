@@ -118,8 +118,11 @@ export type TypedCommandNote = {
 
 type TypedCommand = {
   text: string;
-  phase: "waiting" | "queued" | "sent" | "typedFirst" | TypedCommandRefusal;
+  /** `unsupported`: safe paste was not confirmed in time; it is never typed after its note. */
+  phase: "waiting" | "queued" | "sent" | "typedFirst" | "unsupported" | TypedCommandRefusal;
   lastOutputAt?: number;
+  /** The person dismissed its note: a later note for it (typed first, say) is not shown. */
+  noteDismissed?: boolean;
 };
 /** Refusals that "Trust new key" can lift. A key swapped mid-handshake cannot. */
 const IDENTITY_RETRY_REASONS = new Set(["identity_changed", "identity_invalid"]);
@@ -438,6 +441,8 @@ export function useTerminalSessions(options: UseTerminalSessionsOptions = {}): {
   /** Register this pane's live, fully parsed xterm paste-mode reader. */
   registerPasteMode: (localId: string, read: (() => boolean) | null) => void;
   pasteModeChanged: (localId: string) => void;
+  /** Dismiss on a tab's command note: that command shows no note again. */
+  dismissTypedCommandNote: (localId: string) => void;
   uploadImage: (
     localId: string,
     file: File,
@@ -840,11 +845,40 @@ export function useTerminalSessions(options: UseTerminalSessionsOptions = {}): {
   const typedNote = useCallback(
     (localId: string, reason: TypedCommandNote["reason"] | null) => {
       const command = typedCommandsRef.current.get(localId);
-      if (!command) return;
+      if (!command || (reason !== null && command.noteDismissed)) return;
       updateTabNow(localId, (tab) => {
         if ((tab.typedCommandNote?.reason ?? null) === reason) return tab;
         return { ...tab, typedCommandNote: reason ? { command: command.text, reason } : null };
       });
+    },
+    [updateTabNow],
+  );
+
+  /**
+   * Safe paste was not confirmed in time (waiting only: a frame in flight is decided when it
+   * settles). The command ends here: it is never typed later, so the person's own paste of it
+   * cannot run twice, and the note shown is its last.
+   */
+  const notTypable = useCallback(
+    (localId: string) => {
+      const command = typedCommandsRef.current.get(localId);
+      if (command?.phase !== "waiting") return;
+      command.phase = "unsupported";
+      clearTimer(typedTimersRef.current, localId);
+      clearTimer(pasteNoticeTimersRef.current, localId);
+      typedNote(localId, "unsupported");
+    },
+    [clearTimer, typedNote],
+  );
+
+  /** Dismiss: the tab's command shows no note again (one note per command, however it ends). */
+  const dismissTypedCommandNote = useCallback(
+    (localId: string) => {
+      const command = typedCommandsRef.current.get(localId);
+      if (command) command.noteDismissed = true;
+      updateTabNow(localId, (tab) =>
+        tab.typedCommandNote ? { ...tab, typedCommandNote: null } : tab,
+      );
     },
     [updateTabNow],
   );
@@ -918,16 +952,15 @@ export function useTerminalSessions(options: UseTerminalSessionsOptions = {}): {
     (localId: string) => {
       const command = typedCommandsRef.current.get(localId);
       if (
-        command &&
-        (command.phase === "waiting" || command.phase === "queued") &&
+        command?.phase === "waiting" &&
         pasteGraceOverRef.current.has(localId) &&
         commandNeedsPaste(command.text) &&
         !safePasteReady(localId)
       )
-        typedNote(localId, "unsupported");
+        notTypable(localId);
       scheduleTypedCommand(localId);
     },
-    [safePasteReady, scheduleTypedCommand, typedNote],
+    [notTypable, safePasteReady, scheduleTypedCommand],
   );
 
   /** Output as delivered to a pane: marked `retired` when its attach has ended. */
@@ -965,11 +998,7 @@ export function useTerminalSessions(options: UseTerminalSessionsOptions = {}): {
             setTimeout(() => {
               pasteNoticeTimersRef.current.delete(localId);
               pasteGraceOverRef.current.add(localId);
-              if (
-                (command.phase === "waiting" || command.phase === "queued") &&
-                !safePasteReady(localId)
-              )
-                typedNote(localId, "unsupported");
+              if (command.phase === "waiting" && !safePasteReady(localId)) notTypable(localId);
             }, TYPED_COMMAND_PASTE_GRACE_MS),
           );
         }
@@ -990,7 +1019,7 @@ export function useTerminalSessions(options: UseTerminalSessionsOptions = {}): {
       if (queued.length > OUTPUT_BUFFER_EVENTS) queued.shift();
       buffersRef.current.set(localId, queued);
     },
-    [attachments, delivered, safePasteReady, scheduleTypedCommand, typedNote],
+    [attachments, delivered, notTypable, safePasteReady, scheduleTypedCommand],
   );
 
   const applyPtySize = useCallback(
@@ -1137,14 +1166,14 @@ export function useTerminalSessions(options: UseTerminalSessionsOptions = {}): {
               commandNeedsPaste(command.text) &&
               !safePasteReady(localId)
             )
-              typedNote(localId, "unsupported");
+              notTypable(localId);
           }
           restored = true;
         }
       }
       if (restored) scheduleTypedCommand(localId);
     },
-    [safePasteReady, scheduleTypedCommand, typedNote],
+    [notTypable, safePasteReady, scheduleTypedCommand],
   );
 
   /**
@@ -2858,6 +2887,7 @@ export function useTerminalSessions(options: UseTerminalSessionsOptions = {}): {
     sendInput,
     registerPasteMode,
     pasteModeChanged,
+    dismissTypedCommandNote,
     uploadImage,
     pasteImage,
     sendResize,

@@ -2185,13 +2185,12 @@ describe("useTerminalSessions terminal tickets", () => {
         await settle();
         await advanceClock(400);
         expect(socket.sendFrame).not.toHaveBeenCalled();
+        // Live output with safe paste on comes after the note: the command has ended.
         await liveOutput(cli, "\x1b[?2004h$ ");
         await settle();
         await advanceClock(400);
-        expect(await browserFrames(cli)).toEqual([
-          { seq: 1, data: "\x1b[200~echo a\recho b\x1b[201~" },
-        ]);
-        expect(view.result.current.tabs[0]?.typedCommandNote).toBeNull();
+        expect(socket.sendFrame).not.toHaveBeenCalled();
+        expect(view.result.current.tabs[0]?.typedCommandNote?.reason).toBe("unsupported");
       } finally {
         unsubscribe();
         writer.dispose();
@@ -2277,15 +2276,15 @@ describe("useTerminalSessions terminal tickets", () => {
       useFakeClock();
       await liveOutput(cli, "$ ");
       await settle();
-      await advanceClock(2100);
+      await advanceClock(1000);
       expect(socket.sendFrame).not.toHaveBeenCalled();
-      expect(view.result.current.tabs[0]?.typedCommandNote?.reason).toBe("unsupported");
+      expect(view.result.current.tabs[0]?.typedCommandNote ?? null).toBeNull();
       setPaste(true);
       await advanceClock(400);
       expect(await browserFrames(cli)).toEqual([
         { seq: 1, data: `\x1b[200~${command.replaceAll("\n", "\r")}\x1b[201~` },
       ]);
-      expect(view.result.current.tabs[0]?.typedCommandNote).toBeNull();
+      expect(view.result.current.tabs[0]?.typedCommandNote ?? null).toBeNull();
       setPaste(false);
       setPaste(true);
       await unicast(cli, text("another prompt"));
@@ -2293,6 +2292,104 @@ describe("useTerminalSessions terminal tickets", () => {
       expect(socket.sendFrame).toHaveBeenCalledTimes(1);
     },
   );
+
+  it.each([true, false])(
+    "shows one note per command: the person's own paste after the note (dismissed: %s) brings none back",
+    async (dismissed) => {
+      // A shell without safe paste (dash): the note, then the person pastes the copied lines.
+      const command = "echo a\necho b\necho c";
+      const view = await openWith(command);
+      const cli = await openAsCli();
+      await waitFor(() => expect(view.result.current.tabs[0]?.status.phase).toBe("live"));
+      pasteMode(view);
+      const localId = view.result.current.tabs[0]?.localId ?? "";
+      useFakeClock();
+      await liveOutput(cli, "$ ");
+      await settle();
+      await advanceClock(2100);
+      expect(view.result.current.tabs[0]?.typedCommandNote?.reason).toBe("unsupported");
+      if (dismissed) act(() => view.result.current.dismissTypedCommandNote(localId));
+      act(() => view.result.current.sendInput(localId, command, "user"));
+      await advanceClock(2500);
+      // Not dismissed: the same note stays (it already ended the command); dismissed: none.
+      expect(view.result.current.tabs[0]?.typedCommandNote?.reason ?? null).toBe(
+        dismissed ? null : "unsupported",
+      );
+      // Only the person's paste went out; the command was never typed as well.
+      expect((await browserFrames(cli)).filter((f) => "data" in f).map((f) => f.data)).toEqual([
+        command,
+      ]);
+    },
+  );
+
+  it.each([true, false])(
+    "decides a frame in flight when the safe-paste grace ends when it settles (paste still on: %s)",
+    async (stillOn) => {
+      const view = await openWith("echo a\necho b");
+      const cli = await openAsCli();
+      await waitFor(() => expect(view.result.current.tabs[0]?.status.phase).toBe("live"));
+      const setPaste = pasteMode(view, true);
+      useFakeClock();
+      await liveOutput(cli, "$ ");
+      await settle();
+      let entered = () => {};
+      const started = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      let release = () => {};
+      sealing.hold = {
+        text: "echo a",
+        entered,
+        release: new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+      };
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(400);
+        await started;
+      });
+      if (!stillOn) setPaste(false);
+      // The grace ends while the frame is being sealed: no note yet, it is being typed.
+      await advanceClock(2100);
+      expect(view.result.current.tabs[0]?.typedCommandNote ?? null).toBeNull();
+      await act(async () => release());
+      await settle();
+      await advanceClock(400);
+      const frames = async () =>
+        (await browserFrames(cli)).filter((f) => "data" in f).map((f) => f.data);
+      if (stillOn) {
+        expect(await frames()).toEqual(["\x1b[200~echo a\recho b\x1b[201~"]);
+        expect(view.result.current.tabs[0]?.typedCommandNote ?? null).toBeNull();
+        return;
+      }
+      // Refused after sealing: one note, nothing typed, and never typed later.
+      expect(await frames()).toEqual([]);
+      expect(view.result.current.tabs[0]?.typedCommandNote?.reason).toBe("unsupported");
+      setPaste(true);
+      await liveOutput(cli, "$ ");
+      await advanceClock(2500);
+      expect(await frames()).toEqual([]);
+    },
+  );
+
+  it("never types a command once its note said safe paste was not confirmed", async () => {
+    const view = await openWith("echo a\necho b");
+    const cli = await openAsCli();
+    await waitFor(() => expect(view.result.current.tabs[0]?.status.phase).toBe("live"));
+    const setPaste = pasteMode(view);
+    useFakeClock();
+    await liveOutput(cli, "$ ");
+    await settle();
+    await advanceClock(2100);
+    expect(view.result.current.tabs[0]?.typedCommandNote?.reason).toBe("unsupported");
+    // `exec bash` in a dash tab: the new shell turns safe paste on.
+    setPaste(true);
+    await liveOutput(cli, "\x1b[?2004h$ ");
+    await settle();
+    await advanceClock(2500);
+    expect(socket.sendFrame).not.toHaveBeenCalled();
+    expect(view.result.current.tabs[0]?.typedCommandNote?.reason).toBe("unsupported");
+  });
 
   it("sends the maximum command in one frame, without mixing a terminal reply into it", async () => {
     const command = ("a".repeat(2048) + "\n").repeat(129).slice(0, TYPED_COMMAND_MAX_BYTES);
@@ -2462,10 +2559,14 @@ describe("useTerminalSessions terminal tickets", () => {
       expect((await browserFrames(cli)).filter((f) => "data" in f).map((f) => f.data)).toEqual(
         change === "user" ? ["x"] : [],
       );
+      expect(view.result.current.tabs[0]?.typedCommandNote?.reason).toBe(
+        change === "user" ? "typedFirst" : "unsupported",
+      );
+      // After its note the command is never typed, even once safe paste is on again.
       setPaste(true);
       await advanceClock(400);
       expect((await browserFrames(cli)).filter((f) => "data" in f).map((f) => f.data)).toEqual(
-        change === "user" ? ["x"] : ["\x1b[200~echo a\recho b\x1b[201~"],
+        change === "user" ? ["x"] : [],
       );
     },
   );

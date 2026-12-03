@@ -77,7 +77,7 @@
   "endSession": "End session",
   "ending": "Ending…",
   "endFailed": "The server could not end this session. Try again.",
-  "typedCommandHint": "The command is typed into the terminal when the shell is ready. Multi-line commands are pasted without running. Check it, then press Enter to run it.",
+  "typedCommandHint": "The command is typed into the terminal when the shell is ready; check it, then press Enter to run it. A multi-line command is pasted without running only if the shell supports safe paste. Otherwise it is not typed, and the terminal offers Copy command instead.",
   "typedCommandNotTyped": "This command cannot be typed safely. The terminal tab explains why and has a Copy command button.",
   "trustNewKey": "Trust the new key",
   "identityChangedDetail": "This node's identity key changed (new fingerprint {{fingerprint}}). Trust it only if you reinstalled or re-enrolled the node.",
@@ -330,7 +330,7 @@
   "typedCommandReason": {
     "unsafe": "This command was not typed because it contains unsafe characters or ends with a line break. Select and copy it, or use Copy command.",
     "tooLarge": "This command, or one of its lines, is too long to type safely. Select and copy it, or use Copy command.",
-    "unsupported": "Safe paste for line breaks or tabs could not be confirmed from live shell output, so the command was not typed. Use Copy command to paste it yourself. If safe paste is confirmed later, it will be typed then.",
+    "unsupported": "This shell did not confirm safe paste, so the command was not typed. Careful: this shell runs pasted lines at once. Paste it only if you want the lines to run, or type them one by one.",
     "typedFirst": "You typed or pasted in this tab first, so the command was not typed. Select and copy it, or use Copy command."
   }
 }

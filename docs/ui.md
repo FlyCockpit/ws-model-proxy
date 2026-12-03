@@ -396,7 +396,8 @@ starting an image upload; replies and focus reports do not. Select text and
 follower takeover restrictions apply.
 A dismissible status note with the full command and Copy command explains unsafe
 content, excessive size, user input first, or no safe paste about two seconds
-after first output. Confirmed safe paste in live output types a waiting command
-and clears the note. Dismissing the note returns focus to xterm; Select text
+after first output. A command shows one note: the "no safe paste" note ends it, so
+it is never typed later (even if the shell enables safe paste), and a dismissed
+note never comes back. Dismissing the note returns focus to xterm; Select text
 hides it so the selection toolbar stays accessible.
 See [MCP queued commands](mcp.md) for content and frame limits.

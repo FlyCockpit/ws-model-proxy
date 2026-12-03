@@ -17,6 +17,8 @@ import { useUiPreferences } from "@/stores/ui-preferences";
 
 type TerminalPaneProps = {
   typedCommandNote?: TypedCommandNote | null;
+  /** Dismiss on the note: the tab's command shows no note again. */
+  dismissTypedCommandNote?: (localId: string) => void;
   registerPasteMode?: (localId: string, read: (() => boolean) | null) => void;
   pasteModeChanged?: (localId: string) => void;
   localId: string;
@@ -154,7 +156,11 @@ export function TerminalPane(props: TerminalPaneProps) {
         <CommandNote
           note={props.typedCommandNote}
           hidden={selectionText !== null}
-          onDismiss={focusTerminal}
+          onDismiss={() => {
+            props.dismissTypedCommandNote?.(props.localId);
+            focusTerminal();
+          }}
+          onRemoved={focusTerminal}
         />
       ) : null}
       {selectionText !== null ? (
@@ -284,24 +290,25 @@ function CommandNote({
   note,
   hidden,
   onDismiss,
+  onRemoved,
 }: {
   note: TypedCommandNote;
   hidden: boolean;
   onDismiss: () => void;
+  /** The note went away with focus inside it (typed automatically, dismissed): focus the terminal. */
+  onRemoved: () => void;
 }) {
   const { t } = useTranslation("terminals");
-  const [dismissed, setDismissed] = useState<TypedCommandNote | null>(null);
   const restoreFocus = useCallback(
     (node: HTMLDivElement | null) => {
       if (!node) return;
       return () => {
         // Automatic typing also removes this note, including its focused copy/review controls.
-        if (node.contains(document.activeElement)) onDismiss();
+        if (node.contains(document.activeElement)) onRemoved();
       };
     },
-    [onDismiss],
+    [onRemoved],
   );
-  if (dismissed === note) return null;
   return (
     <div
       ref={restoreFocus}
@@ -316,16 +323,7 @@ function CommandNote({
         copyLabel={t("copyCommand")}
         reviewLabel={t("commandLabel")}
       />
-      <Button
-        type="button"
-        size="touch"
-        variant="ghost"
-        className="self-end"
-        onClick={() => {
-          setDismissed(note);
-          onDismiss();
-        }}
-      >
+      <Button type="button" size="touch" variant="ghost" className="self-end" onClick={onDismiss}>
         {t("dismiss")}
       </Button>
     </div>
