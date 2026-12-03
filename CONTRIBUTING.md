@@ -6,7 +6,8 @@ before starting work. Everyone taking part is expected to follow the
 
 ## Reporting security issues
 
-Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
+Report vulnerabilities privately through GitHub private vulnerability reporting or by email to
+[security@flycockpit.app](mailto:security@flycockpit.app), as described in [SECURITY.md](SECURITY.md).
 
 ## Licensing
 
