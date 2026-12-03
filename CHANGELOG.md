@@ -5,6 +5,8 @@ style. See [release notes](docs/release-notes/) for the 0.4.x history.
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-03
+
 ### Added
 
 - Commands queued for you: multi-line commands are put into the terminal as one bracketed paste
@@ -33,6 +35,20 @@ style. See [release notes](docs/release-notes/) for the 0.4.x history.
   safe paste was not confirmed, the command is never typed later, so your own paste of it cannot run
   twice. On such a shell the note warns that pasted lines run at once, and the Run hint no longer
   promises a safe paste there.
+
+### Security
+
+- Update cross-spawn to 7.1.2 for GHSA-ghv9-86vm-4v8m (Windows only; the image runs on Linux)
+  and the web build's glob to 14.0.6 for GHSA-qxr8-q827-836c.
+- `wsmp` moves sha2 to 0.11.3 and pin-project-lite to 0.2.19, off yanked releases.
+
+### Changed
+
+- Dependency updates within their existing version ranges, among them Hono 4.13.22 and oRPC
+  1.16.6.
+- The Release workflow has a `dry_run` input: it runs every check and builds every CLI target
+  and container platform, but publishes, tags and attests nothing
+  ([releasing](apps/cli/docs/releasing.md#dry-run)).
 
 ## [1.0.0] - 2026-11-30
 

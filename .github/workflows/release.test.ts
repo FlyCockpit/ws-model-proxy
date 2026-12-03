@@ -159,3 +159,425 @@ describe.skipIf(process.platform !== "linux")("GNU glibc floor check", () => {
     expect(check(needs("GLIBC_2.17"), "2").status).toBe(2);
   });
 });
+
+// A dry run (`dry_run: true`) must not be able to publish, push, tag, attest or write a release.
+// Every job that can is skipped by its `if:` in a dry run, whatever its needs' results were, and
+// nothing else gets a write scope, runs a publishing command or saves a cache.
+
+/** Each job's text, keyed by its id (two-space keys under `jobs:`). */
+function jobBlocks(text: string) {
+  const body = text.split("\njobs:\n")[1] ?? "";
+  // Every line indented exactly two spaces under `jobs:` (comments aside) must be a job id, so no
+  // job can hide inside the block before it.
+  for (const line of body.split("\n")) {
+    if (/^ {2}[^ #]/.test(line)) expect(line).toMatch(/^ {2}[A-Za-z_][\w-]*:$/);
+  }
+  return new Map(
+    body
+      .split(/\n(?= {2}[A-Za-z_][\w-]*:\n)/)
+      .map((block) => [block.match(/^\s*([A-Za-z_][\w-]*):\n/)?.[1] ?? "", block] as const)
+      .filter(([name]) => name),
+  );
+}
+
+/** A job's `if:` expression without `${{ }}`, folded onto one line; "" when it has none. */
+function conditionOf(block: string) {
+  const m = block.match(/\n {4}if: (>-\n(?: {6}.*(?:\n|$))+|.*)/);
+  if (!m?.[1]) return "";
+  return m[1]
+    .replace(/^>-\n/, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/^\$\{\{(.*)\}\}$/, "$1")
+    .trim();
+}
+
+/** The `needs:` of a job, as a list. */
+function needsOf(block: string) {
+  const list = block.match(/\n {4}needs:\n((?: {6}- .*\n)+)/);
+  if (list?.[1]) return [...list[1].matchAll(/- ([\w-]+)/g)].map((m) => m[1] ?? "");
+  const one = block.match(/\n {4}needs: ([\w-]+)\n/);
+  return one?.[1] ? [one[1]] : [];
+}
+
+type Result = "success" | "failure" | "skipped" | "cancelled";
+type Value = string | boolean | number;
+/** Workflow state a job's direct needs do not show: a failed ancestor, a cancelled run. */
+type RunState = { ancestorFailed: boolean; cancelled: boolean };
+
+/** GitHub's `==`: strings compare case-insensitively; mixed types compare as numbers. */
+function looseEquals(a: Value, b: Value) {
+  if (typeof a === "string" && typeof b === "string") return a.toLowerCase() === b.toLowerCase();
+  if (typeof a === typeof b) return a === b;
+  return toNumber(a) === toNumber(b);
+}
+
+/**
+ * Number conversion for mixed-type `==`: booleans, numbers, the empty string (0) and plain
+ * decimals only. GitHub's other string forms (hex, octal, exponents) are not modelled: they throw,
+ * so a condition relying on them fails this test instead of being judged by a guess.
+ */
+function toNumber(v: Value) {
+  if (typeof v === "boolean") return Number(v);
+  if (typeof v === "number") return v;
+  const t = v.trim();
+  if (t === "") return 0;
+  if (/^[+-]?(\d+\.?\d*|\.\d+)$/.test(t)) return Number(t);
+  throw new Error(`string-to-number conversion of '${v}' is not modelled`);
+}
+
+/**
+ * Evaluates the subset of GitHub Actions expressions the release jobs use: `!`, `&&`, `||`,
+ * `==`, `!=`, parentheses, status functions, `inputs.*`, `needs.<job>.result`, booleans and
+ * string literals. Anything else throws, so a new construct must be taught here before it is trusted.
+ */
+function evaluate(
+  expression: string,
+  context: { inputs: Record<string, Value>; needs: Record<string, Result>; state?: RunState },
+) {
+  const tokens = expression.match(
+    /'[^']*'|&&|\|\||==|!=|!|\(|\)|-?\d+(?:\.\d+)?|[A-Za-z_][\w.-]*\(\)|[A-Za-z_][\w.-]*/g,
+  );
+  if (!tokens || tokens.join("").replace(/\s/g, "") !== expression.replace(/\s/g, "")) {
+    throw new Error(`cannot tokenize: ${expression}`);
+  }
+  let i = 0;
+  const results = Object.values(context.needs);
+  const state = context.state ?? { ancestorFailed: false, cancelled: false };
+  const succeeded =
+    !state.cancelled && !state.ancestorFailed && results.every((r) => r === "success");
+  const truthy = (v: Value) => v !== false && v !== "" && v !== 0 && !Number.isNaN(v);
+  function primary(): Value {
+    const t = tokens?.[i++];
+    if (t === "(") {
+      const v = or();
+      if (tokens?.[i++] !== ")") throw new Error(`missing ) in ${expression}`);
+      return v;
+    }
+    if (t === "!") return !truthy(primary());
+    if (t === "always()") return true;
+    if (t === "cancelled()") return state.cancelled;
+    if (t === "failure()") return state.ancestorFailed || results.includes("failure");
+    if (t === "success()") return succeeded;
+    if (t === "true" || t === "false") return t === "true";
+    if (t && /^-?\d/.test(t)) return Number(t);
+    if (t?.startsWith("'")) return t.slice(1, -1);
+    if (t?.startsWith("inputs.")) {
+      const v = context.inputs[t.slice("inputs.".length)];
+      if (v === undefined) throw new Error(`unknown ${t}`);
+      return v;
+    }
+    const need = t?.match(/^needs\.([a-z0-9-]+)\.result$/);
+    if (need?.[1]) {
+      const v = context.needs[need[1]];
+      if (v === undefined) throw new Error(`${t} is not in needs`);
+      return v;
+    }
+    throw new Error(`unsupported token ${t} in ${expression}`);
+  }
+  function comparison(): Value {
+    const left = primary();
+    const op = tokens?.[i];
+    if (op === "==" || op === "!=") {
+      i++;
+      const right = primary();
+      return op === "==" ? looseEquals(left, right) : !looseEquals(left, right);
+    }
+    return left;
+  }
+  function and(): Value {
+    let v = comparison();
+    while (tokens?.[i] === "&&") {
+      i++;
+      const r = comparison();
+      v = truthy(v) ? r : v;
+    }
+    return v;
+  }
+  function or(): Value {
+    let v = and();
+    while (tokens?.[i] === "||") {
+      i++;
+      const r = and();
+      v = truthy(v) ? v : r;
+    }
+    return v;
+  }
+  const v = or();
+  if (i !== tokens.length) throw new Error(`trailing tokens in ${expression}`);
+  // Without a status function, GitHub runs the job only on success().
+  const hasStatus = /\b(always|success|failure|cancelled)\(\)/.test(expression);
+  return truthy(v) && (hasStatus || succeeded);
+}
+
+/** Every combination of results for these needs. */
+function* outcomes(needs: string[]): Generator<Record<string, Result>> {
+  const all: Result[] = ["success", "failure", "skipped", "cancelled"];
+  const total = all.length ** needs.length;
+  for (let n = 0; n < total; n++) {
+    const combo: Record<string, Result> = {};
+    let k = n;
+    for (const need of needs) {
+      combo[need] = all[k % all.length] ?? "success";
+      k = Math.floor(k / all.length);
+    }
+    yield combo;
+  }
+}
+
+/** Whether a job could run in a dry run, for any results of its needs and any run state. */
+function runsInDryRun(block: string) {
+  const condition = conditionOf(block) || "success()";
+  const needs = needsOf(block);
+  for (const needResults of outcomes(needs)) {
+    for (const ancestorFailed of [false, true]) {
+      for (const cancelled of [false, true]) {
+        for (const publishLatest of [true, false]) {
+          const inputs = { dry_run: true, publish_latest: publishLatest, version: "v1.0.1" };
+          const state = { ancestorFailed, cancelled };
+          if (evaluate(condition, { inputs, needs: needResults, state })) return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+describe("release dry run", () => {
+  const jobs = jobBlocks(workflow);
+  const preflight = readFileSync(join(import.meta.dirname, "release-preflight.yml"), "utf8");
+  const publishing = [
+    "build-container",
+    "publish-container",
+    "publish-cli-release",
+    "publish-homebrew-formula",
+  ];
+  const dryRunOnly = ["build-container-dry-run", "stage-cli-dry-run"];
+  const shared = [
+    "validate",
+    "release-preflight",
+    "plan-cli-release",
+    "build-cli-local-artifacts",
+    "build-cli-global-artifacts",
+    "release-summary",
+  ];
+
+  it("knows every job, so a new one is classified here before it ships", () => {
+    expect([...jobs.keys()].sort()).toEqual([...publishing, ...dryRunOnly, ...shared].sort());
+  });
+
+  it("has a dry_run input that defaults to false", () => {
+    expect(workflow).toMatch(
+      /\n {6}dry_run:\n {8}description: .+\n {8}required: false\n {8}default: false\n {8}type: boolean\n/,
+    );
+  });
+
+  it("is read-only at the workflow level", () => {
+    expect(workflow).toMatch(/\npermissions:\n {2}contents: read\n\n/);
+  });
+
+  it("skips every publishing job in a dry run, whatever its needs' results", () => {
+    for (const name of publishing) {
+      const block = jobs.get(name) ?? "";
+      expect(conditionOf(block), name).not.toBe("");
+      expect(runsInDryRun(block), name).toBe(false);
+    }
+  });
+
+  it("would catch a publishing job that a dry run can reach", () => {
+    const block = jobs.get("publish-cli-release") ?? "";
+    for (const mutated of [
+      block.replace("!inputs.dry_run &&", "(!inputs.dry_run || true) &&"),
+      block.replace("!inputs.dry_run && ", ""),
+      block.replace(/\n {4}if: .*/, ""),
+    ]) {
+      expect(mutated).not.toBe(block);
+      expect(runsInDryRun(mutated)).toBe(true);
+    }
+    const homebrew = jobs.get("publish-homebrew-formula") ?? "";
+    expect(runsInDryRun(homebrew.replace(/\n {4}if: .*/, ""))).toBe(true);
+    // GitHub coerces `==` operands and compares strings case-insensitively.
+    for (const condition of [
+      "always() && inputs.dry_run == '1'",
+      "always() && inputs.dry_run == 1",
+      "always() && needs.validate.result == 'SUCCESS'",
+    ]) {
+      const mutated = homebrew.replace(/\n {4}if: .*/, `\n    if: \${{ ${condition} }}`);
+      expect(runsInDryRun(mutated), condition).toBe(true);
+    }
+    // Number forms the evaluator does not model fail the test rather than pass it.
+    for (const condition of [
+      "always() && inputs.dry_run != '0b1'",
+      "always() && inputs.dry_run == '0x1'",
+      "always() && inputs.dry_run == '0o1'",
+      "always() && inputs.dry_run != '0X1'",
+      "always() && inputs.dry_run == '1e0'",
+    ]) {
+      const mutated = homebrew.replace(/\n {4}if: .*/, `\n    if: \${{ ${condition} }}`);
+      expect(() => runsInDryRun(mutated), condition).toThrow(/is not modelled/);
+    }
+    // A failed ancestor reaches failure() even when the direct needs only show it as skipped.
+    const container = jobs.get("publish-container") ?? "";
+    for (const condition of [
+      "failure() && needs.build-container.result == 'skipped'",
+      "cancelled()",
+    ]) {
+      const mutated = container.replace(/\n {4}if: .*/, `\n    if: \${{ ${condition} }}`);
+      expect(runsInDryRun(mutated), condition).toBe(true);
+    }
+  });
+
+  it("classifies a job id the inventory would otherwise miss", () => {
+    const extra = `${workflow}\n  deploy_cli:\n    needs: validate\n    runs-on: ubuntu-latest\n`;
+    expect([...jobBlocks(extra).keys()]).toContain("deploy_cli");
+    expect(runsInDryRun(jobBlocks(extra).get("deploy_cli") ?? "")).toBe(true);
+  });
+
+  it("runs the dry-run jobs and the summary in a dry run once their needs succeed", () => {
+    const succeeded = (name: string) =>
+      Object.fromEntries(needsOf(jobs.get(name) ?? "").map((n) => [n, "success" as Result]));
+    for (const name of dryRunOnly) {
+      const block = jobs.get(name) ?? "";
+      const inputs = { dry_run: true, publish_latest: true, version: "v1.0.1" };
+      expect(evaluate(conditionOf(block), { inputs, needs: succeeded(name) }), name).toBe(true);
+      const real = { ...inputs, dry_run: false };
+      expect(evaluate(conditionOf(block), { inputs: real, needs: succeeded(name) }), name).toBe(
+        false,
+      );
+    }
+    const summary = jobs.get("release-summary") ?? "";
+    const needs = Object.fromEntries(
+      needsOf(summary).map((n) => [n, (publishing.includes(n) ? "skipped" : "success") as Result]),
+    );
+    const inputs = { dry_run: true, publish_latest: true, version: "v1.0.1" };
+    expect(evaluate(conditionOf(summary), { inputs, needs })).toBe(true);
+  });
+
+  it("keeps write scopes, publishing commands and cache saves in the publishing jobs", () => {
+    const forbidden = [
+      /: write\b/,
+      /docker login/,
+      /push=true/,
+      /push:\s*true/,
+      /imagetools create/,
+      /gh release (create|edit|upload|delete)/,
+      /dist host[^\n]*--steps=(upload|release|announce)/,
+      /actions\/attest/,
+      /git push/,
+      // A command, not prose: every job tags only locally, for dist.
+      /git tag (?!--force "\$\{\{ needs\.(validate|plan-cli-release)\.outputs\.tag \}\}" "\$\{\{ github\.sha \}\}")/,
+      /HOMEBREW_TAP_TOKEN/,
+      /cache-to:/,
+    ];
+    for (const [name, block] of jobs) {
+      if (publishing.includes(name)) continue;
+      for (const pattern of forbidden) {
+        expect(block, `${name} matches ${pattern}`).not.toMatch(pattern);
+      }
+    }
+    for (const pattern of forbidden) expect(preflight).not.toMatch(pattern);
+    // `dist host --steps=create` only plans with GitHub hosting (`gh release create` makes the
+    // release), and runs with the read-only token.
+    expect(jobs.get("plan-cli-release")).toMatch(/dist host --steps=create /);
+  });
+
+  it("saves no cache in a dry run", () => {
+    expect(jobs.get("release-preflight")).toMatch(/save-cache: \$\{\{ !inputs\.dry_run \}\}\n/);
+    expect(preflight).toMatch(/\n {6}save-cache:\n(?: {8}.*\n)* {8}type: boolean\n/);
+    const caches = [...preflight.matchAll(/uses: (Swatinem\/rust-cache|actions\/cache)@/g)];
+    expect(caches).toHaveLength(1);
+    expect(preflight).toMatch(/save-if: \$\{\{ inputs\.save-cache \}\}\n/);
+    const container = jobs.get("build-container-dry-run") ?? "";
+    expect(container).toContain("cache-binary: false");
+    expect(container).toContain("cache: 'false'");
+    expect(container).not.toContain("cache-to");
+    const trivy = container.split("aquasecurity/trivy-action@").length - 1;
+    expect(container.split("cache: 'false'").length - 1).toBe(trivy);
+  });
+
+  it("builds both container platforms without pushing", () => {
+    const block = jobs.get("build-container-dry-run") ?? "";
+    expect(block).toMatch(/push: false\n/);
+    expect(block).toMatch(/platform: linux\/amd64/);
+    expect(block).toMatch(/platform: linux\/arm64/);
+    expect(block).toContain("aquasecurity/trivy-action@");
+  });
+
+  it("refuses a released version unless it is a dry run", () => {
+    const block = jobs.get("validate") ?? "";
+    expect(block).toMatch(/git ls-remote --tags origin "refs\/tags\/\$tag"/);
+    expect(block).toMatch(/gh release view "\$tag"/);
+    expect(block).toMatch(
+      /if \[ "\$DRY_RUN" = "true" \]; then\n\s+echo "::notice::\$tag is already released[^\n]*\n\s+else\n\s+echo "::error::\$tag is already released[^\n]*\n\s+exit 1/,
+    );
+  });
+
+  it("publishes a draft release it finds only after replacing its files", () => {
+    expect(jobs.get("publish-cli-release")).toMatch(
+      /gh release edit "\$tag" --target [^\n]*\n\s+gh release upload "\$tag" --clobber [^\n]*\n\s+gh release edit "\$tag" --draft=false\n/,
+    );
+  });
+
+  it("checks CLI artifacts with the same script in both modes", () => {
+    const check = "run: bash apps/cli/scripts/check-release-artifacts.sh apps/cli/artifacts";
+    expect(jobs.get("publish-cli-release")).toContain(check);
+    expect(jobs.get("stage-cli-dry-run")).toContain(check);
+  });
+});
+
+describe.skipIf(process.platform !== "linux")("CLI release artifact check", () => {
+  const checker = join(import.meta.dirname, "../../apps/cli/scripts/check-release-artifacts.sh");
+  const archives = [
+    "wsmp-x86_64-unknown-linux-gnu.tar.xz",
+    "wsmp-aarch64-unknown-linux-gnu.tar.xz",
+    "wsmp-x86_64-unknown-linux-musl.tar.xz",
+    "wsmp-aarch64-unknown-linux-musl.tar.xz",
+    "wsmp-aarch64-apple-darwin.tar.xz",
+    "wsmp-x86_64-apple-darwin.tar.xz",
+    "wsmp-x86_64-pc-windows-msvc.zip",
+  ];
+  function check(change: (dir: string) => void = () => {}) {
+    const dir = mkdtempSync(join(tmpdir(), "wsmp-release-artifacts-"));
+    try {
+      for (const archive of archives) writeFileSync(join(dir, archive), `fixture ${archive}`);
+      // cargo-dist's file ends with a blank line, which a strict check refuses.
+      writeFileSync(
+        join(dir, "sha256.sum"),
+        `${archives.map((a) => `${hash(join(dir, a))} *${a}`).join("\n")}\n\n`,
+      );
+      change(dir);
+      const run = spawnSync("bash", [checker, dir], {
+        encoding: "utf8",
+        env: { PATH: "/usr/bin:/bin" },
+      });
+      return { run, sums: readFileSync(join(dir, "sha256.sum"), "utf8") };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it("passes a complete release and leaves sha256.sum strict", () => {
+    const { run, sums } = check();
+    expect(run.status, `${run.stdout}${run.stderr}`).toBe(0);
+    expect(sums.endsWith("\n\n")).toBe(false);
+  });
+
+  it("fails on a missing archive, a missing entry or a mismatch", () => {
+    const missing = check((dir) => rmSync(join(dir, archives[4] ?? "")));
+    expect(missing.run.status).toBe(1);
+    expect(missing.run.stdout).toContain(`${archives[4]} is missing`);
+
+    const unlisted = check((dir) => {
+      const path = join(dir, "sha256.sum");
+      const kept = readFileSync(path, "utf8")
+        .split("\n")
+        .filter((line) => !line.endsWith(archives[6] ?? ""));
+      writeFileSync(path, kept.join("\n"));
+    });
+    expect(unlisted.run.status).toBe(1);
+    expect(unlisted.run.stdout).toContain(`sha256.sum has no entry for ${archives[6]}`);
+
+    const changed = check((dir) => writeFileSync(join(dir, archives[0] ?? ""), "tampered"));
+    expect(changed.run.status).not.toBe(0);
+  });
+});

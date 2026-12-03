@@ -195,7 +195,8 @@ and note the results in the release PR. Inspect tasks with `schtasks /Query /FO 
 # 3. Merge that change to main.
 git push origin main
 # 4. In GitHub Actions, run the root "Release" workflow from main with:
-#    version = v1.0.1
+#    version = v1.0.1, dry_run = true (see "Dry run" below); when it is green,
+#    run it again with dry_run = false to publish.
 ```
 
 ### Flip the CLI install default to release binaries
@@ -212,10 +213,44 @@ missing `sha256.sum`), so run the workflow right after merging, or deploy from t
 image. After the release, set the constant back to `false` (and point `CLI_PREVIEW_BRANCH` at the
 next preview branch) when work on the next version starts.
 
-The workflow validates that it is running from `main` and that the requested
-`vX.Y.Z` tag matches `apps/cli/Cargo.toml`. It creates the GitHub Release for
+The workflow validates that it is running from `main`, that the requested
+`vX.Y.Z` tag matches `apps/cli/Cargo.toml` and `SERVER_VERSION`, and that
+`docs/release-notes/X.Y.Z.md` exists. It creates the GitHub Release for
 that tag, uploads CLI artifacts, publishes the app container to GHCR, and pushes
 the generated Homebrew formula to the tap.
+
+A version is released once. A new run for a version whose tag or published GitHub
+Release already exists stops in its first job; release the next version instead.
+If a release run fails part-way (for example the Homebrew job), finish it with
+**Re-run failed jobs** on that run, which keeps its validated inputs and built
+artifacts. Do not start a new run for it: a run that failed after pushing the
+container but before the GitHub Release leaves no tag for the check to find, and a
+new run would rebuild the image under the same tags.
+
+### Dry run
+
+Run the workflow with `dry_run` checked (or
+`gh workflow run release.yml --ref main -f version=vX.Y.Z -f publish_latest=true -f dry_run=true`)
+before the real release. A dry run does everything a release does up to publishing:
+the validation, the CLI release preflight (fmt, clippy, tests, cargo-deny, typos,
+policy checks), every cargo-dist target with the musl and glibc checks, the
+installers and Homebrew formula, both container platforms with the Trivy scan,
+and the same archive and checksum check as the publish job. It publishes nothing:
+
+- the containers are built with `push: false` into the runner's Docker daemon;
+  there is no GHCR login and no `packages: write` scope;
+- no cache is saved: no Rust build cache, Docker layer cache, Buildx binary cache
+  or Trivy cache (they belong to real releases);
+- the publish jobs (`build-container`, `publish-container`,
+  `publish-cli-release`, `publish-homebrew-formula`) are skipped, so there is no
+  git tag, GitHub Release, attestation or Homebrew commit;
+- the workflow's token is read-only (`contents: read`); only those skipped jobs
+  ask for write scopes.
+
+The CLI archives, `sha256.sum`, the dist manifest and the release body the real
+run would publish are kept as the workflow artifact
+`dry-run-cli-artifacts-vX.Y.Z` for 7 days. The run summary starts with
+**Dry run: yes**. A dry run may also run for a version that is already released.
 
 ## Relay protocol changes
 

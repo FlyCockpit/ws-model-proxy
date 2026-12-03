@@ -2,6 +2,12 @@ name: Release Preflight
 
 on:
   workflow_call:
+    inputs:
+      save-cache:
+        description: Save the Rust build cache. Release dry runs pass false, so they write no cache.
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: read
@@ -26,6 +32,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: apps/cli -> target
+          save-if: ${{ inputs.save-cache }}
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --all-features --locked
       - run: cargo test --workspace --all-targets --locked

@@ -1,3 +1,10 @@
+# Manual, versioned release of the server container (GHCR) and the wsmp CLI
+# (GitHub Release, Homebrew formula). See apps/cli/docs/releasing.md.
+#
+# Set `dry_run: true` to run every check and build (every CLI target, both
+# container platforms, Trivy) without publishing anything: no GHCR push, git
+# tag, GitHub Release, attestation or Homebrew commit
+# (apps/cli/docs/releasing.md "Dry run").
 name: Release
 
 on:
@@ -12,13 +19,19 @@ on:
         required: true
         default: true
         type: boolean
+      dry_run:
+        description: Run every check and build without publishing images, tags, attestations, the Homebrew formula or a GitHub Release.
+        required: false
+        default: false
+        type: boolean
 
+# Read-only by default: only the publishing jobs request write scopes, and a dry
+# run skips all of them.
 permissions:
-  contents: write
-  packages: write
+  contents: read
 
 concurrency:
-  group: release-${{ inputs.version }}
+  group: release-${{ inputs.version }}${{ inputs.dry_run && '-dry-run' || '' }}
   cancel-in-progress: false
 
 jobs:
@@ -36,15 +49,26 @@ jobs:
       - id: release
         name: Validate version, branch, and image tags
         shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          PUBLISH_LATEST: ${{ inputs.publish_latest }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "**Dry run: yes.** Nothing is published." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "**Dry run: no.** This run publishes a release." >> "$GITHUB_STEP_SUMMARY"
+          fi
 
           if [ "$GITHUB_REF" != "refs/heads/main" ]; then
             echo "::error::Run releases from the main branch. Current ref is $GITHUB_REF."
             exit 1
           fi
 
-          tag="${{ inputs.version }}"
+          tag="$VERSION"
           if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
             echo "::error::Release version must be a SemVer tag like v1.0.0 without build metadata."
             exit 1
@@ -68,6 +92,38 @@ jobs:
             exit 1
           fi
 
+          # The publish job puts these notes at the top of the GitHub Release body.
+          if [ ! -f "docs/release-notes/$version.md" ]; then
+            echo "::error::docs/release-notes/$version.md is missing. Write the release notes before releasing (apps/cli/docs/releasing.md)."
+            exit 1
+          fi
+
+          # A version with a tag or a published GitHub Release is not rebuilt by a new run: its
+          # archives, checksums and images would change under the same tag. A dry run may check it
+          # again. To finish a release whose run failed part-way, re-run that run's failed jobs.
+          # (This read-only token cannot see a draft release; publish-cli-release publishes one.)
+          if tag_ref="$(git ls-remote --tags origin "refs/tags/$tag")"; then :; else
+            echo "::error::Could not list the tags of origin."
+            exit 1
+          fi
+          released=""
+          if [ -n "$tag_ref" ]; then
+            released="the tag $tag exists"
+          elif release_out="$(gh release view "$tag" --json tagName 2>&1)"; then
+            released="a GitHub Release $tag exists"
+          elif [[ "$release_out" != *"release not found"* ]]; then
+            echo "::error::Could not check for an existing GitHub Release $tag: $release_out"
+            exit 1
+          fi
+          if [ -n "$released" ]; then
+            if [ "$DRY_RUN" = "true" ]; then
+              echo "::notice::$tag is already released ($released); this dry run checks it again and publishes nothing."
+            else
+              echo "::error::$tag is already released ($released). Release a new version, or re-run the failed jobs of the run that published $tag."
+              exit 1
+            fi
+          fi
+
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
 
           {
@@ -78,7 +134,7 @@ jobs:
             echo "$image:$tag"
             echo "$image:$version"
             echo "$image:sha-$GITHUB_SHA"
-            if [ "${{ inputs.publish_latest }}" = "true" ]; then
+            if [ "$PUBLISH_LATEST" = "true" ]; then
               echo "$image:latest"
             fi
             echo "EOF"
@@ -88,6 +144,8 @@ jobs:
     name: CLI release preflight
     needs: validate
     uses: ./.github/workflows/release-preflight.yml
+    with:
+      save-cache: ${{ !inputs.dry_run }}
     secrets: inherit
 
   # Each platform builds on a native runner and pushes by digest only; the
@@ -98,6 +156,10 @@ jobs:
     needs:
       - validate
       - release-preflight
+    if: ${{ !inputs.dry_run }}
+    permissions:
+      contents: read
+      packages: write
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     strategy:
@@ -176,11 +238,88 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # Dry-run counterpart of build-container: the same native builds and Trivy scans, loaded into
+  # the runner's Docker daemon only. No GHCR login, no write scope, no push and no layer-cache
+  # export.
+  build-container-dry-run:
+    name: Build GHCR container (${{ matrix.platform }}, dry run)
+    needs:
+      - validate
+      - release-preflight
+    if: ${{ inputs.dry_run }}
+    permissions:
+      contents: read
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            arch: amd64
+            runner: ubuntu-latest
+          - platform: linux/arm64
+            arch: arm64
+            # GitHub has no ubuntu-latest arm64 label; this is the matching image as of 2026-11.
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          cache-binary: false
+
+      - name: Compute apt cache-bust date
+        id: apt-cache
+        run: echo "date=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+
+      - name: Build ${{ matrix.arch }} image locally (dry run)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: ${{ matrix.platform }}
+          push: false
+          load: true
+          tags: wmp-dry-run-${{ matrix.arch }}:${{ github.sha }}
+          labels: |
+            org.opencontainers.image.licenses=MIT
+            org.opencontainers.image.vendor=FlyCockpit LLC
+            org.opencontainers.image.title=WS Model Proxy
+            org.opencontainers.image.description=Self-hosted OpenAI-compatible model routing through outbound websockets.
+            org.opencontainers.image.url=https://github.com/${{ github.repository }}
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ needs.validate.outputs.version }}
+          build-args: |
+            BUILD_VERSION=${{ github.sha }}
+            APT_CACHE_DATE=${{ steps.apt-cache.outputs.date }}
+          cache-from: type=gha,scope=release-app-${{ matrix.arch }}
+          provenance: false
+
+      - name: Scan ${{ matrix.arch }} image with Trivy
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v0.76.2
+          image-ref: wmp-dry-run-${{ matrix.arch }}:${{ github.sha }}
+          severity: HIGH,CRITICAL
+          exit-code: '1'
+          ignore-unfixed: true
+          format: table
+          cache: 'false'
+
   publish-container:
     name: Publish GHCR container
     needs:
       - validate
       - build-container
+    if: ${{ !inputs.dry_run }}
+    permissions:
+      contents: read
+      packages: write
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -506,7 +645,7 @@ jobs:
       - plan-cli-release
       - build-cli-local-artifacts
       - build-cli-global-artifacts
-    if: ${{ always() && needs.plan-cli-release.result == 'success' && (needs.build-cli-global-artifacts.result == 'skipped' || needs.build-cli-global-artifacts.result == 'success') && (needs.build-cli-local-artifacts.result == 'skipped' || needs.build-cli-local-artifacts.result == 'success') }}
+    if: ${{ always() && !inputs.dry_run && needs.plan-cli-release.result == 'success' && (needs.build-cli-global-artifacts.result == 'skipped' || needs.build-cli-global-artifacts.result == 'success') && (needs.build-cli-local-artifacts.result == 'skipped' || needs.build-cli-local-artifacts.result == 'success') }}
     # Job-level permissions replace the workflow's: contents to upload the release, id-token and
     # attestations to sign build provenance for the CLI archives (no repository secret involved).
     permissions:
@@ -573,24 +712,7 @@ jobs:
       # (fail closed). Refuse to publish a release that lacks either, so a node never meets a
       # half-published one.
       - name: Check CLI archives and checksums
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd apps/cli/artifacts
-          # cargo-dist ends sha256.sum with a blank line, which `sha256sum --strict` refuses as
-          # improperly formatted. Drop blank lines so the published file passes a strict check.
-          sed -i '/^[[:space:]]*$/d' sha256.sum
-          for archive in wsmp-x86_64-unknown-linux-gnu.tar.xz wsmp-aarch64-unknown-linux-gnu.tar.xz wsmp-x86_64-unknown-linux-musl.tar.xz wsmp-aarch64-unknown-linux-musl.tar.xz wsmp-aarch64-apple-darwin.tar.xz wsmp-x86_64-apple-darwin.tar.xz wsmp-x86_64-pc-windows-msvc.zip; do
-            if [ ! -f "$archive" ]; then
-              echo "::error::$archive is missing from the release artifacts."
-              exit 1
-            fi
-            if ! awk -v f="$archive" '($2 == f || $2 == "*" f) && $1 ~ /^[0-9a-f]+$/ && length($1) == 64 { found = 1 } END { exit !found }' sha256.sum; then
-              echo "::error::sha256.sum has no entry for $archive."
-              exit 1
-            fi
-          done
-          sha256sum --check --strict sha256.sum
+        run: bash apps/cli/scripts/check-release-artifacts.sh apps/cli/artifacts
 
       # Signed SLSA build provenance for every archive and the checksum file. Verify with
       # `gh attestation verify <file> --repo FlyCockpit/ws-model-proxy`.
@@ -634,8 +756,11 @@ jobs:
           fi
 
           if gh release view "$tag" > /dev/null 2>&1; then
+            # A re-run of failed jobs, or a draft someone left: refresh it, replace its files, and
+            # only then publish a draft, so nobody sees it with missing or stale archives.
             gh release edit "$tag" --target "$RELEASE_COMMIT" $PRERELEASE_FLAG --title "$ANNOUNCEMENT_TITLE" --notes-file "$RUNNER_TEMP/notes.txt"
             gh release upload "$tag" --clobber "${release_files[@]}"
+            gh release edit "$tag" --draft=false
           else
             gh release create "$tag" --target "$RELEASE_COMMIT" $PRERELEASE_FLAG --title "$ANNOUNCEMENT_TITLE" --notes-file "$RUNNER_TEMP/notes.txt" "${release_files[@]}"
           fi
@@ -645,6 +770,7 @@ jobs:
     needs:
       - validate
       - publish-cli-release
+    if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-latest
     environment: release
     steps:
@@ -710,22 +836,142 @@ jobs:
           git commit -m "wsmp ${{ needs.validate.outputs.tag }}"
           git push origin HEAD:main
 
+  # Dry-run counterpart of publish-cli-release: assembles the dist manifest with the read-only
+  # `dist host --steps=check`, builds the release body, runs the same archive and checksum check,
+  # finds the Homebrew formula, and uploads the result as a 7-day workflow artifact. It never
+  # attests, tags, uploads to a release or creates one, and has no write scope.
+  stage-cli-dry-run:
+    name: Verify CLI release artifacts (dry run)
+    needs:
+      - validate
+      - plan-cli-release
+      - build-cli-local-artifacts
+      - build-cli-global-artifacts
+    if: ${{ always() && inputs.dry_run && needs.validate.result == 'success' && needs.plan-cli-release.result == 'success' && (needs.build-cli-global-artifacts.result == 'skipped' || needs.build-cli-global-artifacts.result == 'success') && (needs.build-cli-local-artifacts.result == 'skipped' || needs.build-cli-local-artifacts.result == 'success') }}
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Create local release tag
+        working-directory: apps/cli
+        run: git tag --force "${{ needs.plan-cli-release.outputs.tag }}" "${{ github.sha }}"
+
+      - name: Install cached dist
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cargo-dist-cache
+          path: ~/.cargo/bin/
+
+      - run: chmod +x ~/.cargo/bin/dist
+
+      - name: Fetch artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: artifacts-*
+          path: apps/cli/target/distrib/
+          merge-multiple: true
+
+      - id: host
+        name: Assemble dist-manifest.json (dry run)
+        shell: bash
+        working-directory: apps/cli
+        run: |
+          set -euo pipefail
+          dist host ${{ needs.plan-cli-release.outputs.tag-flag }} --allow-dirty --steps=check --output-format=json > dist-manifest.json
+          echo "dist-manifest.json assembled (dry run)"
+          cat dist-manifest.json
+          jq -e '(.announcement_title | type == "string" and length > 0) and (.announcement_github_body | type == "string" and length > 0)' dist-manifest.json > /dev/null
+
+      - name: Download GitHub Artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: artifacts-*
+          path: apps/cli/artifacts
+          merge-multiple: true
+
+      - name: Cleanup
+        run: rm -f apps/cli/artifacts/*-dist-manifest.json
+
+      - name: Check CLI archives and checksums
+        run: bash apps/cli/scripts/check-release-artifacts.sh apps/cli/artifacts
+
+      - name: Find the generated Homebrew formula
+        run: test -f apps/cli/artifacts/wsmp.rb || { echo "::error::wsmp.rb is missing from the release artifacts."; exit 1; }
+
+      - name: Build the release body (dry run)
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.plan-cli-release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          notes_file="docs/release-notes/${RELEASE_TAG#v}.md"
+          {
+            cat "$notes_file"
+            printf '\n\n'
+            jq -r '.announcement_github_body' apps/cli/dist-manifest.json
+          } > apps/cli/artifacts/release-body.md
+          cp apps/cli/dist-manifest.json apps/cli/artifacts/dist-manifest.json
+
+      - name: Upload dry-run CLI artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dry-run-cli-artifacts-${{ needs.plan-cli-release.outputs.tag }}
+          path: apps/cli/artifacts/
+          if-no-files-found: error
+          retention-days: 7
+
   release-summary:
     name: Release summary
     needs:
       - validate
+      - build-container-dry-run
+      - stage-cli-dry-run
       - publish-container
       - publish-cli-release
       - publish-homebrew-formula
-    if: ${{ always() && needs.publish-container.result == 'success' && needs.publish-cli-release.result == 'success' && needs.publish-homebrew-formula.result == 'success' }}
+    if: >-
+      ${{ always() && needs.validate.result == 'success' && (
+        (!inputs.dry_run
+          && needs.publish-container.result == 'success'
+          && needs.publish-cli-release.result == 'success'
+          && needs.publish-homebrew-formula.result == 'success')
+        || (inputs.dry_run
+          && needs.build-container-dry-run.result == 'success'
+          && needs.stage-cli-dry-run.result == 'success'
+          && needs.publish-container.result == 'skipped'
+          && needs.publish-cli-release.result == 'skipped'
+          && needs.publish-homebrew-formula.result == 'skipped')) }}
     runs-on: ubuntu-latest
     steps:
       - name: Write summary
+        shell: bash
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+          RELEASE_IMAGE: ${{ needs.validate.outputs.image }}
         run: |
-          {
-            echo "## Release ${{ needs.validate.outputs.tag }}"
-            echo
-            echo "- Container: \`${{ needs.validate.outputs.image }}:${{ needs.validate.outputs.tag }}\`"
-            echo "- CLI artifacts: GitHub Release \`${{ needs.validate.outputs.tag }}\` (sha256.sum, build provenance attested)"
-            echo "- Homebrew: \`brew install flycockpit/tap/wsmp\`"
-          } >> "$GITHUB_STEP_SUMMARY"
+          set -euo pipefail
+          if [ "$DRY_RUN" = "true" ]; then
+            {
+              echo "## Release $RELEASE_TAG (dry run: nothing published)"
+              echo
+              echo "Validation, preflight, every CLI build and both container builds with Trivy passed. Nothing was published: no GHCR push or tag, no git tag, no GitHub Release, no attestation, no Homebrew commit."
+              echo
+              echo "- Container (amd64, arm64): built and scanned locally, not pushed to \`$RELEASE_IMAGE\`"
+              echo "- CLI artifacts: checked and uploaded as the workflow artifact \`dry-run-cli-artifacts-$RELEASE_TAG\` (7 days), with the release body"
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            {
+              echo "## Release $RELEASE_TAG"
+              echo
+              echo "- Container: \`$RELEASE_IMAGE:$RELEASE_TAG\`"
+              echo "- CLI artifacts: GitHub Release \`$RELEASE_TAG\` (sha256.sum, build provenance attested)"
+              echo "- Homebrew: \`brew install flycockpit/tap/wsmp\`"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
