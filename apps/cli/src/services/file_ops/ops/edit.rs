@@ -176,7 +176,7 @@ fn edit_validated(ops: &OpContext, args: &EditArgs, cancel: &Cancel) -> FileResu
     let original = load_all(&mut file, &stat, MAX_EDIT_FILE_BYTES, cancel)?;
     let previous_etag = ops.key.strong(&stat, &original);
     if let Some(expected) = &args.expected_etag
-        && *expected != previous_etag
+        && !ops.key.same(expected, &previous_etag)
     {
         return Err(FileError::conflict(&previous_etag));
     }

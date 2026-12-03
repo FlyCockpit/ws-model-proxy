@@ -5,6 +5,13 @@ style. See [release notes](docs/release-notes/) for the 0.4.x history.
 
 ## [Unreleased]
 
+### Security
+
+- The CLI's keyed file ETags use the maintained `hmac` crate (HMAC-SHA256, already in the lockfile
+  through `hkdf`) instead of a hand-written HMAC. ETags stay byte-identical, so ETags held by
+  clients stay valid. The CLI compares a presented ETag with the current one in constant time
+  (`expectedEtag`, `ifNoneMatch` and the pre-commit re-checks).
+
 ## [1.0.1] - 2026-12-03
 
 ### Added

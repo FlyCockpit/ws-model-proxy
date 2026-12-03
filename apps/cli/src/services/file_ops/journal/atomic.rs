@@ -157,7 +157,7 @@ fn recheck(
     }
     let now = Stat::from_metadata(&orig.metadata()?);
     let current = read_from_start(ops, orig, &now, cancel)?;
-    if current != orig_etag {
+    if !ops.key.same(orig_etag, &current) {
         return Err(FileError::conflict(&current));
     }
     Ok(())

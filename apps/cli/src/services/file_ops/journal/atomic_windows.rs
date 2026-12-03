@@ -177,7 +177,7 @@ fn recheck(
     orig.rewind()?;
     let now = Stat::of_file(orig)?;
     let current = ops.key.current(orig, &now, cancel)?;
-    if current != orig_etag {
+    if !ops.key.same(orig_etag, &current) {
         return Err(FileError::conflict(&current));
     }
     Ok(())

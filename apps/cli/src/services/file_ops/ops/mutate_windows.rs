@@ -140,7 +140,7 @@ pub(crate) fn rename(
     let src_etag = object_etag(ops, &from, &src, Access::Remove, cancel)?;
     if !overwrite && let Some(expected) = &args.expected_etag {
         match &src_etag {
-            Some(current) if current == expected => {}
+            Some(current) if ops.key.same(expected, current) => {}
             Some(current) => return Err(FileError::conflict(current)),
             None => return Err(FileError::invalid("directories have no etag")),
         }
@@ -170,7 +170,7 @@ pub(crate) fn rename(
         ops.policy.check_identity(Access::Write, dst)?;
         ops.hook.step(Step::IdentityChecked)?;
         let current = object_etag(ops, &to, dst, Access::Write, cancel)?.unwrap_or_default();
-        if args.expected_etag.as_deref() != Some(current.as_str()) {
+        if !ops.key.matches(args.expected_etag.as_deref(), &current) {
             return Err(FileError::conflict(&current));
         }
     }
@@ -299,7 +299,7 @@ pub(crate) fn delete(
     }
     if let Some(expected) = &args.expected_etag {
         match object_etag(ops, &resolved, &st, Access::Remove, cancel)? {
-            Some(current) if current == *expected => {}
+            Some(current) if ops.key.same(expected, &current) => {}
             Some(current) => return Err(FileError::conflict(&current)),
             None => return Err(FileError::invalid("directories have no etag")),
         }

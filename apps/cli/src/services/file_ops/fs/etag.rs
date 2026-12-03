@@ -16,8 +16,9 @@ use std::io::Read;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use hmac::{Hmac, KeyInit, Mac};
 use rand::Rng;
-use sha2::{Digest, Sha256};
+use sha2::Sha256;
 
 use crate::services::file_ops::Cancel;
 use crate::services::file_ops::error::{ErrorCode, FileError, FileResult};
@@ -28,10 +29,12 @@ use crate::services::file_ops::meta::Stat;
 pub const STRONG_ETAG_MAX_BYTES: u64 = 64 * 1024 * 1024;
 
 const ETAG_CHARS: usize = 22;
-const BLOCK: usize = 64;
 
+type HmacSha256 = Hmac<Sha256>;
+
+/// The per-daemon etag key, held as an HMAC-SHA256 state already keyed with it.
 #[derive(Clone)]
-pub struct EtagKey([u8; 32]);
+pub struct EtagKey(HmacSha256);
 
 impl std::fmt::Debug for EtagKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -44,11 +47,45 @@ impl EtagKey {
     pub fn random() -> Self {
         let mut key = [0_u8; 32];
         rand::rng().fill_bytes(&mut key);
-        Self(key)
+        Self::from_bytes(key)
     }
 
     pub fn from_bytes(bytes: [u8; 32]) -> Self {
-        Self(bytes)
+        // HMAC zero-pads a short key to the hash's 64-byte block (RFC 2104), so
+        // keying with the padded block is the same MAC as keying with the 32
+        // bytes, through the infallible block-sized constructor.
+        let mut block = [0_u8; 64];
+        block[..32].copy_from_slice(&bytes);
+        Self(HmacSha256::new(&block.into()))
+    }
+
+    /// Whether a caller's etag `presented` is `current`, compared in constant
+    /// time: both are MACed again under the key and the MACs are compared with
+    /// [`Mac::verify_slice`], so the time taken never depends on their contents
+    /// (a matching prefix included), only on their lengths.
+    pub fn same(&self, presented: &str, current: &str) -> bool {
+        let expected = self
+            .mac(&[b"compare:", current.as_bytes()])
+            .finalize()
+            .into_bytes();
+        self.mac(&[b"compare:", presented.as_bytes()])
+            .verify_slice(&expected)
+            .is_ok()
+    }
+
+    /// [`Self::same`] for an optional precondition: no etag never matches.
+    pub fn matches(&self, presented: Option<&str>, current: &str) -> bool {
+        presented.is_some_and(|presented| self.same(presented, current))
+    }
+
+    /// HMAC-SHA256 under the key over the concatenation of `parts`, not yet
+    /// finalized.
+    fn mac(&self, parts: &[&[u8]]) -> HmacSha256 {
+        let mut mac = self.0.clone();
+        for part in parts {
+            mac.update(part);
+        }
+        mac
     }
 
     /// Strong etag of `bytes` held by the file object `stat` describes. The
@@ -62,7 +99,10 @@ impl EtagKey {
             "{}:{}:{}:{}:",
             stat.dev, stat.ino, stat.mtime_secs, stat.mtime_nanos
         );
-        let mac = hmac_sha256(&self.0, &[b"strong:", identity.as_bytes(), bytes]);
+        let mac = self
+            .mac(&[b"strong:", identity.as_bytes(), bytes])
+            .finalize()
+            .into_bytes();
         format!("h:{}", &URL_SAFE_NO_PAD.encode(mac)[..ETAG_CHARS])
     }
 
@@ -76,7 +116,10 @@ impl EtagKey {
             "{}:{}:{}:{}:{}",
             stat.dev, stat.ino, stat.size, stat.mtime_secs, stat.mtime_nanos
         );
-        let mac = hmac_sha256(&self.0, &[b"weak:", identity.as_bytes()]);
+        let mac = self
+            .mac(&[b"weak:", identity.as_bytes()])
+            .finalize()
+            .into_bytes();
         format!("w:{}", &URL_SAFE_NO_PAD.encode(mac)[..ETAG_CHARS])
     }
 
@@ -135,53 +178,121 @@ pub(crate) fn load_all(
     Ok(bytes)
 }
 
-/// HMAC-SHA256 over the concatenation of `parts` (RFC 2104).
-fn hmac_sha256(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
-    let mut block = [0_u8; BLOCK];
-    if key.len() > BLOCK {
-        block[..32].copy_from_slice(&Sha256::digest(key));
-    } else {
-        block[..key.len()].copy_from_slice(key);
-    }
-    let mut inner = Sha256::new();
-    inner.update(block.map(|b| b ^ 0x36));
-    for part in parts {
-        inner.update(part);
-    }
-    let inner = inner.finalize();
-    let mut outer = Sha256::new();
-    outer.update(block.map(|b| b ^ 0x5c));
-    outer.update(inner);
-    outer.finalize().into()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn rfc4231(key: &[u8], parts: &[&[u8]], hex: &str) {
+        let tag: Vec<u8> = (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect();
+        let mut mac = HmacSha256::new_from_slice(key).unwrap();
+        for part in parts {
+            mac.update(part);
+        }
+        mac.verify_slice(&tag).unwrap();
+    }
+
     #[test]
     fn hmac_matches_rfc4231_case_2() {
-        let mac = hmac_sha256(b"Jefe", &[b"what do ya want ", b"for nothing?"]);
-        let hex: String = mac.iter().map(|b| format!("{b:02x}")).collect();
-        assert_eq!(
-            hex,
-            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+        rfc4231(
+            b"Jefe",
+            &[b"what do ya want ", b"for nothing?"],
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843",
         );
     }
 
     #[test]
     fn hmac_long_key_is_hashed_first() {
         // RFC 4231 case 6: key of 131 bytes.
-        let key = [0xaa_u8; 131];
-        let mac = hmac_sha256(
-            &key,
+        rfc4231(
+            &[0xaa_u8; 131],
             &[b"Test Using Larger Than Block-Size Key - Hash Key First"],
+            "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54",
         );
-        let hex: String = mac.iter().map(|b| format!("{b:02x}")).collect();
-        assert_eq!(
-            hex,
-            "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
+    }
+
+    #[test]
+    fn a_32_byte_key_is_the_same_mac_as_its_zero_padded_block() {
+        // RFC 4231 case 1 shape with a 32-byte key, through `EtagKey`'s padded constructor.
+        let key = [0x0b_u8; 32];
+        let direct = HmacSha256::new_from_slice(&key)
+            .unwrap()
+            .chain_update(b"Hi There")
+            .finalize()
+            .into_bytes();
+        let padded = EtagKey::from_bytes(key)
+            .mac(&[b"Hi There"])
+            .finalize()
+            .into_bytes();
+        assert_eq!(direct, padded);
+    }
+
+    #[test]
+    fn same_compares_etags_exactly() {
+        let key = EtagKey::from_bytes([9; 32]);
+        let tag = "h:XCCVEiLNKrYb2hgk46GT6Q";
+        assert!(key.same(tag, tag));
+        assert!(!key.same("h:XCCVEiLNKrYb2hgk46GT6R", tag));
+        assert!(
+            !key.same("h:XCCVEiLNKrYb2hgk46GT6", tag),
+            "a prefix is not the etag"
         );
+        assert!(!key.same("", tag));
+        assert!(key.same("", ""));
+        assert!(key.matches(Some(tag), tag));
+        assert!(!key.matches(None, tag));
+        assert!(!key.matches(None, ""));
+    }
+
+    /// ETags the hand-written HMAC of wsmp 1.0.1 produced for fixed inputs. The
+    /// construction must never change them: clients hold etags across calls.
+    #[test]
+    fn etags_match_the_1_0_1_construction() {
+        let stat = |dev, ino, size, mtime_secs, mtime_nanos| Stat {
+            mode: 0o100644,
+            uid: 0,
+            gid: 0,
+            nlink: 1,
+            size,
+            dev,
+            ino,
+            mtime_secs,
+            mtime_nanos,
+        };
+        let mut counting = [0_u8; 32];
+        for (i, b) in counting.iter_mut().enumerate() {
+            *b = i as u8;
+        }
+        let all_bytes: Vec<u8> = (0..=255).collect();
+        let cases: [(EtagKey, Stat, &[u8], &str, &str); 3] = [
+            (
+                EtagKey::from_bytes([7; 32]),
+                stat(2049, 131074, 17, 1_700_000_000, 123_456_789),
+                b"HF_TOKEN=hunter2\n",
+                "h:XCCVEiLNKrYb2hgk46GT6Q",
+                "w:KsOzK4UCiiR14vDVFC7DjD",
+            ),
+            (
+                EtagKey::from_bytes([0; 32]),
+                stat(0, 0, 0, 0, 0),
+                b"",
+                "h:478QVstRefxCTJhpVY731Y",
+                "w:RHqoHH7-FVqiCwj_TJ3CgP",
+            ),
+            (
+                EtagKey::from_bytes(counting),
+                stat(u64::MAX, 42, STRONG_ETAG_MAX_BYTES + 1, -1, 999_999_999),
+                &all_bytes,
+                "h:orV9zqjHD3hzjBlaD7WEov",
+                "w:E4bU6W5YkJ0HE0ntd11Yh2",
+            ),
+        ];
+        for (key, stat, bytes, strong, weak) in cases {
+            assert_eq!(key.strong(&stat, bytes), strong);
+            assert_eq!(key.weak_stat(&stat), weak);
+        }
     }
 
     #[test]

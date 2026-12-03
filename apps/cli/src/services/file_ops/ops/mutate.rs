@@ -154,7 +154,7 @@ pub(crate) fn rename(
     let src_etag = object_etag(ops, &from, &src.stat(), cancel)?;
     if !overwrite && let Some(expected) = &args.expected_etag {
         match &src_etag {
-            Some(current) if current == expected => {}
+            Some(current) if ops.key.same(expected, current) => {}
             Some(current) => return Err(FileError::conflict(current)),
             None => return Err(FileError::invalid("directories have no etag")),
         }
@@ -203,7 +203,7 @@ pub(crate) fn rename(
         ops.policy.check_identity(Access::Write, &dst.stat())?;
         ops.hook.step(Step::IdentityChecked)?;
         let current = object_etag(ops, &to, &dst.stat(), cancel)?.unwrap_or_default();
-        if args.expected_etag.as_deref() != Some(current.as_str()) {
+        if !ops.key.matches(args.expected_etag.as_deref(), &current) {
             return Err(FileError::conflict(&current));
         }
     }
@@ -440,7 +440,7 @@ fn published_etag(
                 }
                 (ops.key.weak_stat(&binding), ops.key.weak_stat(&opened))
             };
-            if admitted != Some(bound.as_str()) {
+            if !ops.key.matches(admitted, &bound) {
                 return Ok(None);
             }
             Ok(Some(etag))
@@ -587,7 +587,7 @@ pub(crate) fn delete(
     }
     if let Some(expected) = &args.expected_etag {
         match object_etag(ops, &resolved, &st, cancel)? {
-            Some(current) if current == *expected => {}
+            Some(current) if ops.key.same(expected, &current) => {}
             Some(current) => return Err(FileError::conflict(&current)),
             None => return Err(FileError::invalid("directories have no etag")),
         }

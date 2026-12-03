@@ -239,7 +239,10 @@ fn write_resolved(
     // The atomic recheck binds this fd to the named object. No early return
     // can report success before that check on the replace path.
     let previous_etag = ops.key.current(&mut file, &stat, cancel)?;
-    if args.expected_etag.as_deref() != Some(previous_etag.as_str()) {
+    if !ops
+        .key
+        .matches(args.expected_etag.as_deref(), &previous_etag)
+    {
         return Err(FileError::conflict(&previous_etag));
     }
     let class = redact::classify(&full);

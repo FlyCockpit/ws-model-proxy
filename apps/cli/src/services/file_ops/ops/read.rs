@@ -153,7 +153,7 @@ pub(crate) fn read(ops: &OpContext, args: &ReadArgs, cancel: &Cancel) -> FileRes
     let bytes = load_all(&mut file, &stat, STRONG_ETAG_MAX_BYTES, cancel)?;
     cancel.check()?;
     let etag = ops.key.strong(&stat, &bytes);
-    if args.if_none_match.as_deref() == Some(etag.as_str()) {
+    if ops.key.matches(args.if_none_match.as_deref(), &etag) {
         return Ok(ReadOutcome::Unchanged {
             unchanged: true,
             etag,
@@ -443,7 +443,7 @@ fn read_large(
     cancel.check()?;
     // From the opened file's stat, which on Windows carries its identity too.
     let etag = ops.key.weak_stat(stat);
-    if args.if_none_match.as_deref() == Some(etag.as_str()) {
+    if ops.key.matches(args.if_none_match.as_deref(), &etag) {
         return Ok(ReadOutcome::Unchanged {
             unchanged: true,
             etag,
