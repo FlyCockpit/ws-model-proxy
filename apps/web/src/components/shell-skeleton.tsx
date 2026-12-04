@@ -20,6 +20,7 @@ const AUTH_PAGES = new Set([
 
 /** Top-level segments under `/$lang/_auth` and `/$lang/admin` in routeTree.gen.ts. */
 const SIGNED_IN_PAGES = new Set([
+  "device",
   "access",
   "activity",
   "admin",

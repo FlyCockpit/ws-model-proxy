@@ -28,6 +28,7 @@ import { Route as LangAdminSettingsRouteImport } from './routes/$lang/admin/sett
 import { Route as LangAdminUsersRouteImport } from './routes/$lang/admin/users'
 import { Route as LangAuthAppAccessRouteImport } from './routes/$lang/_auth/_app/access'
 import { Route as LangAuthAppActivityRouteImport } from './routes/$lang/_auth/_app/activity'
+import { Route as LangAuthAppDeviceRouteImport } from './routes/$lang/_auth/_app/device'
 import { Route as LangAuthAppModelsRouteImport } from './routes/$lang/_auth/_app/models'
 import { Route as LangAuthAppOverviewRouteImport } from './routes/$lang/_auth/_app/overview'
 import { Route as LangAuthAppSettingsRouteImport } from './routes/$lang/_auth/_app/settings'
@@ -37,6 +38,7 @@ import { Route as LangAuthAppWelcomeRouteImport } from './routes/$lang/_auth/_ap
 import { Route as LangAuthAppAccessIndexRouteImport } from './routes/$lang/_auth/_app/access/index'
 import { Route as LangAuthAppAccessAgentsRouteImport } from './routes/$lang/_auth/_app/access/agents'
 import { Route as LangAuthAppAccessApiKeysRouteImport } from './routes/$lang/_auth/_app/access/api-keys'
+import { Route as LangAuthAppAccessAppsRouteImport } from './routes/$lang/_auth/_app/access/apps'
 import { Route as LangAuthAppAccessContributionsRouteImport } from './routes/$lang/_auth/_app/access/contributions'
 import { Route as LangAuthAppAccessSharesRouteImport } from './routes/$lang/_auth/_app/access/shares'
 import { Route as LangAuthAppActivityIndexRouteImport } from './routes/$lang/_auth/_app/activity/index'
@@ -159,6 +161,11 @@ const LangAuthAppActivityRoute = LangAuthAppActivityRouteImport.update({
   path: '/activity',
   getParentRoute: () => LangAuthAppRoute,
 } as any)
+const LangAuthAppDeviceRoute = LangAuthAppDeviceRouteImport.update({
+  id: '/device',
+  path: '/device',
+  getParentRoute: () => LangAuthAppRoute,
+} as any)
 const LangAuthAppModelsRoute = LangAuthAppModelsRouteImport.update({
   id: '/models',
   path: '/models',
@@ -205,6 +212,11 @@ const LangAuthAppAccessApiKeysRoute =
     path: '/api-keys',
     getParentRoute: () => LangAuthAppAccessRoute,
   } as any)
+const LangAuthAppAccessAppsRoute = LangAuthAppAccessAppsRouteImport.update({
+  id: '/apps',
+  path: '/apps',
+  getParentRoute: () => LangAuthAppAccessRoute,
+} as any)
 const LangAuthAppAccessContributionsRoute =
   LangAuthAppAccessContributionsRouteImport.update({
     id: '/contributions',
@@ -386,6 +398,7 @@ export interface FileRoutesByFullPath {
   '/$lang/admin/': typeof LangAdminIndexRoute
   '/$lang/access': typeof LangAuthAppAccessRouteWithChildren
   '/$lang/activity': typeof LangAuthAppActivityRouteWithChildren
+  '/$lang/device': typeof LangAuthAppDeviceRoute
   '/$lang/models': typeof LangAuthAppModelsRoute
   '/$lang/overview': typeof LangAuthAppOverviewRoute
   '/$lang/settings': typeof LangAuthAppSettingsRouteWithChildren
@@ -394,6 +407,7 @@ export interface FileRoutesByFullPath {
   '/$lang/welcome': typeof LangAuthAppWelcomeRoute
   '/$lang/access/agents': typeof LangAuthAppAccessAgentsRoute
   '/$lang/access/api-keys': typeof LangAuthAppAccessApiKeysRoute
+  '/$lang/access/apps': typeof LangAuthAppAccessAppsRoute
   '/$lang/access/contributions': typeof LangAuthAppAccessContributionsRoute
   '/$lang/access/shares': typeof LangAuthAppAccessSharesRoute
   '/$lang/activity/commands': typeof LangAuthAppActivityCommandsRoute
@@ -438,6 +452,7 @@ export interface FileRoutesByTo {
   '/$lang/admin/settings': typeof LangAdminSettingsRoute
   '/$lang/admin/users': typeof LangAdminUsersRoute
   '/$lang/admin': typeof LangAdminIndexRoute
+  '/$lang/device': typeof LangAuthAppDeviceRoute
   '/$lang/models': typeof LangAuthAppModelsRoute
   '/$lang/overview': typeof LangAuthAppOverviewRoute
   '/$lang/terminals': typeof LangAuthAppTerminalsRoute
@@ -445,6 +460,7 @@ export interface FileRoutesByTo {
   '/$lang/welcome': typeof LangAuthAppWelcomeRoute
   '/$lang/access/agents': typeof LangAuthAppAccessAgentsRoute
   '/$lang/access/api-keys': typeof LangAuthAppAccessApiKeysRoute
+  '/$lang/access/apps': typeof LangAuthAppAccessAppsRoute
   '/$lang/access/contributions': typeof LangAuthAppAccessContributionsRoute
   '/$lang/access/shares': typeof LangAuthAppAccessSharesRoute
   '/$lang/activity/commands': typeof LangAuthAppActivityCommandsRoute
@@ -494,6 +510,7 @@ export interface FileRoutesById {
   '/$lang/admin/': typeof LangAdminIndexRoute
   '/$lang/_auth/_app/access': typeof LangAuthAppAccessRouteWithChildren
   '/$lang/_auth/_app/activity': typeof LangAuthAppActivityRouteWithChildren
+  '/$lang/_auth/_app/device': typeof LangAuthAppDeviceRoute
   '/$lang/_auth/_app/models': typeof LangAuthAppModelsRoute
   '/$lang/_auth/_app/overview': typeof LangAuthAppOverviewRoute
   '/$lang/_auth/_app/settings': typeof LangAuthAppSettingsRouteWithChildren
@@ -502,6 +519,7 @@ export interface FileRoutesById {
   '/$lang/_auth/_app/welcome': typeof LangAuthAppWelcomeRoute
   '/$lang/_auth/_app/access/agents': typeof LangAuthAppAccessAgentsRoute
   '/$lang/_auth/_app/access/api-keys': typeof LangAuthAppAccessApiKeysRoute
+  '/$lang/_auth/_app/access/apps': typeof LangAuthAppAccessAppsRoute
   '/$lang/_auth/_app/access/contributions': typeof LangAuthAppAccessContributionsRoute
   '/$lang/_auth/_app/access/shares': typeof LangAuthAppAccessSharesRoute
   '/$lang/_auth/_app/activity/commands': typeof LangAuthAppActivityCommandsRoute
@@ -552,6 +570,7 @@ export interface FileRouteTypes {
     | '/$lang/admin/'
     | '/$lang/access'
     | '/$lang/activity'
+    | '/$lang/device'
     | '/$lang/models'
     | '/$lang/overview'
     | '/$lang/settings'
@@ -560,6 +579,7 @@ export interface FileRouteTypes {
     | '/$lang/welcome'
     | '/$lang/access/agents'
     | '/$lang/access/api-keys'
+    | '/$lang/access/apps'
     | '/$lang/access/contributions'
     | '/$lang/access/shares'
     | '/$lang/activity/commands'
@@ -604,6 +624,7 @@ export interface FileRouteTypes {
     | '/$lang/admin/settings'
     | '/$lang/admin/users'
     | '/$lang/admin'
+    | '/$lang/device'
     | '/$lang/models'
     | '/$lang/overview'
     | '/$lang/terminals'
@@ -611,6 +632,7 @@ export interface FileRouteTypes {
     | '/$lang/welcome'
     | '/$lang/access/agents'
     | '/$lang/access/api-keys'
+    | '/$lang/access/apps'
     | '/$lang/access/contributions'
     | '/$lang/access/shares'
     | '/$lang/activity/commands'
@@ -659,6 +681,7 @@ export interface FileRouteTypes {
     | '/$lang/admin/'
     | '/$lang/_auth/_app/access'
     | '/$lang/_auth/_app/activity'
+    | '/$lang/_auth/_app/device'
     | '/$lang/_auth/_app/models'
     | '/$lang/_auth/_app/overview'
     | '/$lang/_auth/_app/settings'
@@ -667,6 +690,7 @@ export interface FileRouteTypes {
     | '/$lang/_auth/_app/welcome'
     | '/$lang/_auth/_app/access/agents'
     | '/$lang/_auth/_app/access/api-keys'
+    | '/$lang/_auth/_app/access/apps'
     | '/$lang/_auth/_app/access/contributions'
     | '/$lang/_auth/_app/access/shares'
     | '/$lang/_auth/_app/activity/commands'
@@ -838,6 +862,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof LangAuthAppActivityRouteImport
       parentRoute: typeof LangAuthAppRoute
     }
+    '/$lang/_auth/_app/device': {
+      id: '/$lang/_auth/_app/device'
+      path: '/device'
+      fullPath: '/$lang/device'
+      preLoaderRoute: typeof LangAuthAppDeviceRouteImport
+      parentRoute: typeof LangAuthAppRoute
+    }
     '/$lang/_auth/_app/models': {
       id: '/$lang/_auth/_app/models'
       path: '/models'
@@ -899,6 +930,13 @@ declare module '@tanstack/react-router' {
       path: '/api-keys'
       fullPath: '/$lang/access/api-keys'
       preLoaderRoute: typeof LangAuthAppAccessApiKeysRouteImport
+      parentRoute: typeof LangAuthAppAccessRoute
+    }
+    '/$lang/_auth/_app/access/apps': {
+      id: '/$lang/_auth/_app/access/apps'
+      path: '/apps'
+      fullPath: '/$lang/access/apps'
+      preLoaderRoute: typeof LangAuthAppAccessAppsRouteImport
       parentRoute: typeof LangAuthAppAccessRoute
     }
     '/$lang/_auth/_app/access/contributions': {
@@ -1103,6 +1141,7 @@ declare module '@tanstack/react-router' {
 interface LangAuthAppAccessRouteChildren {
   LangAuthAppAccessAgentsRoute: typeof LangAuthAppAccessAgentsRoute
   LangAuthAppAccessApiKeysRoute: typeof LangAuthAppAccessApiKeysRoute
+  LangAuthAppAccessAppsRoute: typeof LangAuthAppAccessAppsRoute
   LangAuthAppAccessContributionsRoute: typeof LangAuthAppAccessContributionsRoute
   LangAuthAppAccessSharesRoute: typeof LangAuthAppAccessSharesRoute
   LangAuthAppAccessIndexRoute: typeof LangAuthAppAccessIndexRoute
@@ -1111,6 +1150,7 @@ interface LangAuthAppAccessRouteChildren {
 const LangAuthAppAccessRouteChildren: LangAuthAppAccessRouteChildren = {
   LangAuthAppAccessAgentsRoute: LangAuthAppAccessAgentsRoute,
   LangAuthAppAccessApiKeysRoute: LangAuthAppAccessApiKeysRoute,
+  LangAuthAppAccessAppsRoute: LangAuthAppAccessAppsRoute,
   LangAuthAppAccessContributionsRoute: LangAuthAppAccessContributionsRoute,
   LangAuthAppAccessSharesRoute: LangAuthAppAccessSharesRoute,
   LangAuthAppAccessIndexRoute: LangAuthAppAccessIndexRoute,
@@ -1197,6 +1237,7 @@ const LangAuthAppRuntimesRuntimeIdRouteWithChildren =
 interface LangAuthAppRouteChildren {
   LangAuthAppAccessRoute: typeof LangAuthAppAccessRouteWithChildren
   LangAuthAppActivityRoute: typeof LangAuthAppActivityRouteWithChildren
+  LangAuthAppDeviceRoute: typeof LangAuthAppDeviceRoute
   LangAuthAppModelsRoute: typeof LangAuthAppModelsRoute
   LangAuthAppOverviewRoute: typeof LangAuthAppOverviewRoute
   LangAuthAppSettingsRoute: typeof LangAuthAppSettingsRouteWithChildren
@@ -1219,6 +1260,7 @@ interface LangAuthAppRouteChildren {
 const LangAuthAppRouteChildren: LangAuthAppRouteChildren = {
   LangAuthAppAccessRoute: LangAuthAppAccessRouteWithChildren,
   LangAuthAppActivityRoute: LangAuthAppActivityRouteWithChildren,
+  LangAuthAppDeviceRoute: LangAuthAppDeviceRoute,
   LangAuthAppModelsRoute: LangAuthAppModelsRoute,
   LangAuthAppOverviewRoute: LangAuthAppOverviewRoute,
   LangAuthAppSettingsRoute: LangAuthAppSettingsRouteWithChildren,

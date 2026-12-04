@@ -29,6 +29,9 @@ const authoritativeRequests = new WeakMap<object, number>();
 
 export const authClient = createAuthClient({
   baseURL: env.VITE_SERVER_URL,
+  // Consent and sign-in handlers own navigation, including transaction lifetime
+  // checks. The default redirect plugin would navigate first (and then twice).
+  disableDefaultFetchPlugins: true,
   fetchOptions: {
     // Tell the server which locale the user is actually using so signup can
     // seed User.locale (and verification email language) from `/$lang/`.

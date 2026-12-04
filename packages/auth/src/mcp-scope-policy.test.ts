@@ -364,6 +364,24 @@ describe("OAuth scope policy through the real provider", () => {
     expect(response.status).toBe(415);
   });
 
+  it("CIMD metadata cannot register model invocation scopes", async () => {
+    metadata.scope = "models:invoke offline_access";
+    const { request } = fixture();
+    const response = await request(
+      `authorize?${new URLSearchParams({ client_id: "https://client.example.test/metadata.json", redirect_uri: registration.redirect_uris[0] ?? "", response_type: "code", scope: "mcp:read", resource: "https://proxy.example.test/mcp", code_challenge: "challenge", code_challenge_method: "S256" })}`,
+      { method: "GET" },
+    );
+    const location = response.headers.get("location");
+    if (location)
+      expect(new URL(location, "https://proxy.example.test").searchParams.get("error")).toBe(
+        "invalid_scope",
+      );
+    else {
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ error: "invalid_scope" });
+    }
+  });
+
   it("CIMD metadata cannot register the removed scope", async () => {
     metadata.scope = "mcp:read mcp:write";
     const { request, memory } = fixture();
@@ -385,19 +403,22 @@ describe("OAuth scope policy through the real provider", () => {
     expect(memory.oauthClient).toHaveLength(0);
   });
 
-  it("token form parsing uses the last scope occurrence", async () => {
+  it("token requests that repeat scope are refused before scope policy runs", async () => {
+    // RFC 6749 §3.2: a parameter must not be sent more than once. The model-login policy
+    // (model-oauth-policy.ts) refuses repeated protocol parameters for every client, so a
+    // repeated scope never reaches the removed-write check in either order.
     const { request } = fixture();
-    for (const [first, last, removed] of [
-      ["mcp:read", "mcp:write", true],
-      ["mcp:write", "mcp:read", false],
+    for (const [first, last] of [
+      ["mcp:read", "mcp:write"],
+      ["mcp:write", "mcp:read"],
     ] as const) {
       const response = await request("token", {
         method: "POST",
         headers: { "content-type": "application/x-www-form-urlencoded" },
         body: `grant_type=refresh_token&client_id=test&refresh_token=fixture&scope=${first}&scope=${last}`,
       });
-      const json = (await response.json()) as { error_description?: string };
-      expect(json.error_description === MCP_REMOVED_WRITE_DESCRIPTION).toBe(removed);
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ error: "invalid_request" });
     }
   });
 });

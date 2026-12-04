@@ -29,7 +29,13 @@ export const Route = createFileRoute("/$lang/_auth")({
       throw redirect({
         to: "/$lang/login",
         params: { lang: params.lang },
-        search: { redirectTo: location.href },
+        // Never carry a supplied device code into a sign-in return URL.
+        search: {
+          redirectTo:
+            location.pathname.replace(/\/+$/, "") === `/${params.lang}/device`
+              ? location.pathname
+              : location.href,
+        },
       });
     }
     return { session: decision.session };

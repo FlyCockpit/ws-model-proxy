@@ -51,6 +51,7 @@ export const apiKeySelect = {
 export type ApiKeyRow = Prisma.ApiKeyGetPayload<{ select: typeof apiKeySelect }>;
 
 export function apiKeyView(row: ApiKeyRow): z.infer<typeof apiKeyViewSchema> {
+  if (row.lookupPrefix === null) throw new Error("OAuth grants are not API keys");
   return {
     id: row.id,
     name: row.name,

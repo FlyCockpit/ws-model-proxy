@@ -41,6 +41,12 @@ import { createRateLimiterMiddleware, DEFAULTS, scaledPoints } from "./rate-limi
  * discovery/token flow entirely. Read-ish endpoints (public-client,
  * public-client-prelogin, JWKS) share this one generous read ceiling.
  */
+const deviceCodeLimiter = new RateLimiterMemory({
+  keyPrefix: "device:code:ip",
+  points: scaledPoints(10),
+  duration: 600,
+});
+
 const mcpOauthLimiter = new RateLimiterMemory({
   keyPrefix: "mcp:oauth:ip",
   points: scaledPoints(DEFAULTS.mcp.points),
@@ -87,6 +93,17 @@ export function mcpConsentKey(c: Context): string {
 export const mcpOauthRateLimits: MiddlewareHandler = async (c, next) => {
   if (!isMcpOauthRateLimitedRequest(c)) {
     return next();
+  }
+  if (isMcpOauthRoute(c, "POST", "/api/auth/device/code")) {
+    const response = await createRateLimiterMiddleware(deviceCodeLimiter, {
+      resolveKey: mcpOauthIpKey,
+    })(c, next);
+    if (response instanceof Response && response.status === 429)
+      return c.json(
+        { error: "rate_limited", error_description: "Too many device authorization requests." },
+        429,
+      );
+    return response;
   }
   if (
     isMcpOauthRoute(c, "POST", MCP_OAUTH_CONSENT_PATH) ||

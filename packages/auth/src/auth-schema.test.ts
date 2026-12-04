@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { mcp } from "@better-auth/mcp";
+import { oauthDeviceAuthorization } from "@better-auth/oauth-provider";
 import { jwt, twoFactor } from "better-auth/plugins";
 import { describe, expect, it } from "vitest";
 
@@ -220,6 +221,7 @@ describe("field inventory derived from the installed 1.7.3 plugin schemas", () =
   // relation objects are Prisma-only); the direction under test is: every
   // field the installed plugins declare must exist with the mapped type.
   const tableToModel: Record<string, string> = {
+    deviceCode: "DeviceCode",
     twoFactor: "TwoFactor",
     jwks: "Jwks",
     oauthClient: "OauthClient",
@@ -261,6 +263,13 @@ describe("field inventory derived from the installed 1.7.3 plugin schemas", () =
   };
 
   const sources: Array<[string, Record<string, { fields?: Record<string, { type: string }> }>]> = [
+    [
+      "oauthDeviceAuthorization()",
+      oauthDeviceAuthorization().schema as unknown as Record<
+        string,
+        { fields?: Record<string, { type: string }> }
+      >,
+    ],
     ["twoFactor()", twoFactorSchema],
     ["jwt()", jwtSchema],
     ["mcp()", mcpSchema],
@@ -331,6 +340,7 @@ describe("intentional generator deviations are pinned", () => {
   // repo-wide createdAt+updatedAt(@updatedAt) convention; OauthClientAssertion
   // alone carries no timestamps (expiresAt is a plain required column).
   const defaultNowSets: Record<string, string[]> = {
+    DeviceCode: [],
     User: ["createdAt", "updatedAt"],
     Session: ["createdAt", "updatedAt"],
     Account: ["createdAt", "updatedAt"],
@@ -348,6 +358,7 @@ describe("intentional generator deviations are pinned", () => {
   };
 
   const updatedAtSets: Record<string, string[]> = {
+    DeviceCode: [],
     User: ["updatedAt"],
     Session: ["updatedAt"],
     Account: ["updatedAt"],

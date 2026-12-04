@@ -22,6 +22,7 @@ function makePrismaStub(): unknown {
   });
 }
 const userUpdate = vi.hoisted(() => vi.fn());
+const modelGrants = vi.hoisted(() => vi.fn(async () => []));
 vi.mock("@ws-model-proxy/db", () => {
   const stub = makePrismaStub() as Record<string, unknown>;
   return {
@@ -29,6 +30,7 @@ vi.mock("@ws-model-proxy/db", () => {
       get(target, prop, receiver) {
         // `user.update` is the write Better Auth's internal adapter makes for a ban.
         if (prop === "user") return { update: userUpdate };
+        if (prop === "apiKey") return { findMany: modelGrants };
         return Reflect.get(target, prop, receiver);
       },
     }),
@@ -120,6 +122,10 @@ describe("Better Auth user.update.after hook", () => {
     await after()?.(row(fields), null);
     expect(listener).toHaveBeenCalledTimes(1);
     expect(listener).toHaveBeenCalledWith("banned-user");
+    expect(modelGrants).toHaveBeenCalledWith({
+      where: { userId: "banned-user", kind: "OAUTH", revokedAt: null },
+      select: { id: true },
+    });
   });
 
   it.each([

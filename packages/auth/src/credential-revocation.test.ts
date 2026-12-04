@@ -47,10 +47,14 @@ const db = vi.hoisted(() => {
       }
       return row[key] === value;
     });
-  const updateMany = () => ({ updateMany: vi.fn(async () => ({ count: 1 })) });
+  const updateMany = () => ({
+    updateMany: vi.fn(async () => ({ count: 1 })),
+    deleteMany: vi.fn(async () => ({ count: 1 })),
+  });
   const tx = {
     $executeRaw: vi.fn(async () => 1),
     $queryRaw: vi.fn(async () => [{ acquired: true }]),
+    deviceCode: { deleteMany: vi.fn(async () => ({ count: 1 })) },
     apiKey: updateMany(),
     agentToken: updateMany(),
     mcpGrant: {
@@ -246,6 +250,10 @@ describe("password credential revocation", { timeout: 30_000 }, () => {
         db.tx[model].updateMany.mock.invocationCallOrder[0]!,
       );
     }
+    expect(db.tx.oauthRefreshToken.deleteMany).toHaveBeenCalledWith({
+      where: { userId: "u1", clientId: "cockpit-code" },
+    });
+    expect(db.tx.deviceCode.deleteMany).toHaveBeenCalledWith({ where: { userId: "u1" } });
     expect(db.tx.oauthConsent.deleteMany).toHaveBeenCalledExactlyOnceWith({
       where: { userId: "u1" },
     });

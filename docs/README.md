@@ -4,6 +4,7 @@
 - [Upgrading from 0.4.x to 1.0.0](../UPGRADING.md)
 - [Changelog](../CHANGELOG.md) and [release notes](release-notes/)
 - [MCP server](mcp.md) and generated [tool coverage](mcp-tool-coverage.md)
+- [Model API login with Cockpit Code](model-api-login.md)
 - [External fallback](external-fallback.md)
 - [Transcription interoperability](transcription-interoperability.md)
 - [Web routes](../sitemap.md)

@@ -1,7 +1,7 @@
 import { createFileRoute, Outlet, redirect } from "@tanstack/react-router";
-
 import { useChangeLanguage } from "@/hooks/use-change-language";
 import { decideLocaleRedirect } from "@/i18n/redirect-to-default";
+import { appShellHydrated } from "@/lib/app-shell-hydration";
 
 /**
  * Locale-prefix layout. Every URL in the app lives under `/$lang/...` —
@@ -18,9 +18,13 @@ import { decideLocaleRedirect } from "@/i18n/redirect-to-default";
  * decision-making is unit-testable without dragging in React-only modules.
  */
 export const Route = createFileRoute("/$lang")({
-  beforeLoad: ({ params, location }) => {
+  beforeLoad: async ({ params, location }) => {
     const instruction = decideLocaleRedirect({ params, location });
-    if (instruction) throw redirect(instruction);
+    if (instruction) {
+      // The SSR skeleton must hydrate against the original path before it changes.
+      await appShellHydrated();
+      throw redirect(instruction);
+    }
   },
   component: LangLayout,
 });

@@ -131,6 +131,7 @@ function AdminSettings() {
         <SecurityPolicyCard
           force2FA={serverSettings.data.forceTwoFactor}
           signupEnabled={serverSettings.data.signupEnabled}
+          deviceLoginEnabled={serverSettings.data.deviceLoginEnabled}
           adminHas2FA={adminHas2FA}
           isUpdating={updateSetting.isPending}
           onForce2FAToggle={(newValue) => {
@@ -147,6 +148,7 @@ function AdminSettings() {
               },
             );
           }}
+          onDeviceLoginToggle={(enabled) => updateSetting.mutate({ deviceLoginEnabled: enabled })}
           onSignupToggle={(newValue) => {
             updateSetting.mutate(
               { signupEnabled: newValue === "true" },
@@ -186,6 +188,8 @@ function AdminSettings() {
 function SecurityPolicyCard({
   force2FA,
   signupEnabled,
+  deviceLoginEnabled,
+  onDeviceLoginToggle,
   adminHas2FA,
   isUpdating,
   onForce2FAToggle,
@@ -193,6 +197,8 @@ function SecurityPolicyCard({
 }: {
   force2FA: boolean;
   signupEnabled: boolean;
+  deviceLoginEnabled: boolean;
+  onDeviceLoginToggle: (enabled: boolean) => void;
   adminHas2FA: boolean;
   isUpdating: boolean;
   onForce2FAToggle: (newValue: "true" | "false") => void;
@@ -258,6 +264,30 @@ function SecurityPolicyCard({
               onCheckedChange={(checked) => onSignupToggle(checked ? "true" : "false")}
             />
           </div>
+        </div>
+        <div className="flex min-w-0 items-start justify-between gap-4 rounded-lg border p-4">
+          <div className="min-w-0 space-y-1">
+            <p className="font-medium">{t("settings.deviceLoginTitle")}</p>
+            <p className="max-w-prose text-sm text-muted-foreground" id="device-login-description">
+              {t("settings.deviceLoginDescription")}
+            </p>
+            <p className="max-w-prose text-sm text-muted-foreground">
+              {t(
+                deviceLoginEnabled
+                  ? "settings.deviceLoginStatusEnabled"
+                  : "settings.deviceLoginStatusDisabled",
+              )}
+            </p>
+          </div>
+          <label className="flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center">
+            <Switch
+              checked={deviceLoginEnabled}
+              disabled={isUpdating}
+              aria-label={t("settings.deviceLoginTitle")}
+              aria-describedby="device-login-description"
+              onCheckedChange={onDeviceLoginToggle}
+            />
+          </label>
         </div>
       </CardContent>
     </Card>

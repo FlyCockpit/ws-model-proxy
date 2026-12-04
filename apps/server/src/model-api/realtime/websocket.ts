@@ -122,6 +122,7 @@ function errorResponse(
   code: string,
   message: string,
 ) {
+  if (status === 401) c.header("www-authenticate", 'Bearer error="invalid_token"');
   return c.json(openAiErrorBody({ message, type, code }), status);
 }
 

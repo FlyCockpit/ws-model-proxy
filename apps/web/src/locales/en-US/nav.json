@@ -45,7 +45,7 @@
     "profiles": "What runs where, in one step",
     "nodes": "Your computers running wsmp",
     "providers": "Cloud accounts and spend",
-    "access": "API keys, agents and sharing",
+    "access": "API keys, connected apps, agents and sharing",
     "activity": "Metrics and the request log",
     "terminals": "Terminals and queued commands",
     "settings": "Your account",

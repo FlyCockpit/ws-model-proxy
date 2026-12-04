@@ -70,6 +70,8 @@ export type ContextServices = {
    */
   onAgentAccessNarrowed?: (event: AgentAccessNarrowedEvent) => Promise<void>;
   /** Charges one public invite lookup to the caller's address; false: over its budget. */
+  /** Check the wrong-code budget, or charge a failed device lookup (IP, user, code). */
+  limitDeviceLogin?: (userId: string, userCode: string, failed: boolean) => Promise<boolean>;
   limitInviteLookup?: () => Promise<boolean>;
   /** Charges one signed-in invite acceptance (`auth.acceptInvite`) to the user; false: over. */
   limitInviteAccept?: (userId: string) => Promise<boolean>;

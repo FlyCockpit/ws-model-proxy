@@ -356,6 +356,14 @@ function onRecord(
  */
 export const DIALOGS: DialogCase[] = [
   {
+    name: "Revoke connected app",
+    path: "/en-US/access/apps",
+    role: "admin",
+    ready: LOADED,
+    steps: [{ clickText: "Revoke" }],
+    needs: "an active Cockpit Code grant; connect with cockpit-code login wsmp before this check",
+  },
+  {
     name: "Add provider account",
     path: "/en-US/providers",
     role: "admin",

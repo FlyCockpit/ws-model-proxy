@@ -132,7 +132,7 @@ describe("mcpAuthorizeScopeGuard (flag on)", () => {
   // formData().forEach object-assign parity).
   // ------------------------------------------------------------------
 
-  it("L18: repeated form scope keys — LAST value wins (blank last → local invalid_scope)", async () => {
+  it("repeated form scope keys — blank last is locally ambiguous", async () => {
     const { app } = buildApp();
     const res = await app.request(AUTHORIZE, {
       method: "POST",
@@ -140,10 +140,10 @@ describe("mcpAuthorizeScopeGuard (flag on)", () => {
       body: `scope=mcp:read&scope=+++&resource=${CANONICAL_PARAM}`,
     });
     expect(res.status).toBe(400);
-    expect(await res.json()).toMatchObject({ error: "invalid_scope" });
+    expect(await res.json()).toMatchObject({ error: "invalid_request" });
   });
 
-  it("L18: repeated form scope keys — blank first, present LAST → forwarded", async () => {
+  it("repeated form scope keys — blank first is locally ambiguous", async () => {
     const { app, getCaptured } = buildApp();
     const body = `scope=&scope=mcp:read&resource=${CANONICAL_PARAM}`;
     const res = await app.request(AUTHORIZE, {
@@ -151,8 +151,9 @@ describe("mcpAuthorizeScopeGuard (flag on)", () => {
       headers: { "content-type": FORM },
       body,
     });
-    expect(res.status).toBe(200);
-    expect(getCaptured()?.body).toBe(body);
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: "invalid_request" });
+    expect(getCaptured()).toBeNull();
   });
 
   it("L18: BOM-prefixed \\uFEFFscope form key is NOT scope (absent → local invalid_scope)", async () => {
@@ -205,12 +206,14 @@ describe("mcpAuthorizeScopeGuard (flag on)", () => {
     expect(downstream).not.toHaveBeenCalled();
   });
 
-  it("L16: MULTIPLE GET resource occurrences are membership across ALL — canonical anywhere passes", async () => {
-    const { app, getCaptured } = buildApp();
-    const url = `${AUTHORIZE}?scope=mcp:read&resource=${FOREIGN_PARAM}&resource=${CANONICAL_PARAM}`;
-    const res = await app.request(url);
-    expect(res.status).toBe(200);
-    expect(getCaptured()?.url).toBe(new URL(url, "http://localhost").href);
+  it("requires exactly one GET resource even when the canonical resource is present", async () => {
+    const { app, downstream } = buildApp();
+    const res = await app.request(
+      `${AUTHORIZE}?scope=mcp:read&resource=${FOREIGN_PARAM}&resource=${CANONICAL_PARAM}`,
+    );
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: "invalid_target" });
+    expect(downstream).not.toHaveBeenCalled();
   });
 
   it("L16: multiple GET resource occurrences without canonical → local invalid_target", async () => {
@@ -234,16 +237,16 @@ describe("mcpAuthorizeScopeGuard (flag on)", () => {
     expect(downstream).not.toHaveBeenCalled();
   });
 
-  it("L16: form resource — canonical LAST → forwarded byte-identical", async () => {
-    const { app, getCaptured } = buildApp();
-    const body = `scope=mcp:read mcp:pools&resource=${FOREIGN_PARAM}&resource=${CANONICAL_PARAM}&code_challenge=x`;
+  it("requires exactly one form resource regardless of which resource is last", async () => {
+    const { app, downstream } = buildApp();
     const res = await app.request(AUTHORIZE, {
       method: "POST",
       headers: { "content-type": FORM },
-      body,
+      body: `scope=mcp:read&resource=${FOREIGN_PARAM}&resource=${CANONICAL_PARAM}`,
     });
-    expect(res.status).toBe(200);
-    expect(getCaptured()?.body).toBe(body);
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: "invalid_target" });
+    expect(downstream).not.toHaveBeenCalled();
   });
 
   it("L16: form resource is never space-split — `R R` with canonical as one token still fails", async () => {
@@ -276,12 +279,13 @@ describe("mcpAuthorizeScopeGuard (flag on)", () => {
   // more than once"); GET duplicate resource → membership.
   // ------------------------------------------------------------------
 
-  it("forwards a GET with DUPLICATE scope occurrences unchanged (downstream invalid_request)", async () => {
+  it("refuses a GET with duplicate scope occurrences locally", async () => {
     const { app, getCaptured } = buildApp();
     const url = `${AUTHORIZE}?scope=mcp:read&scope=%20%20&resource=${CANONICAL_PARAM}`;
     const res = await app.request(url);
-    expect(res.status).toBe(200);
-    expect(getCaptured()?.url).toBe(new URL(url, "http://localhost").href);
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: "invalid_request" });
+    expect(getCaptured()).toBeNull();
   });
 
   // ------------------------------------------------------------------
@@ -443,15 +447,15 @@ describe("inspectAuthorizeRequest (unit — pinned downstream semantics)", () =>
     );
   });
 
-  it("GET: duplicate scope → forward; duplicate resource → membership across all", async () => {
+  it("GET: duplicate scope → invalid-request; duplicate resource → invalid-target", async () => {
     expect(
       await inspect(new Request(url(`?scope=mcp:read&scope=%20&resource=${CANONICAL_PARAM}`))),
-    ).toBe("forward");
+    ).toBe("invalid-request");
     expect(
       await inspect(
         new Request(url(`?scope=mcp:read&resource=${FOREIGN_PARAM}&resource=${CANONICAL_PARAM}`)),
       ),
-    ).toBe("forward");
+    ).toBe("invalid-target");
     expect(
       await inspect(
         new Request(
@@ -470,7 +474,7 @@ describe("inspectAuthorizeRequest (unit — pinned downstream semantics)", () =>
     expect(await inspect(new Request(url(`?scope=mcp:read&resource=%20`)))).toBe("invalid-target");
   });
 
-  it("POST form: last-value-per-key for scope and resource; no space-splitting", async () => {
+  it("POST form: resource multiplicity and no space-splitting", async () => {
     expect(await inspect(post(FORM, `scope=mcp:read&resource=${CANONICAL_PARAM}`))).toBe("forward");
     expect(await inspect(post(FORM, `client_id=x`))).toBe("invalid-scope");
     expect(
@@ -480,7 +484,7 @@ describe("inspectAuthorizeRequest (unit — pinned downstream semantics)", () =>
       await inspect(
         post(FORM, `scope=mcp:read&resource=${FOREIGN_PARAM}&resource=${CANONICAL_PARAM}`),
       ),
-    ).toBe("forward");
+    ).toBe("invalid-target");
     expect(
       await inspect(
         post(FORM, `scope=mcp:read&resource=${CANONICAL_PARAM}&resource=${FOREIGN_PARAM}`),
@@ -636,10 +640,10 @@ describe("removed OAuth scope", () => {
     },
   );
 
-  it("keeps POST last-value semantics in both directions", async () => {
+  it("refuses ambiguous POST scopes in both directions", async () => {
     for (const [first, last, decision] of [
-      ["mcp:write", "mcp:read", "forward"],
-      ["mcp:read", "mcp:write", "removed-scope"],
+      ["mcp:write", "mcp:read", "invalid-request"],
+      ["mcp:read", "mcp:write", "invalid-request"],
     ]) {
       expect(
         await inspect(
@@ -653,9 +657,9 @@ describe("removed OAuth scope", () => {
     }
   });
 
-  it("leaves duplicate GET scopes and unsupported media types to downstream validation", async () => {
+  it("refuses removed scopes even when duplicated, and forwards unsupported media types", async () => {
     expect(await inspect(new Request(`${BASE}${AUTHORIZE}?scope=mcp:write&scope=mcp:read`))).toBe(
-      "forward",
+      "invalid-request",
     );
     expect(
       await inspect(
@@ -667,4 +671,127 @@ describe("removed OAuth scope", () => {
       ),
     ).toBe("not-applicable");
   });
+});
+
+describe("model resource authorization boundary", () => {
+  it("refuses ambiguous scopes even with a foreign resource", async () => {
+    expect(
+      await inspect(
+        new Request(`${BASE}${AUTHORIZE}?scope=mcp:read&scope=mcp:read&resource=${FOREIGN_PARAM}`),
+      ),
+    ).toBe("invalid-request");
+  });
+
+  it.each([
+    ["cockpit-code", "models:invoke offline_access", `${BASE}/v1`, "forward"],
+    ["cockpit-code", "models:invoke", `${BASE}/v1`, "invalid-scope"],
+    ["other", "models:invoke", `${BASE}/v1`, "invalid-target"],
+    ["cockpit-code", "models:invoke mcp:read", `${BASE}/v1`, "invalid-scope"],
+    ["other", "models:invoke mcp:read", CANONICAL, "invalid-scope"],
+    ["cockpit-code", "models:invoke", CANONICAL, "invalid-scope"],
+    ["cockpit-code", "models:invoke", "", "invalid-target"],
+  ])("%s, %s, %s → %s", async (client_id, scope, resource, expected) => {
+    const params = new URLSearchParams({ client_id, scope, ...(resource ? { resource } : {}) });
+    expect(await inspect(new Request(`${BASE}${AUTHORIZE}?${params}`))).toBe(expected);
+    expect(
+      await inspect(
+        new Request(`${BASE}${AUTHORIZE}`, {
+          method: "POST",
+          headers: { "content-type": FORM },
+          body: params,
+        }),
+      ),
+    ).toBe(expected);
+  });
+});
+
+describe("authorize parameter ambiguity at the raw server boundary", () => {
+  beforeEach(() => {
+    mockEnv.WMP_MCP_ENABLED = true;
+  });
+  it.each(["GET", "POST"])(
+    "%s locally refuses duplicate policy inputs and padded client ids",
+    async (method) => {
+      const base = new URLSearchParams({
+        client_id: "cockpit-code",
+        scope: "models:invoke offline_access",
+        resource: `${BASE}/v1`,
+        prompt: "consent",
+        redirect_uri: "http://127.0.0.1:45123/callback",
+        machine_name: "laptop",
+        code_challenge: "challenge",
+        code_challenge_method: "S256",
+        response_type: "code",
+        state: "opaque",
+      });
+      const cases = [];
+      for (const key of base.keys()) {
+        const duplicate = new URLSearchParams(base);
+        duplicate.append(key, key === "client_id" ? "other" : base.get(key)!);
+        cases.push({
+          params: duplicate,
+          error: key === "resource" ? "invalid_target" : "invalid_request",
+        });
+      }
+      const otherFirst = new URLSearchParams(base);
+      otherFirst.set("client_id", "other");
+      otherFirst.append("client_id", "cockpit-code");
+      cases.push({ params: otherFirst, error: "invalid_request" });
+      for (const value of [" cockpit-code", "cockpit-code ", " other "]) {
+        const padded = new URLSearchParams(base);
+        padded.set("client_id", value);
+        cases.push({ params: padded, error: "invalid_request" });
+      }
+      for (const { params, error } of cases) {
+        const { app, downstream } = buildApp();
+        const response = await app.request(
+          method === "GET" ? `${AUTHORIZE}?${params}` : AUTHORIZE,
+          {
+            method,
+            ...(method === "POST" ? { headers: { "content-type": FORM }, body: params } : {}),
+          },
+        );
+        expect(response.status, params.toString()).toBe(400);
+        expect(response.headers.get("location")).toBeNull();
+        expect(response.headers.get("cache-control")).toBe("no-store");
+        expect(await response.json()).toMatchObject({ error });
+        expect(downstream).not.toHaveBeenCalled();
+      }
+    },
+  );
+});
+
+describe("cockpit-code exact scope boundary", () => {
+  it.each(["GET", "POST"])(
+    "%s refuses every incomplete/extra scope set locally",
+    async (method) => {
+      mockEnv.WMP_MCP_ENABLED = true;
+      for (const scope of [
+        "models:invoke",
+        "offline_access",
+        "",
+        "models:invoke offline_access mcp:read",
+      ]) {
+        const { app, downstream } = buildApp();
+        const params = new URLSearchParams({
+          client_id: "cockpit-code",
+          resource: `${BASE}/v1`,
+          scope,
+          redirect_uri: "http://127.0.0.1:45123/callback",
+        });
+        const response = await app.request(
+          method === "GET" ? `${AUTHORIZE}?${params}` : AUTHORIZE,
+          {
+            method,
+            ...(method === "POST" ? { headers: { "content-type": FORM }, body: params } : {}),
+          },
+        );
+        expect(response.status, scope).toBe(400);
+        expect(response.headers.get("location")).toBeNull();
+        expect(response.headers.get("cache-control")).toBe("no-store");
+        expect(await response.json()).toMatchObject({ error: "invalid_scope" });
+        expect(downstream).not.toHaveBeenCalled();
+      }
+    },
+  );
 });

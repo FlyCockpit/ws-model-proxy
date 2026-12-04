@@ -60,7 +60,7 @@ The pinned Better Auth 1.7.18 session-creation inventory is:
 | `api/routes/email-verification.mjs:292` | Unreachable: `autoSignInAfterVerification` is not enabled; parentless mint refused |
 | `oauth2/link-account.mjs:358`, social/callback paths | Unreachable: no social/IdP provider is configured; no blanket callback exemption |
 
-Enabled plugins are admin, twoFactor and (when MCP is enabled) JWT, MCP's OAuth provider, and CIMD. The JWT/MCP/OAuth-provider/CIMD implementation has no additional browser `createSession` call. Device authorization, username, magic link, email OTP sign-in, passkeys, phone, anonymous and other sign-in plugins are not enabled. Unknown paths and server-only session creates without a parent fail closed. New-user password-account creation is exempt only for `/sign-up/email` and `/admin/create-user` under this app's server-only invite locale grant. Every other password-bearing account create/update, including a server-only set-password call, requires the password-write lock.
+Enabled plugins are admin, twoFactor and (when MCP is enabled) JWT, MCP's OAuth provider, CIMD, and device authorization for the built-in `cockpit-code` model-API client only. The JWT/MCP/OAuth-provider/CIMD implementation has no additional browser `createSession` call. Username, magic link, email OTP sign-in, passkeys, phone, anonymous and other sign-in plugins are not enabled. Unknown paths and server-only session creates without a parent fail closed. New-user password-account creation is exempt only for `/sign-up/email` and `/admin/create-user` under this app's server-only invite locale grant. Every other password-bearing account create/update, including a server-only set-password call, requires the password-write lock.
 
 `handlePasswordAuthRequest` is mounted in `apps/server/src/app.ts` after the existing IP/rate/verified-admin gates. It wraps POST `/change-password`, `/reset-password` and `/admin/set-user-password` in a standalone per-user password-write lock, and POST `/sign-in/email` in the credential fence. A change waiting behind recovery rechecks its session inside the lock and answers 401 without writing; recovery waiting behind a change writes last. Lock/slot waits share one 10-second deadline (503 `PASSWORD_WRITE_BUSY`). The 30-second transaction's held flag lapses five seconds early. Account after-hooks probe the still-open transaction after the independent password write commits. An unconfirmed write is quarantined: random unusable password hash, all sessions/challenges/standing/machine credentials revoked, 409 `PASSWORD_WRITE_UNCONFIRMED`. Recover using Forgot password.
 
@@ -83,3 +83,20 @@ Central lock audit:
 Invite and resend procedures charge a bounded process-memory budget before account/token writes or mail: `rl:users-invite-mail` allows 30/hour per admin shared across both procedures; `rl:users-resend-invite` allows 5/hour per target across admins. Exhaustion/unavailable clock/memory capacity fails closed with the existing API error contract. Expired entries are removed, keys are fixed-size digests and at most 10,000 entries are retained. Restarting the single service resets this delivery budget; it is not a distributed rate limiter.
 
 Cookie caching remains disabled here, so there is no configured cookie-cache read window. If enabled later, cached reads could last its `maxAge`, but parent/mint checks still require a live row. A raced two-factor disable can change the flag but receives no session; sign in again and re-enroll. An old-password sign-in that commits before the reset hash may briefly mint access; the post-sweep removes it. Exhausted post-sweep database failures log `SECURITY` and propagate, requiring recovery/manual revocation; they are not reported as successful security completion. No system can undo work already completed before recovery, or secure a fully compromised server.
+
+## Model API OAuth and device login
+
+Cockpit Code can log in with model-only OAuth access (`models:invoke`), isolated
+from MCP and dashboard permissions. Device authorization is enabled by default for
+this built-in client only; human approval requires a browser session and the
+instance's 2FA policy. Turn off **Admin → Settings → Device login**
+(`deviceLoginEnabled`) to refuse new device requests and approvals. Browser login
+with PKCE and a loopback callback continues to work; revoke existing grants in
+**Access → Connected apps**.
+
+`/.well-known/wsmp-model-api` identifies this instance and advertises its model
+API resource and OAuth discovery URL. It reports `deviceAuthorization: false`
+when the switch is off and `oauth: null` when `WMP_MCP_ENABLED=false`. The original
+`/.well-known/wsmp` node-enrollment document remains unchanged. See
+[Model API login](model-api-login.md) for pool/expiry choices, token lifetimes,
+rate limits, revocation and device-code phishing protections.

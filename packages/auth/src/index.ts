@@ -33,6 +33,7 @@ import { refuseImpersonationByInactiveAdmin } from "./impersonation-actor-fence"
 import { refuseImpersonatedAuthWrite } from "./impersonation-read-only";
 import { isUserBanned } from "./is-user-banned";
 import { resolveMcpPlugins } from "./mcp-plugins";
+import { revokeModelGrantsForUser } from "./model-grant";
 import { createPasswordPepper } from "./password-pepper";
 import {
   passwordResetOptions,
@@ -494,8 +495,7 @@ export const auth = betterAuth({
           }
         : {}),
     }),
-    // Nodes enroll with a one-time code minted in the browser (`nodes.enrollmentCodes`,
-    // plain-HTTP exchange); there is no device-authorization flow in 0.4.0.
+    // Node enrollment is separate from the model-only OAuth device flow below.
     // MCP/OAuth surface. Installed while WMP_MCP_ENABLED is true (the default):
     // jwt/mcp/cimd from Better Auth 1.7.3. The kill switch leaves this spread
     // empty, so the plugin list above is exactly admin and twoFactor.
@@ -747,7 +747,11 @@ export const auth = betterAuth({
               new Date(),
             )
           ) {
-            await notifyUserBanned(row.id);
+            try {
+              await revokeModelGrantsForUser(row.id);
+            } finally {
+              await notifyUserBanned(row.id);
+            }
           }
         },
       },

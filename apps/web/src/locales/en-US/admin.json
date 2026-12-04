@@ -107,7 +107,11 @@
       "deleteAllConfirmToken": "DELETE ALL",
       "deleteAllConfirmPrompt": "Type DELETE ALL to confirm.",
       "deleteAllCopyLabel": "Copy confirmation text"
-    }
+    },
+    "deviceLoginStatusEnabled": "Device login is on.",
+    "deviceLoginStatusDisabled": "Device login is off.",
+    "deviceLoginTitle": "Device login",
+    "deviceLoginDescription": "Allow login with a code (the device flow) so Cockpit Code can connect from a machine without a browser. Browser login keeps working when this is off."
   },
   "users": {
     "title": "Users",

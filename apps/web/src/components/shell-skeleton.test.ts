@@ -4,6 +4,8 @@ import { shellPartsOf } from "./shell-skeleton";
 
 describe("shellPartsOf", () => {
   it("frames signed-in pages with the sidebar and the bottom nav", () => {
+    expect(shellPartsOf("/en-US/device")).toEqual({ sidebar: true, bottomNav: true });
+    expect(shellPartsOf("/es-MX/access/apps")).toEqual({ sidebar: true, bottomNav: true });
     expect(shellPartsOf("/en-US/nodes")).toEqual({ sidebar: true, bottomNav: true });
     expect(shellPartsOf("/es-MX/runtimes/abc/definition")).toEqual({
       sidebar: true,

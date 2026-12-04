@@ -13,6 +13,11 @@ const tx = {
   $queryRaw: vi.fn(),
   user: { findUnique: vi.fn() },
   session: { deleteMany: vi.fn() },
+  apiKey: { updateMany: vi.fn() },
+  oauthAccessToken: { deleteMany: vi.fn() },
+  oauthRefreshToken: { deleteMany: vi.fn() },
+  oauthConsent: { deleteMany: vi.fn() },
+  deviceCode: { deleteMany: vi.fn() },
 };
 const transaction = vi.fn(async (run: (client: typeof tx) => Promise<unknown>) => run(tx));
 // Script the existing owner-fence and deletion mark SQL; no live database.
@@ -56,6 +61,10 @@ describe("durable deletion's last-admin guard", () => {
       requestUserDeletion(db, "target", (client) => assertAdminRemovalAllowed(client, "target")),
     ).resolves.toMatchObject({ generation: "mark" });
     expect(tx.$queryRaw).toHaveBeenCalledTimes(3);
+    expect(tx.apiKey.updateMany).toHaveBeenCalledWith({
+      where: { userId: "target", kind: "OAUTH", revokedAt: null },
+      data: { revokedAt: expect.any(Date) },
+    });
     expect(tx.session.deleteMany).toHaveBeenCalledExactlyOnceWith({
       where: { OR: [{ userId: "target" }, { impersonatedBy: "target" }] },
     });

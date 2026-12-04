@@ -214,7 +214,12 @@ export async function overviewSummary(userId: string, range: OverviewRange, now 
       prisma.pool.count({ where: { userId } }),
       prisma.mcpGrant.count({ where: { userId, revokedAt: null } }),
       prisma.apiKey.count({
-        where: { userId, revokedAt: null, OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
+        where: {
+          userId,
+          kind: "KEY",
+          revokedAt: null,
+          OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+        },
       }),
       // Online as everywhere else (`nodeLiveness`): a stale heartbeat is not online.
       prisma.node.count({ where: { userId, ...liveNodeWhere(now) } }),

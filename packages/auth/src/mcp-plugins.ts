@@ -1,6 +1,7 @@
 import { cimd } from "@better-auth/cimd";
 import { fetchClientMetadataResource } from "@better-auth/cimd/node";
 import { mcp } from "@better-auth/mcp";
+import { type OAuthClaimExtensionInput } from "@better-auth/oauth-provider";
 import { env } from "@ws-model-proxy/env/server";
 import { jwt } from "better-auth/plugins";
 import {
@@ -18,6 +19,15 @@ import {
 import { mcpConsentLevel } from "./mcp-consent-level";
 import { createMcpPostLoginOptions, issueMcpGrantClaims } from "./mcp-grant";
 import { mcpScopePolicy } from "./mcp-scope-policy";
+import { modelDeviceAuthorization } from "./model-device";
+import { issueModelGrantClaims } from "./model-grant";
+import {
+  canonicalModelResource,
+  MODEL_CLIENT_ID,
+  MODEL_REFRESH_TTL_SECONDS,
+  MODEL_SCOPES,
+} from "./model-login-config";
+import { modelOAuthPolicy } from "./model-oauth-policy";
 
 /**
  * `WMP_MCP_ENABLED` kill switch for the Better Auth 1.7 MCP plugin set.
@@ -84,7 +94,28 @@ export function resolveMcpPlugins({ enabled, baseUrl }: { enabled: boolean; base
       // validation — Better Auth validates every requested scope at authorize
       // time, and the server-side authorize scope boundary (apps/server)
       // rejects missing/blank scopes locally.
-      scopes: [...MCP_SCOPES],
+      scopes: [...MCP_SCOPES, "models:invoke"],
+      resources: [
+        {
+          identifier: resource,
+          name: "MCP",
+          accessTokenTtl: 600,
+          refreshTokenTtl: MCP_REFRESH_INACTIVITY_LIFETIME_SECONDS,
+          allowedScopes: [...MCP_SCOPES],
+        },
+        {
+          identifier: canonicalModelResource(baseUrl),
+          name: "Model API",
+          accessTokenTtl: 600,
+          refreshTokenTtl: MODEL_REFRESH_TTL_SECONDS,
+          allowedScopes: [...MODEL_SCOPES],
+        },
+      ],
+      resourceSeedMode: "merge",
+      clientRegistrationDefaultResources: [resource],
+      // Upstream shares this list with MCP protected-resource metadata. Keep it
+      // MCP-only; the wsmp model-login discovery document advertises models:invoke.
+      advertisedMetadata: { scopes_supported: [...MCP_SCOPES] },
       clientRegistrationDefaultScopes: [...MCP_CLIENT_REGISTRATION_DEFAULT_SCOPES],
       clientRegistrationAllowedScopes: [...MCP_CLIENT_REGISTRATION_ALLOWED_EXTRA_SCOPES],
       // Public clients always require PKCE; this pins the same policy for
@@ -106,8 +137,9 @@ export function resolveMcpPlugins({ enabled, baseUrl }: { enabled: boolean; base
       // 72-hour rolling refresh inactivity, 30-second rotated-refresh retry
       // window (mcp() itself defaults the reuse interval to 30s; pinned so a
       // future default change cannot silently widen it).
+      storeTokens: "hashed",
       accessTokenExpiresIn: MCP_ACCESS_TOKEN_LIFETIME_SECONDS,
-      refreshTokenExpiresIn: MCP_REFRESH_INACTIVITY_LIFETIME_SECONDS,
+      refreshTokenExpiresIn: MODEL_REFRESH_TTL_SECONDS,
       refreshTokenReuseInterval: MCP_REFRESH_RETRY_WINDOW_SECONDS,
 
       // Per-client resource enforcement (RFC 8707 §3): a client must be linked
@@ -136,28 +168,33 @@ export function resolveMcpPlugins({ enabled, baseUrl }: { enabled: boolean; base
       extensions: [
         {
           claims: {
-            accessToken: (input: {
-              grantType?: string | undefined;
-              user?: { id?: string | undefined } | null;
-              client: { clientId: string };
-              sessionId?: string | null | undefined;
-              referenceId?: string | undefined;
-            }) =>
-              issueMcpGrantClaims({
-                grantType: input.grantType,
-                userId: input.user?.id,
-                clientId: input.client.clientId,
-                referenceId: input.referenceId,
-                sessionId: input.sessionId,
-                secret: env.BETTER_AUTH_SECRET,
-              }),
+            accessToken: (input: OAuthClaimExtensionInput) =>
+              input.client.clientId === MODEL_CLIENT_ID
+                ? issueModelGrantClaims({
+                    userId: input.user?.id,
+                    referenceId: input.referenceId,
+                    grantType: input.grantType,
+                    scopes: input.scopes,
+                  })
+                : input.scopes.includes("models:invoke")
+                  ? Promise.reject(new Error("Model scope is reserved for Cockpit Code"))
+                  : issueMcpGrantClaims({
+                      grantType: input.grantType,
+                      userId: input.user?.id,
+                      clientId: input.client.clientId,
+                      referenceId: input.referenceId,
+                      sessionId: input.sessionId,
+                      secret: env.BETTER_AUTH_SECRET,
+                    }),
           },
         },
       ],
     }),
+    modelDeviceAuthorization(new URL("/device", baseUrl).toString()),
     // Verify signed OAuth queries in the provider first, then reject removed scopes
     // before consent/continuation can persist approvals or issue authorization codes.
     mcpScopePolicy(),
+    modelOAuthPolicy({ baseUrl }),
     // The consent page's scopes and node restrictions, recorded on the grant the approval's code
     // exchanges into (mcp-consent-level.ts). After mcp(): the provider's before hook verifies
     // the signed oauth_query first.

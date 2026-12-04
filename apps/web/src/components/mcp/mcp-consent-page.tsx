@@ -20,6 +20,7 @@ import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AgentAccessChoice } from "@/components/access/agent-access-choice";
 import { InlineRetry } from "@/components/inline-retry";
+import { ModelConsentTransaction } from "@/components/model-login/model-consent-transaction";
 import { useLocationSearch } from "@/hooks/use-location-search";
 import { useMcpConsentSubmit } from "@/hooks/use-mcp-consent-submit";
 import {
@@ -70,7 +71,17 @@ import { orpc } from "@/utils/orpc";
  */
 export function McpConsentPage({ search }: { search: Record<string, unknown> }) {
   const fingerprint = useMemo(() => mcpSearchFingerprint(search), [search]);
-  return <McpConsentTransaction key={fingerprint} search={search} />;
+  const rawSearch = useLocationSearch();
+  const params = new URLSearchParams(rawSearch ?? "");
+  const modelClient =
+    params.getAll("client_id").length === 1 &&
+    params.get("client_id") === "cockpit-code" &&
+    params.getAll("ba_param").includes("client_id");
+  return modelClient ? (
+    <ModelConsentTransaction key={fingerprint} rawSearch={rawSearch ?? ""} />
+  ) : (
+    <McpConsentTransaction key={fingerprint} search={search} />
+  );
 }
 
 function McpConsentTransaction({ search }: { search: Record<string, unknown> }) {

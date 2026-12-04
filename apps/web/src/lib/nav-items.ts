@@ -36,6 +36,7 @@ export type AppNavPath =
   | "/nodes"
   | "/providers"
   | "/access/api-keys"
+  | "/access/apps"
   | "/activity"
   | "/terminals"
   | "/settings"

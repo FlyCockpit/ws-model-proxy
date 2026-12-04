@@ -85,7 +85,12 @@ function openAiFailureResponse(failure: ModelApiFailure, message = relayFailureM
     ),
     {
       status: relayFailureHttpStatus(failure),
-      headers: { "content-type": "application/json; charset=utf-8" },
+      headers: {
+        "content-type": "application/json; charset=utf-8",
+        ...(failure === "access_denied"
+          ? { "www-authenticate": 'Bearer error="invalid_token"' }
+          : {}),
+      },
     },
   );
 }

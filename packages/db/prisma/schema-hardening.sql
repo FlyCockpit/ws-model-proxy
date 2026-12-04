@@ -19,7 +19,7 @@ LOCK TABLE "user", session, node, node_credential, node_enrollment_code, node_en
   queued_node_command, node_agent_update, node_agent_update_batch, runtime, runtime_version, runtime_model, runtime_share, runtime_instance,
   instance_rank, instance_reservation, claim_release_request, instance_step, runtime_operation, execution_target, profile, profile_node,
   profile_item, pool, pool_routing, pool_fallback, pool_advanced, pool_sidecar, pool_member,
-  pool_routing_rule, api_key, api_key_pool, agent_token, mcp_grant, share, share_invite, provider_account,
+  pool_routing_rule, device_code, api_key, api_key_pool, agent_token, mcp_grant, share, share_invite, provider_account,
   provider_model,
   provider_credential, provider_pricing_version, spend_cap, spend_reservation, spend_settlement,
   usage_ledger, attempt_event, runtime_load_minute, node_metrics_minute, audit_event,
@@ -2835,5 +2835,20 @@ BEGIN
   END LOOP;
 END;
 $install_graph_write_fences$;
+
+-- Secret material belongs exclusively to API keys; OAuth grants are durable tombstones.
+ALTER TABLE api_key DROP CONSTRAINT IF EXISTS api_key_kind_shape;
+ALTER TABLE api_key ADD CONSTRAINT api_key_kind_shape CHECK (
+  (kind = 'KEY' AND "lookupPrefix" IS NOT NULL AND "secretDigest" IS NOT NULL
+    AND "oauthClientId" IS NULL AND "oauthBinding" IS NULL AND "oauthIssuedAt" IS NULL AND "oauthScopes" IS NOT NULL AND cardinality("oauthScopes") = 0)
+  OR
+  (kind = 'OAUTH' AND "lookupPrefix" IS NULL AND "secretDigest" IS NULL
+    AND "oauthClientId" IS NOT NULL AND "oauthClientId" = 'cockpit-code' AND "oauthBinding" IS NOT NULL
+    AND "expiresAt" IS NOT NULL AND "oauthScopes" IS NOT NULL AND "oauthScopes" @> ARRAY['models:invoke']::text[]
+    AND "oauthScopes" <@ ARRAY['models:invoke', 'offline_access']::text[])
+);
+ALTER TABLE device_code DROP CONSTRAINT IF EXISTS device_code_status_shape;
+ALTER TABLE device_code ADD CONSTRAINT device_code_status_shape
+  CHECK (status IN ('pending', 'approved', 'denied'));
 
 COMMIT;

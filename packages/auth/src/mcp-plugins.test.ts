@@ -55,7 +55,9 @@ describe("resolveMcpPlugins (WMP_MCP_ENABLED decision)", () => {
     expect(plugins.map((plugin) => plugin.id)).toEqual([
       "jwt",
       "oauth-provider",
+      "device-authorization",
       "wsmp-mcp-scope-policy",
+      "wsmp-model-oauth-policy",
       "wsmp-mcp-consent-level",
       "cimd",
     ]);
@@ -71,9 +73,9 @@ describe("resolveMcpPlugins (WMP_MCP_ENABLED decision)", () => {
     // pins it into client-registration defaults.
     const mcpPlugin = plugins.find((plugin) => plugin.id === "oauth-provider");
     expect(jwtPlugin?.id).toBe("jwt");
-    expect(mcpPlugin && "options" in mcpPlugin ? mcpPlugin.options.resources : undefined).toContain(
-      canonicalMcpResource(httpsBase),
-    );
+    expect(
+      mcpPlugin && "options" in mcpPlugin ? mcpPlugin.options.resources : undefined,
+    ).toContainEqual(expect.objectContaining({ identifier: canonicalMcpResource(httpsBase) }));
     expect(
       mcpPlugin && "options" in mcpPlugin
         ? mcpPlugin.options.clientRegistrationDefaultResources
@@ -96,10 +98,12 @@ describe("resolveMcpPlugins (WMP_MCP_ENABLED decision)", () => {
       enabled: true,
       baseUrl: "http://localhost:3000",
     });
-    expect(plugins).toHaveLength(5);
+    expect(plugins).toHaveLength(7);
     const mcpPlugin = plugins.find((plugin) => plugin.id === "oauth-provider");
-    expect(mcpPlugin && "options" in mcpPlugin ? mcpPlugin.options.resources : undefined).toContain(
-      canonicalMcpResource("http://localhost:3000"),
+    expect(
+      mcpPlugin && "options" in mcpPlugin ? mcpPlugin.options.resources : undefined,
+    ).toContainEqual(
+      expect.objectContaining({ identifier: canonicalMcpResource("http://localhost:3000") }),
     );
   });
 
@@ -116,7 +120,8 @@ describe("resolveMcpPlugins (WMP_MCP_ENABLED decision)", () => {
     // `clientRegistrationAllowedScopes` to the persisted union (defaults ∪
     // extras) at construction, so the resolved option equals the full
     // ceiling even though the mcp-plugins input is the extras-only list.
-    expect(options?.scopes).toEqual([...MCP_SCOPES]);
+    expect(options?.scopes).toEqual([...MCP_SCOPES, "models:invoke"]);
+    expect(options?.advertisedMetadata?.scopes_supported).toEqual([...MCP_SCOPES]);
     expect(options?.clientRegistrationDefaultScopes).toEqual([
       ...MCP_CLIENT_REGISTRATION_DEFAULT_SCOPES,
     ]);
@@ -136,8 +141,13 @@ describe("resolveMcpPlugins (WMP_MCP_ENABLED decision)", () => {
     // Lifetimes (mcp-config named constants).
     expect(options?.accessTokenExpiresIn).toBe(MCP_ACCESS_TOKEN_LIFETIME_SECONDS);
     expect(options?.accessTokenExpiresIn).toBe(600);
-    expect(options?.refreshTokenExpiresIn).toBe(MCP_REFRESH_INACTIVITY_LIFETIME_SECONDS);
-    expect(options?.refreshTokenExpiresIn).toBe(72 * 60 * 60);
+    expect(options?.refreshTokenExpiresIn).toBe(30 * 86400);
+    expect(options?.resources).toContainEqual(
+      expect.objectContaining({
+        identifier: canonicalMcpResource(httpsBase),
+        refreshTokenTtl: MCP_REFRESH_INACTIVITY_LIFETIME_SECONDS,
+      }),
+    );
     expect(options?.refreshTokenReuseInterval).toBe(MCP_REFRESH_RETRY_WINDOW_SECONDS);
     expect(options?.refreshTokenReuseInterval).toBe(30);
 
@@ -153,7 +163,9 @@ describe("resolveMcpPlugins (WMP_MCP_ENABLED decision)", () => {
     expect(options?.enforcePerClientResources).toBe(true);
 
     // Canonical resource + localized pages.
-    expect(options?.resources).toContain(canonicalMcpResource(httpsBase));
+    expect(options?.resources).toContainEqual(
+      expect.objectContaining({ identifier: canonicalMcpResource(httpsBase) }),
+    );
     expect(options?.loginPage).toBe(MCP_LOGIN_PAGE_PATH_DEFAULT);
     expect(options?.consentPage).toBe(MCP_CONSENT_PAGE_PATH_DEFAULT);
     expect(options?.postLogin?.page).toBe(MCP_LOGIN_PAGE_PATH_DEFAULT);
@@ -210,6 +222,7 @@ describe("resolveMcpPlugins (WMP_MCP_ENABLED decision)", () => {
     // Only the fields the adapter reads; ctx/opts/scopes are unused by it.
     const input = {
       grantType: "refresh_token",
+      scopes: ["mcp:read"],
       user: { id: "user-1" },
       client: { clientId: "client-1" },
       sessionId: "session-1",

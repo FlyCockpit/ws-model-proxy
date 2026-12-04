@@ -295,7 +295,12 @@ describe("bucket C — prisma adapter native join + B1 terminal guarantee", () =
           session: { findFirst: sessionFind },
           user: { findFirst: userFind },
           account: { findFirst: vi.fn().mockResolvedValue(null) },
-          oauthResource: { findFirst: vi.fn().mockResolvedValue(resourceRow) },
+          oauthResource: {
+            findFirst: vi.fn().mockResolvedValue(resourceRow),
+            // Model login enables merge seeding; the real adapter updates resource
+            // policy before authorize can resolve the session under test.
+            update: vi.fn().mockResolvedValue(resourceRow),
+          },
           oauthClient: { findFirst: vi.fn().mockResolvedValue(clientRow) },
           oauthClientResource: {
             findFirst: vi.fn().mockResolvedValue(linkRow),
@@ -393,6 +398,7 @@ describe("bucket C — prisma adapter native join + B1 terminal guarantee", () =
       })}`,
       { headers: { cookie } },
     );
+    expect(res.headers.get("location")).toContain("/mcp-login");
     expect(userFind).toHaveBeenCalled();
     expect(res.status).toBe(302); // session resolution failed → login redirect (R28 probe parity)
     assertNoRawErrorOutput();

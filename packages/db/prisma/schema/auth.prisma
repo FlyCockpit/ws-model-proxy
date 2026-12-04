@@ -1,7 +1,6 @@
 // ───────────────────────────── Accounts (Better Auth) ─────────────────────────────
 // Session, Account, Verification, TwoFactor, Oauth* (7), Jwks and AppSetting are copied
-// verbatim from the current auth.prisma (Better Auth owns their shape). DeviceCode is gone
-// with the deviceAuthorization plugin: nodes enroll with a browser-minted code only.
+// verbatim from the current auth.prisma (Better Auth owns their shape).
 
 model User {
   id                         String    @id @default(cuid(2))
@@ -38,6 +37,7 @@ model User {
   terminalTabOrder           String[]  @default([])
   terminalNodeOrder          String[]  @default([])
 
+  deviceCodes            DeviceCode[]
   sessions               Session[]
   accounts               Account[]
   twoFactors             TwoFactor[]
@@ -382,4 +382,27 @@ model AppSetting {
   value     String
 
   @@map("app_setting")
+}
+
+/// RFC 8628 OAuth device requests; approval is owned by wsmp, redemption by Better Auth.
+model DeviceCode {
+  id              String    @id @default(cuid(2))
+  deviceCode      String    @unique
+  userCode        String    @unique
+  userId          String?
+  expiresAt       DateTime
+  status          String
+  lastPolledAt    DateTime?
+  pollingInterval Int?
+  clientId        String?
+  scope           String?
+  resources       String[]
+  oauthClientId   String?
+  machineName     String?   @db.VarChar(64)
+
+  User User? @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("device_code")
 }

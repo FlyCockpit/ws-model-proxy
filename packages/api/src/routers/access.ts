@@ -30,6 +30,8 @@ import {
   mcpGrantAccessSelect,
   setActiveMcpGrantAccess,
 } from "@ws-model-proxy/auth/mcp-grant-access";
+import { revokeModelGrant } from "@ws-model-proxy/auth/model-grant";
+import { MODEL_CLIENT_ID, MODEL_CLIENT_NAME } from "@ws-model-proxy/auth/model-login-config";
 import { hasProvedEmail } from "@ws-model-proxy/auth/proved-email";
 import prisma, { Prisma } from "@ws-model-proxy/db";
 import {
@@ -174,7 +176,7 @@ function parseFutureExpiry(expiresAt: string | null, now: Date, maxMs: number): 
 const apiKeys = {
   list: contractProcedure(c.apiKeys.list).handler(async ({ context }) => {
     const rows = await prisma.apiKey.findMany({
-      where: { userId: userIdOf(context) },
+      where: { userId: userIdOf(context), kind: "KEY" },
       orderBy: { createdAt: "desc" },
       take: 500,
       select: apiKeySelect,
@@ -203,7 +205,7 @@ const apiKeys = {
     const row = await runAccessTransaction({ owners }, async (tx) => {
       if (!(await hasLiveCredentialSession(tx, userId, context.session.session.id)))
         throw new ORPCError("UNAUTHORIZED");
-      const active = await tx.apiKey.count({ where: { userId, ...activeWhere(now) } });
+      const active = await tx.apiKey.count({ where: { userId, kind: "KEY", ...activeWhere(now) } });
       if (active >= API_KEY_MAX_ACTIVE_PER_USER) {
         throw new ORPCError("CONFLICT", {
           message: "Active API key limit reached. Revoke a key before creating another.",
@@ -243,13 +245,13 @@ const apiKeys = {
   revoke: contractProcedure(c.apiKeys.revoke).handler(async ({ context, input }) => {
     const userId = userIdOf(context);
     const key = await prisma.apiKey.findFirst({
-      where: { id: input.apiKeyId, userId },
+      where: { id: input.apiKeyId, userId, kind: "KEY" },
       select: { id: true, revokedAt: true },
     });
     if (!key) throw notFound("That key, token, connection, share or invite does not exist.");
     if (!key.revokedAt) {
       await prisma.apiKey.updateMany({
-        where: { id: key.id, userId, revokedAt: null },
+        where: { id: key.id, userId, kind: "KEY", revokedAt: null },
         data: { revokedAt: new Date() },
       });
       await notifyRevoked(context, { kind: "api_key", userId, apiKeyId: key.id });
@@ -1012,7 +1014,58 @@ const contributing = {
   }),
 };
 
+const connectedApps = {
+  list: contractProcedure(c.connectedApps.list).handler(async ({ context }) => {
+    const rows = await prisma.apiKey.findMany({
+      where: { userId: userIdOf(context), kind: "OAUTH", ...activeWhere(new Date()) },
+      orderBy: { createdAt: "desc" },
+      take: 500,
+      select: {
+        id: true,
+        oauthClientId: true,
+        oauthScopes: true,
+        machineName: true,
+        scope: true,
+        createdAt: true,
+        lastUsedAt: true,
+        expiresAt: true,
+        Pools: {
+          select: {
+            Pool: {
+              select: { id: true, name: true, slug: true, User: { select: { slug: true } } },
+            },
+          },
+        },
+      },
+    });
+    return {
+      apps: rows.map((row) => ({
+        id: row.id,
+        clientId: row.oauthClientId ?? MODEL_CLIENT_ID,
+        clientName: MODEL_CLIENT_NAME,
+        machineName: row.machineName,
+        scopes: row.oauthScopes,
+        allPools: row.scope === "ALL_POOLS",
+        pools: row.Pools.map(({ Pool }) => ({
+          id: Pool.id,
+          modelId: `${Pool.User.slug}/${Pool.slug}`,
+          name: Pool.name,
+        })),
+        createdAt: row.createdAt,
+        lastUsedAt: row.lastUsedAt,
+        expiresAt: row.expiresAt,
+      })),
+    };
+  }),
+  revoke: contractProcedure(c.connectedApps.revoke).handler(async ({ context, input }) => {
+    if (!(await revokeModelGrant(input.id, userIdOf(context))))
+      throw notFound("That connection does not exist.");
+    return { ok: true as const };
+  }),
+};
+
 export const accessRouter = {
+  connectedApps,
   apiKeys,
   agentTokens,
   oauthGrants,

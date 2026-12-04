@@ -45,6 +45,8 @@ import {
 } from "./oauth-cleanup";
 
 const db = prisma as unknown as {
+  apiKey: { findMany: MockInstance };
+  deviceCode: { findMany: MockInstance; deleteMany: MockInstance };
   oauthAccessToken: { findMany: MockInstance; deleteMany: MockInstance };
   oauthRefreshToken: { findMany: MockInstance; deleteMany: MockInstance };
   oauthClient: { findMany: MockInstance; deleteMany: MockInstance };
@@ -105,6 +107,8 @@ describe("inspectExpiredAuthorizationCode", () => {
 describe("sweepExpiredOAuthArtifacts", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    db.apiKey.findMany.mockResolvedValue([]);
+    db.deviceCode.findMany.mockResolvedValue([]);
     disarmDbShutdownFence();
   });
   afterEach(() => {
@@ -119,6 +123,24 @@ describe("sweepExpiredOAuthArtifacts", () => {
     db.oauthClientAssertion.findMany.mockResolvedValue([]);
     db.verification.findMany.mockResolvedValue([]);
   }
+
+  it("retains the built-in client even with no tokens or consents, and removes abandoned device codes", async () => {
+    seedEmpty();
+    db.deviceCode.findMany
+      .mockResolvedValueOnce([{ id: "abandoned-device" }])
+      .mockResolvedValue([]);
+    db.deviceCode.deleteMany.mockResolvedValue({ count: 1 });
+    const counts = await sweepExpiredOAuthArtifacts({ now: NOW });
+    expect(counts.deviceCodes).toBe(1);
+    expect(db.deviceCode.deleteMany).toHaveBeenCalledWith({
+      where: { expiresAt: { lte: GRACE_CUTOFF }, id: { in: ["abandoned-device"] } },
+    });
+    expect(db.oauthClient.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ clientId: { not: "cockpit-code" } }),
+      }),
+    );
+  });
 
   it("is a no-op when nothing matches (idempotent re-run)", async () => {
     seedEmpty();
@@ -186,6 +208,7 @@ describe("sweepExpiredOAuthArtifacts", () => {
 
     const counts = await sweepExpiredOAuthArtifacts({ now: NOW });
     const expectedWhere = {
+      clientId: { not: "cockpit-code" },
       clientDiscoveryId: null,
       userId: null,
       referenceId: null,
@@ -703,6 +726,7 @@ describe("startOauthCleanup lifecycle", () => {
   });
 
   const emptyCounts = {
+    deviceCodes: 0,
     accessTokens: 0,
     refreshTokens: 0,
     clientAssertions: 0,

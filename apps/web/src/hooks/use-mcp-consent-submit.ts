@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { EditableAgentAccess } from "@/lib/agent-access";
 import { authClient } from "@/lib/auth-client";
 import { resolveOauthRedirectUrl } from "@/lib/mcp-oauth-search";
+import type { ModelAccess } from "@/lib/model-access";
 
 /**
  * Consent submission with transaction/page lifetime ownership
@@ -24,6 +25,7 @@ export type ConsentPhase = "review" | "submitting" | "denied" | "invalid" | "err
 type ConsentBody = NonNullable<Parameters<typeof authClient.oauth2.consent>[0]> & {
   scopes?: EditableAgentAccess["scopes"];
   nodeIds?: string[] | null;
+  modelAccess?: ModelAccess;
 };
 
 export function useMcpConsentSubmit() {
@@ -48,33 +50,37 @@ export function useMcpConsentSubmit() {
 
   // The OAuth client plugin attaches the signed oauth_query from the raw URL.
   // Denial carries only the decision; access always comes from the person's form.
-  const submit = useCallback(async (accept: boolean, access?: EditableAgentAccess) => {
-    setPhase("submitting");
-    try {
-      // The signed oauth_query is attached by oauthProviderClient() from
-      // window.location.search; the body carries the person's decision and chosen access.
-      const body: ConsentBody = accept && access !== undefined ? { accept, ...access } : { accept };
-      const result = await authClient.oauth2.consent(body);
-      if (disposed.current) return;
-      if (result.error) {
-        // The provider uses invalid_signature for failed signature OR expiry verification.
-        // Other failures (including a generic 400) must not claim the signature expired.
-        setPhase(isInvalidConsentTransaction(result.error) ? "invalid" : "error");
-        return;
+  const submit = useCallback(
+    async (accept: boolean, access?: EditableAgentAccess | { modelAccess: ModelAccess }) => {
+      setPhase("submitting");
+      try {
+        // The signed oauth_query is attached by oauthProviderClient() from
+        // window.location.search; the body carries the person's decision and chosen access.
+        const body: ConsentBody =
+          accept && access !== undefined ? { accept, ...access } : { accept };
+        const result = await authClient.oauth2.consent(body);
+        if (disposed.current) return;
+        if (result.error) {
+          // The provider uses invalid_signature for failed signature OR expiry verification.
+          // Other failures (including a generic 400) must not claim the signature expired.
+          setPhase(isInvalidConsentTransaction(result.error) ? "invalid" : "error");
+          return;
+        }
+        const url = resolveOauthRedirectUrl(result.data);
+        if (url !== null) {
+          // The ONLY navigation signal: server-issued redirect === true + url
+          // (consent success AND denial both arrive this way — denial carries
+          // the client's redirect_uri with error=access_denied).
+          window.location.assign(url);
+          return;
+        }
+        setPhase(accept ? "error" : "denied");
+      } catch {
+        if (!disposed.current) setPhase("error");
       }
-      const url = resolveOauthRedirectUrl(result.data);
-      if (url !== null) {
-        // The ONLY navigation signal: server-issued redirect === true + url
-        // (consent success AND denial both arrive this way — denial carries
-        // the client's redirect_uri with error=access_denied).
-        window.location.assign(url);
-        return;
-      }
-      setPhase(accept ? "error" : "denied");
-    } catch {
-      if (!disposed.current) setPhase("error");
-    }
-  }, []);
+    },
+    [],
+  );
 
   return { phase, submit };
 }

@@ -1085,6 +1085,11 @@ describe("user access removal guard and role auditing", () => {
     const tx = {
       user: { findUnique: vi.fn(), update: vi.fn() },
       session: { deleteMany: vi.fn() },
+      apiKey: { updateMany: vi.fn() },
+      oauthAccessToken: { deleteMany: vi.fn() },
+      oauthRefreshToken: { deleteMany: vi.fn() },
+      oauthConsent: { deleteMany: vi.fn() },
+      deviceCode: { deleteMany: vi.fn() },
       auditEvent: { create: vi.fn() },
       $queryRaw: vi.fn(),
     };
@@ -1104,6 +1109,13 @@ describe("user access removal guard and role auditing", () => {
     it("archives and revokes both owned and impersonated sessions through the transaction client", async () => {
       await expect(client().archive({ userId: target.id, reason: "Inactive" })).resolves.toEqual({
         success: true,
+      });
+      expect(tx.apiKey.updateMany).toHaveBeenCalledWith({
+        where: { userId: target.id, kind: "OAUTH", revokedAt: null },
+        data: { revokedAt: expect.any(Date) },
+      });
+      expect(tx.oauthRefreshToken.deleteMany).toHaveBeenCalledWith({
+        where: { userId: target.id, clientId: "cockpit-code" },
       });
       expect(tx.user.update).toHaveBeenCalledExactlyOnceWith({
         where: { id: target.id },

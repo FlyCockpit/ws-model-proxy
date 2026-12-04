@@ -844,6 +844,19 @@ There is exactly one canonical public MCP resource URL:
 `new URL("/mcp", BETTER_AUTH_URL)`. The OAuth issuer is
 `new URL("/api/auth", BETTER_AUTH_URL)`.
 
+The same issuer also serves the separate model-API resource
+`new URL("/v1", BETTER_AUTH_URL)` for the built-in `cockpit-code` client only,
+with `models:invoke offline_access`. Tokens are isolated in both directions:
+model tokens cannot use `/mcp`, and MCP tokens cannot use `/v1`. The MCP resource
+keeps its **72-hour** rolling refresh inactivity window; the model resource uses
+30 days and its own pool/expiry consent. See [Model API login](model-api-login.md)
+and `/.well-known/wsmp-model-api` for discovery and device login.
+
+An MCP authorize request names exactly one resource (`<origin>/mcp`), and an MCP refresh may
+name only that resource. A refresh token stored with any other resource set is refused with
+`invalid_grant`. Before the model-API login existed, a client could ask for several resources
+at once; such MCP clients must log in again once after the upgrade.
+
 Because the server may sit behind TLS-terminating proxies, every MCP OAuth
 request (discovery aliases, `/api/auth/oauth2/*`, JWKS, and `/mcp`) is first
 rebuilt onto the configured canonical origin:
@@ -1048,7 +1061,11 @@ exceed its OAuth scopes.
 
 The unauthenticated `/mcp` challenge's `scope` and protected-resource metadata's
 `scopes_supported` list `mcp:read` plus all six fine scopes. The issuer's
-`scopes_supported` also includes `offline_access`. Scope names are case-sensitive.
+`scopes_supported` also includes `offline_access`. Better Auth currently shares the
+advertised scope list between issuer and protected-resource metadata, so the issuer
+does not advertise the separate `models:invoke` scope it issues to the built-in
+`cockpit-code` client. Model clients discover that scope through
+`/.well-known/wsmp-model-api`. Scope names are case-sensitive.
 
 The removed `mcp:write` scope is refused with HTTP 400 `invalid_scope` at
 authorize (GET or POST), token requests and dynamic client registration;
@@ -1066,8 +1083,9 @@ sign-in or consent whose signed request has no scope. A request naming some
 scopes gets at most those: consent and refresh can only narrow them, and a code
 exchange ignores a `scope` parameter. The removed scope gets the
 same local response, with guidance listing the supported fine scopes. The
-requested `resource` set must contain the canonical `/mcp` URL or the request
-is rejected locally with `invalid_target`. Neither check uses or redirects to
+requested `resource` must be exactly one known resource: MCP clients use the
+canonical `/mcp` URL; only the built-in `cockpit-code` client can use `/v1`.
+Missing, mixed or disallowed resources are rejected locally with `invalid_target`. Neither check uses or redirects to
 a caller-supplied redirect URI. Other well-formed requests are forwarded to
 Better Auth for client/redirect validation.
 
@@ -1549,8 +1567,9 @@ When bumping the Better Auth family (`better-auth`, `@better-auth/mcp`,
 10. **Native endpoint limits** — the provider's own per-endpoint limits on
     token, authorize, introspect, revoke, and userinfo, and how they compose
     with the app's MCP OAuth limiter allowlist.
-11. **Standalone device flow** — the `deviceAuthorization` plugin and CLI
-    device flow remain unchanged by the bump.
+11. **Device flow** — device authorization is limited to the built-in
+    `cockpit-code` model-API client, requires human approval and respects the
+    admin Device login switch. MCP registration remains code/refresh only.
 12. **JWT revocation latency** — the residual ≤ 10-minute access-token
     lifetime and the live `/mcp` grant check remain the only revocation
     latency bounds; confirm no new server-side JWT denylist assumption.

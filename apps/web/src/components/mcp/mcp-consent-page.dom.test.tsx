@@ -98,6 +98,20 @@ function renderPage(
 }
 
 describe("McpConsentPage failure states (R83/R84 F4)", () => {
+  it("keeps MCP permission consent when an unsigned machine name is supplied", async () => {
+    publicClientMock.mockResolvedValue({
+      data: { client_id: "mcp-client-1", client_name: "Client" },
+      error: null,
+    });
+    renderPage(
+      { ...USABLE_SEARCH, machine_name: "untrusted" },
+      `${SIGNED_RAW_SEARCH}&machine_name=untrusted`,
+    );
+    expect(await screen.findByText("auth:mcpConsent.accept")).toBeTruthy();
+    expect(screen.queryByText("modelLogin.permissions")).toBeNull();
+    expect(screen.queryByText("untrusted")).toBeNull();
+  });
+
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();

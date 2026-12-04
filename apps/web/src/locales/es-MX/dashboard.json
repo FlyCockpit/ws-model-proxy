@@ -25,7 +25,8 @@
       "apiKeys": "Claves de API",
       "agents": "Agentes",
       "shares": "Compartidos",
-      "contributions": "Contribuciones"
+      "contributions": "Contribuciones",
+      "apps": "Apps conectadas"
     },
     "activity": {
       "metrics": "Métricas",

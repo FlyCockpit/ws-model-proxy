@@ -28,6 +28,14 @@ vi.mock("@ws-model-proxy/db", () => {
           : row[key] === value,
     );
   const update = (rows: () => Row[]) => ({
+    deleteMany: vi.fn(async ({ where }: { where: Row }) => {
+      const selected = rows().filter((row) => matches(row, where));
+      for (const row of selected) {
+        const index = rows().indexOf(row);
+        if (index >= 0) rows().splice(index, 1);
+      }
+      return { count: selected.length };
+    }),
     updateMany: vi.fn(async ({ where, data }: { where: Row; data: Row }) => {
       const selected = rows().filter((row) => matches(row, where));
       for (const row of selected) Object.assign(row, data);
@@ -37,6 +45,7 @@ vi.mock("@ws-model-proxy/db", () => {
   const tx = {
     $executeRaw: vi.fn(async () => 1),
     $queryRaw: vi.fn(async () => [{ acquired: true }]),
+    deviceCode: update(() => state.memory.deviceCode ?? []),
     apiKey: update(() => []),
     nodeCredential: update(() => []),
     nodeEnrollmentCode: update(() => []),
@@ -278,5 +287,8 @@ it("a real cached refresh replay still returns its JWT after reset, but MCP refu
   const replayAfterReset = await token(refreshBody);
   expect(replayAfterReset.access_token).toBe(cached.access_token);
   expect((await admit(replayAfterReset.access_token)).status).toBe(403);
+  expect(prisma.oauthRefreshToken.deleteMany).toHaveBeenCalledWith({
+    where: { userId: state.memory.user?.[0]?.id, clientId: "cockpit-code" },
+  });
   expect(transport.fetch).toHaveBeenCalledTimes(1);
 }, 30_000);

@@ -1,3 +1,4 @@
+import { seedModelClient } from "@ws-model-proxy/auth/model-client";
 // Boot module. The process entry is start.ts: it loads the root `.env` first, then imports this
 // module, so every import below sees the final process.env.
 
@@ -90,6 +91,10 @@ warnMissingProviderCredentialKeyring({
 // App construction (middleware + routes live in ./app.ts — createApp)
 // ---------------------------------------------------------------------------
 
+if (env.WMP_MCP_ENABLED) {
+  await auth.$context;
+  await seedModelClient(env.BETTER_AUTH_URL);
+}
 const { app, capacityLifecycle, mcpHandler, mcpAdmissionGate } = await createApp({
   prisma,
   auth,

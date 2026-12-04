@@ -4,6 +4,7 @@ import prisma, { type Prisma } from "@ws-model-proxy/db";
 import { fenceOwners, runCapacityOrderedTransaction } from "@ws-model-proxy/db/capacity-lock-order";
 import { APIError } from "better-auth/api";
 import { hasLiveCredentialSession } from "./credential-session";
+import { MODEL_CLIENT_ID } from "./model-login-config";
 
 /**
  * Application-owned MCP grant generation integration (Phase 2).
@@ -236,6 +237,8 @@ export async function issueMcpGrantClaims({
   sessionId?: string | null | undefined;
   secret: string;
 }): Promise<Record<string, unknown>> {
+  if (clientId === MODEL_CLIENT_ID)
+    throw new McpGrantError("inactive-on-refresh", "Model grants cannot authorize MCP");
   if (!userId) throw new McpGrantError("missing-user", "MCP grant requires an authenticated user");
 
   // Authoritative durable reference; the session-derived HMAC is only a
@@ -331,7 +334,7 @@ export async function validatedClientIdFromOAuthState(): Promise<string | null> 
   return clientId && clientId.length > 0 ? clientId : null;
 }
 
-async function resolveConsentReference({
+export async function resolveConsentReference({
   context,
   secret,
 }: {
@@ -342,6 +345,15 @@ async function resolveConsentReference({
   if (!sessionId) return null;
   const clientId = await validatedClientIdFromOAuthState();
   if (!clientId) return null;
+  if (clientId === MODEL_CLIENT_ID) {
+    const query = (await getOAuthProviderState())?.query;
+    if (!query) return null;
+    const loginId = new URLSearchParams(query).get("wsmp_login_id");
+    if (!loginId) return null;
+    return createHmac("sha256", secret)
+      .update(`model-consent-v1\0${sessionId}\0${loginId}`)
+      .digest("hex");
+  }
   return deriveMcpConsentReferenceId({ secret, sessionId, clientId });
 }
 
@@ -398,7 +410,7 @@ export function createMcpPostLoginOptions({
       const sessionId = context.session?.id;
       if (!userId || !sessionId) return false;
       const clientId = await validatedClientIdFromOAuthState();
-      if (!clientId) return false;
+      if (!clientId || clientId === MODEL_CLIENT_ID) return false;
       const referenceId = deriveMcpConsentReferenceId({ secret, sessionId, clientId });
       return isMcpGrantGenerationTombstoned({ userId, clientId, referenceId });
     },

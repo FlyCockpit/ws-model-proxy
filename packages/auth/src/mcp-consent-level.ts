@@ -7,6 +7,7 @@ import { type AgentAccess, isAgentScope, oauthScopeCeiling } from "./agent-scope
 import { parseMcpScopes } from "./mcp-config";
 import { deriveMcpConsentReferenceId } from "./mcp-grant";
 import { recordConsentedMcpGrantAccess } from "./mcp-grant-access";
+import { MODEL_CLIENT_ID } from "./model-login-config";
 
 /** Better Auth's consent endpoint path (router-relative). */
 export const MCP_CONSENT_ENDPOINT_PATH = "/oauth2/consent";
@@ -97,6 +98,11 @@ export function mcpConsentLevel({ secret }: { secret: string }) {
         {
           matcher: (ctx) => ctx.path === MCP_CONSENT_ENDPOINT_PATH,
           handler: createAuthMiddleware(async (ctx) => {
+            if (
+              new URLSearchParams((await signedQueryOf()) ?? "").get("client_id") ===
+              MODEL_CLIENT_ID
+            )
+              return;
             if (!consentAccepts(ctx.body)) return;
             const access = consentAccessOf(ctx.body);
             if (access === null)
@@ -121,6 +127,11 @@ export function mcpConsentLevel({ secret }: { secret: string }) {
         {
           matcher: (ctx) => ctx.path === MCP_CONSENT_ENDPOINT_PATH,
           handler: createAuthMiddleware(async (ctx) => {
+            if (
+              new URLSearchParams((await signedQueryOf()) ?? "").get("client_id") ===
+              MODEL_CLIENT_ID
+            )
+              return;
             if (!consentAccepts(ctx.body) || !consentIssuedCode(ctx.context.returned)) return;
             const access = consentAccessOf(ctx.body);
             if (access === null)

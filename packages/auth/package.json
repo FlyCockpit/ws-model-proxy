@@ -83,6 +83,18 @@
     },
     "./machine-credential-listeners": {
       "default": "./src/machine-credential-listeners.ts"
+    },
+    "./model-login-config": {
+      "default": "./src/model-login-config.ts"
+    },
+    "./model-grant": {
+      "default": "./src/model-grant.ts"
+    },
+    "./model-client": {
+      "default": "./src/model-client.ts"
+    },
+    "./model-resource-policy": {
+      "default": "./src/model-resource-policy.ts"
     }
   },
   "scripts": {

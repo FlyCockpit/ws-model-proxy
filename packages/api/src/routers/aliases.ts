@@ -167,6 +167,7 @@ export const modelAliasesRouter = {
           where: {
             id: apiKeyId,
             userId,
+            kind: "KEY",
             revokedAt: null,
             OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
           },

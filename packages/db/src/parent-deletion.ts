@@ -67,6 +67,7 @@ import {
   serverTimeoutSqlState,
   UserDeletionGenerationChangedError,
 } from "./capacity-lock-order";
+import { revokeUserModelCredentials } from "./model-credentials";
 import {
   type DeletedParents,
   edgeFilters,
@@ -889,6 +890,9 @@ export async function requestUserDeletion(
       // Every session the user acts through: their own and the ones they
       // impersonate another user with (Better Auth `impersonatedBy`, no FK).
       await tx.session.deleteMany({ where: { OR: [{ userId }, { impersonatedBy: userId }] } });
+      // Model OAuth grants are standing credentials. Tombstone them at the mark,
+      // even if history draining later leaves the account archived instead of deleted.
+      await revokeUserModelCredentials(tx, userId);
       return marked;
     },
     beforeMark ? { isolationLevel: "Serializable" } : undefined,

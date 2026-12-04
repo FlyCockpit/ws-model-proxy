@@ -37,6 +37,7 @@ import {
   userCredentialAccessBlocked,
 } from "@ws-model-proxy/db/user-deletion-access";
 import { effectiveInstanceConcurrency } from "./capacity/instance-limits.js";
+import { modelOAuthClaims } from "./model-oauth.js";
 
 // ── Callers ──
 
@@ -47,7 +48,7 @@ export type ApiKeyIdentity = {
   id: string;
   userId: string;
   scope: ApiKeyScopeMode;
-  lookupPrefix: string;
+  lookupPrefix: string | null;
   expiresAt: Date | null;
   lastUsedAt: Date | null;
 };
@@ -66,15 +67,19 @@ export async function authenticateApiKey(
   secret: string,
   now = new Date(),
 ): Promise<ApiKeyIdentity | null> {
-  if (!secret.startsWith(PRODUCT_CREDENTIAL_PREFIXES.apiKey)) return null;
+  const isKey = secret.startsWith(PRODUCT_CREDENTIAL_PREFIXES.apiKey);
+  const oauth = isKey ? null : await modelOAuthClaims(secret, now);
+  if (!isKey && !oauth) return null;
   const row = await prisma.apiKey.findUnique({
-    where: { lookupPrefix: credentialLookupPrefix(secret) },
+    where: oauth ? { id: oauth.grantId } : { lookupPrefix: credentialLookupPrefix(secret) },
     select: {
       id: true,
       userId: true,
       scope: true,
       lookupPrefix: true,
       secretDigest: true,
+      kind: true,
+      oauthClientId: true,
       expiresAt: true,
       lastUsedAt: true,
       revokedAt: true,
@@ -82,9 +87,31 @@ export async function authenticateApiKey(
     },
   });
   if (!row || row.revokedAt) return null;
-  if (!sameDigest(row.secretDigest, credentialDigest("apiKey", secret))) return null;
+  if (oauth) {
+    if (
+      row.kind !== "OAUTH" ||
+      row.oauthClientId !== "cockpit-code" ||
+      row.userId !== oauth.userId ||
+      !row.expiresAt
+    )
+      return null;
+  } else if (
+    row.kind !== "KEY" ||
+    row.secretDigest === null ||
+    row.lookupPrefix === null ||
+    !sameDigest(row.secretDigest, credentialDigest("apiKey", secret))
+  )
+    return null;
   if (row.expiresAt && row.expiresAt.getTime() <= now.getTime()) return null;
   if (userCredentialAccessBlocked(row.User, now)) return null;
+  if (!row.lastUsedAt || now.getTime() - row.lastUsedAt.getTime() >= 15 * 60 * 1000) {
+    void prisma.apiKey
+      .updateMany({
+        where: { id: row.id, revokedAt: null, lastUsedAt: row.lastUsedAt },
+        data: { lastUsedAt: now },
+      })
+      .catch(() => {});
+  }
   return {
     id: row.id,
     userId: row.userId,

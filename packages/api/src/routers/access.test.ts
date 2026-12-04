@@ -197,6 +197,8 @@ function usage(spentThisMonth: string, reservedNow: string) {
 
 describe("only a person may mint credentials or grant access", () => {
   const mutations: Array<[string, (c: ReturnType<typeof client>) => Promise<unknown>]> = [
+    ["connectedApps.list", (c) => c.connectedApps.list()],
+    ["connectedApps.revoke", (c) => c.connectedApps.revoke({ id: "grant1" })],
     [
       "apiKeys.create",
       (c) => c.apiKeys.create({ name: "x", scope: "ALL_POOLS", poolIds: [], expiresAt: null }),
@@ -1753,4 +1755,88 @@ describe("credential minting session fence", () => {
       expect(db[kind].create).not.toHaveBeenCalled();
     },
   );
+});
+
+describe("model connected apps", () => {
+  it("lists only active own OAUTH grants with the external contract's Date fields", async () => {
+    db.apiKey.findMany.mockResolvedValue([
+      {
+        id: "app1",
+        oauthClientId: "cockpit-code",
+        oauthScopes: ["models:invoke", "offline_access"],
+        machineName: "Laptop",
+        scope: "SELECTED_POOLS",
+        createdAt: now,
+        lastUsedAt: null,
+        expiresAt: now,
+        Pools: [{ Pool: { id: "p1", name: "Chat", slug: "chat", User: { slug: "owner" } } }],
+      },
+    ] as never);
+    expect(await client().connectedApps.list()).toEqual({
+      apps: [
+        {
+          id: "app1",
+          clientId: "cockpit-code",
+          clientName: "Cockpit Code",
+          machineName: "Laptop",
+          scopes: ["models:invoke", "offline_access"],
+          allPools: false,
+          pools: [{ id: "p1", modelId: "owner/chat", name: "Chat" }],
+          createdAt: now,
+          lastUsedAt: null,
+          expiresAt: now,
+        },
+      ],
+    });
+    expect(db.apiKey.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          userId: "owner",
+          kind: "OAUTH",
+          revokedAt: null,
+          OR: [{ expiresAt: null }, { expiresAt: { gt: expect.any(Date) } }],
+        }),
+      }),
+    );
+  });
+  it("revokes only an owned OAUTH row and deletes only its token family", async () => {
+    db.apiKey.findFirst.mockResolvedValue({
+      id: "app1",
+      userId: "owner",
+      oauthBinding: "consent:reference",
+    } as never);
+    db.apiKey.updateMany.mockResolvedValue({ count: 1 });
+    expect(await client().connectedApps.revoke({ id: "app1" })).toEqual({ ok: true });
+    expect(db.apiKey.findFirst).toHaveBeenCalledWith({
+      where: { id: "app1", userId: "owner", kind: "OAUTH" },
+    });
+    for (const table of [db.oauthAccessToken, db.oauthRefreshToken])
+      expect(table.deleteMany).toHaveBeenCalledWith({
+        where: { userId: "owner", clientId: "cockpit-code", referenceId: "reference" },
+      });
+    db.apiKey.findFirst.mockResolvedValue(null);
+    await expect(client().connectedApps.revoke({ id: "someone-elses" })).rejects.toMatchObject({
+      code: "NOT_FOUND",
+    });
+  });
+  it("never lists or counts OAUTH rows as API keys, and key revocation refuses them", async () => {
+    db.apiKey.findMany.mockResolvedValue([]);
+    await client().apiKeys.list();
+    expect(db.apiKey.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { userId: "owner", kind: "KEY" } }),
+    );
+    db.apiKey.count.mockResolvedValue(0);
+    db.apiKey.create.mockResolvedValue(keyRow);
+    await client().apiKeys.create({ name: "new", scope: "ALL_POOLS", expiresAt: null });
+    expect(db.apiKey.count).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ userId: "owner", kind: "KEY" }) }),
+    );
+    db.apiKey.findFirst.mockResolvedValue(null);
+    await expect(client().apiKeys.revoke({ apiKeyId: "oauth-row" })).rejects.toMatchObject({
+      code: "NOT_FOUND",
+    });
+    expect(db.apiKey.findFirst).toHaveBeenLastCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ kind: "KEY" }) }),
+    );
+  });
 });

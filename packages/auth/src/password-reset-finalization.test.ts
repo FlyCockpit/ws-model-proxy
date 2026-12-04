@@ -172,6 +172,7 @@ const db = vi.hoisted(() => {
       account: delegate("account"),
       session: delegate("session"),
       verification: delegate("verification"),
+      deviceCode: delegate("deviceCode"),
       apiKey: delegate("apiKey"),
       agentToken: delegate("agentToken"),
       mcpGrant: delegate("mcpGrant"),

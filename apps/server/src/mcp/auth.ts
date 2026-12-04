@@ -913,6 +913,11 @@ async function handleVerifiedRequest({
       : Array.isArray(claims.scope)
         ? claims.scope
         : [];
+  if (scopeTokens.includes("models:invoke"))
+    return mcpUnauthorizedResponse({
+      description: "Model API tokens cannot authorize MCP.",
+      resourceUrl,
+    });
   if (scopeTokens.includes("mcp:write")) {
     return mcpUnauthorizedResponse({
       description: "This token predates wsmp 1.0 scopes; refresh it or sign in again.",

@@ -4,6 +4,9 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./model-machine-name": {
+      "default": "./src/model-machine-name.ts"
+    },
     "./pool-defaults": {
       "default": "./src/pool-defaults.ts"
     },

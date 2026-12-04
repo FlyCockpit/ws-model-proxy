@@ -21,7 +21,10 @@ export function anthropicErrorResponse(
 ) {
   return new Response(JSON.stringify({ type: "error", error: { type, message } }), {
     status,
-    headers: { "content-type": "application/json; charset=utf-8" },
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      ...(status === 401 ? { "www-authenticate": 'Bearer error="invalid_token"' } : {}),
+    },
   });
 }
 

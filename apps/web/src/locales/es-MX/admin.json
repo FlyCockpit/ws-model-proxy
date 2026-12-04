@@ -107,7 +107,11 @@
       "deleteAllConfirmToken": "DELETE ALL",
       "deleteAllConfirmPrompt": "Escribe DELETE ALL para confirmar.",
       "deleteAllCopyLabel": "Copiar texto de confirmacion"
-    }
+    },
+    "deviceLoginStatusEnabled": "El inicio de sesión por dispositivo está activado.",
+    "deviceLoginStatusDisabled": "El inicio de sesión por dispositivo está desactivado.",
+    "deviceLoginTitle": "Inicio de sesión por dispositivo",
+    "deviceLoginDescription": "Permite el inicio de sesión con un código (el flujo de dispositivo) para conectar Cockpit Code desde una máquina sin navegador. El inicio de sesión con navegador sigue funcionando si se desactiva."
   },
   "users": {
     "title": "Usuarios",

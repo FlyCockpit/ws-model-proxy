@@ -13,6 +13,7 @@ import {
   okSchema,
   PRIORITY_CLASS,
 } from "./common";
+import { connectedAppsContract } from "./device-login";
 import { mutation, query } from "./procedure";
 
 export const agentScopesSchema = z
@@ -138,6 +139,7 @@ export const shareInviteViewSchema = z
   .strict();
 
 export const accessContract = {
+  connectedApps: connectedAppsContract,
   apiKeys: {
     list: query(
       "session",

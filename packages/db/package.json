@@ -47,6 +47,9 @@
     },
     "./lock-slots": {
       "default": "./src/lock-slots.ts"
+    },
+    "./model-credentials": {
+      "default": "./src/model-credentials.ts"
     }
   },
   "scripts": {

@@ -139,8 +139,10 @@ describe("auth instance plugin wiring (real production instance)", () => {
     expect(ids.slice(ALWAYS_ON.length)).toEqual([
       "jwt",
       "oauth-provider",
+      "device-authorization",
       // After the provider's signature check, so it can read the verified oauth_query.
       "wsmp-mcp-scope-policy",
+      "wsmp-model-oauth-policy",
       "wsmp-mcp-consent-level",
       "cimd",
     ]);

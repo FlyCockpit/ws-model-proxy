@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import type { ComponentType, ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -9,7 +9,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
  * real app frame (the sidebar, the page frame) with only the page as a skeleton.
  */
 
-const shell = vi.hoisted(() => ({ clientSession: null as null | { user: { role: string } } }));
+const shell = vi.hoisted(() => ({
+  clientSession: null as null | { user: { role: string } },
+  probeForbidden: false,
+  resolveSession: vi.fn(),
+}));
 
 vi.mock("@tanstack/react-router", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@tanstack/react-router")>();
@@ -59,13 +63,17 @@ vi.mock("@/hooks/use-auth-session", () => ({
 }));
 vi.mock("@/hooks/use-needs-you-count", () => ({ useNeedsYouCount: () => 0 }));
 vi.mock("@/hooks/use-totp-enrollment", () => ({ useTotpEnrollment: () => ({ state: {} }) }));
-vi.mock("@/lib/route-session", () => ({ resolveRouteSession: async () => null }));
+vi.mock("@/lib/route-session", () => ({ resolveRouteSession: shell.resolveSession }));
 vi.mock("@/utils/orpc", () => ({
   orpc: {
     settings: {
       // Never answers: the 2FA probe stays pending.
       get: {
-        queryOptions: () => ({ queryKey: ["settings"], queryFn: () => new Promise(() => {}) }),
+        queryOptions: () => ({
+          queryKey: ["settings"],
+          queryFn: () =>
+            shell.probeForbidden ? Promise.reject({ code: "FORBIDDEN" }) : new Promise(() => {}),
+        }),
       },
     },
   },
@@ -73,7 +81,14 @@ vi.mock("@/utils/orpc", () => ({
 
 import { Route } from "./_auth";
 
-type Options = { component: ComponentType; pendingComponent: ComponentType };
+type Options = {
+  component: ComponentType;
+  pendingComponent: ComponentType;
+  beforeLoad: (context: {
+    params: { lang: string };
+    location: { pathname: string; href: string };
+  }) => Promise<unknown>;
+};
 const options = (Route as unknown as { options: Options }).options;
 
 /** Awaited: a first render that suspends (a module still loading) must be allowed to finish. */
@@ -90,6 +105,8 @@ async function mount(Component: ComponentType) {
 afterEach(() => {
   cleanup();
   shell.clientSession = null;
+  shell.probeForbidden = false;
+  shell.resolveSession.mockReset();
 });
 
 describe("/$lang/_auth loading states", () => {
@@ -115,5 +132,37 @@ describe("/$lang/_auth loading states", () => {
     await mount(options.pendingComponent);
     await waitFor(() => expect(document.querySelector('[data-app-nav="sidebar"]')).toBeTruthy());
     expect(document.querySelector("[data-page-skeleton]")).toBeTruthy();
+  });
+});
+
+describe("device login session gate", () => {
+  it.each(["/en-US/device", "/en-US/device/"])(
+    "returns a signed-out visitor to %s without carrying a supplied code",
+    async (pathname) => {
+      shell.resolveSession.mockResolvedValue({ status: "resolved", session: null });
+      await expect(
+        options.beforeLoad({
+          params: { lang: "en-US" },
+          location: { pathname, href: `${pathname}?user_code=BCDF-GHJK` },
+        }),
+      ).rejects.toMatchObject({
+        options: { to: "/$lang/login", search: { redirectTo: pathname } },
+      });
+    },
+  );
+  it("retains the required two-factor setup instead of rendering the device page", async () => {
+    shell.probeForbidden = true;
+    await mount(options.component);
+    expect(await screen.findByRole("heading", { name: "twoFactor.requiredTitle" })).toBeTruthy();
+    expect(document.querySelector('[data-testid="page"]')).toBeNull();
+  });
+  it("does not treat a session failure as signed out", async () => {
+    shell.resolveSession.mockResolvedValue({ status: "error" });
+    await expect(
+      options.beforeLoad({
+        params: { lang: "en-US" },
+        location: { pathname: "/en-US/device", href: "/en-US/device" },
+      }),
+    ).rejects.toThrow("Route session unavailable");
   });
 });

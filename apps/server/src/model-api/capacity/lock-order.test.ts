@@ -67,6 +67,9 @@ function productionSources(): Array<{ file: string; source: string }> {
 
 /** Files allowed to name an advisory-lock function, and why. */
 const ADVISORY_SITES: Record<string, string> = {
+  "packages/db/prisma/migrations/20261204221927_model_oauth_login/migration.sql":
+    "D: verification-only hardening snapshot names the unchanged fence locks and nonblocking residency try-lock; deploy executes only the additive schema/constraint delta.",
+
   "packages/auth/src/credential-setup-adapter.ts":
     "Standalone mailbox verification takes password-write then the existing owner/setup fence on one transaction/client before writes. Selective reset spends inherit the outer password-write lock and acquire owner once at consumption; bound verification only asserts that owner fence after writes. Shared slots reserve before checkout.",
   "packages/auth/src/password-write-lock.ts":
@@ -97,6 +100,11 @@ const ADVISORY_SITES: Record<string, string> = {
 
 /** Files allowed to name the fence protocol (function or setting), and why. */
 const FENCE_PROTOCOL_SITES: Record<string, string> = {
+  "packages/db/prisma/migrations/20261204221927_model_oauth_login/migration.sql":
+    "D: verification-only canonical snapshot names the fence protocol and bypass marker; the deploy delta sets neither.",
+  "packages/db/prisma/fixtures/20261112000000_upgrade_to_1_0_0.sql":
+    "D: upgrade preservation fixture uses the transaction-local bypass marker only in the disposable fixture transaction.",
+
   "packages/db/src/capacity-lock-order.ts":
     "acquireFences, the only caller of wsmp_acquire_fences; requireOwnerFences reads the held set.",
   "packages/db/prisma/schema-hardening.sql":
@@ -161,6 +169,9 @@ function findTableWrites(
  * fences, and must never also hold an H row.
  */
 const HOT_PATH_WRITERS: Record<string, string> = {
+  "packages/db/prisma/migrations/20261204221927_model_oauth_login/migration.sql":
+    "D: census sees the verification-only canonical snapshot; deploy runs no hot-path writes. db:validate alone reapplies it under its exclusive scratch-schema lock set.",
+
   "apps/server/src/model-api/cache-affinity-observers.ts":
     "H: observer receipts and leases; status authority commits separately before receipt CAS, no graph locks held with history/projection.",
   "apps/server/src/model-api/cache-affinity-maintenance.ts":
@@ -213,6 +224,15 @@ const HOT_PATH_WRITERS: Record<string, string> = {
  * per statement or in the provider account -> model order.
  */
 const GRAPH_WRITERS: Record<string, string> = {
+  "packages/db/prisma/migrations/20261204221927_model_oauth_login/migration.sql":
+    "D: adds OAuth/device schema and constraints, retaining the canonical hardening snapshot for catalog-equivalence verification; no management or H transaction.",
+  "packages/db/prisma/fixtures/20261112000000_upgrade_to_1_0_0.sql":
+    "D: synthetic upgrade-preservation API-key fixture with the bypass marker.",
+  "packages/auth/src/model-grant.ts":
+    "M: grant creation acquires all sorted pool/caller owner fences; revocation acquires only the caller owner fence before writes; issuance CAS touches only unfenced oauthIssuedAt and takes no subsequent fence or hot-path row.",
+  "packages/db/src/model-credentials.ts":
+    "M: called by the user archive/deletion transaction after its owner fences; tombstones model grants and deletes OAuth/device credentials, never H rows.",
+
   "apps/server/src/model-api/cache-affinity-generation.ts":
     "H status: bounded capacity generation then endpoint epoch; commits each before optional projection publication, no source/bucket lock overlaps",
   "apps/server/src/relay/registration.ts": "M: relay registration",
@@ -320,6 +340,9 @@ const SHARE_GUARDED_TABLES = [
  * reason. Key: `<relative file>:<table>.FOR SHARE`.
  */
 const REVIEWED_SHARE_LOCKS: Record<string, string> = {
+  "packages/db/prisma/migrations/20261204221927_model_oauth_login/migration.sql:user.FOR SHARE":
+    "D: verification snapshot of the unchanged session-insert trigger. User SHARE reads precede session insertion; no fence or graph row is acquired afterwards. Recreated only by db:validate in the scratch schema.",
+
   "apps/server/src/model-api/local-send.ts:pool_member.FOR SHARE":
     "Taken after sorted owner and target-policy fences and device/endpoint/model rows, before sorted account rows. Serializes operational instance gates and health; this transaction acquires no hot-path or later fences.",
   "apps/server/src/model-api/local-send.ts:pool.FOR SHARE":

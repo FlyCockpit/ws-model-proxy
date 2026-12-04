@@ -140,6 +140,16 @@ describe("model-name aliases", () => {
     expect(db.modelAlias.upsert).not.toHaveBeenCalled();
   });
 
+  it("rejects an OAuth grant id as a per-key alias target", async () => {
+    db.apiKey.findFirst.mockImplementation(async (args) =>
+      args?.where?.kind === "KEY" ? null : ({ scope: "ALL_POOLS", Pools: [] } as never),
+    );
+    expect(
+      await reasonOf(client().set({ name: "gpt-4o", poolId: "pool-own", apiKeyId: "oauth-grant" })),
+    ).toBe("NOT_FOUND");
+    expect(db.modelAlias.upsert).not.toHaveBeenCalled();
+  });
+
   it("refuses a name that is a callable ID, a key it cannot use, and past the limit", async () => {
     db.pool.findFirst.mockResolvedValueOnce({ userId: OWNER, User: ACTIVE } as never);
     expect(await reasonOf(client().set({ name: "me/chat", poolId: "pool-own" }))).toBe(
@@ -161,6 +171,7 @@ describe("model-name aliases", () => {
         where: {
           id: "key-x",
           userId: OWNER,
+          kind: "KEY",
           revokedAt: null,
           OR: [{ expiresAt: null }, { expiresAt: { gt: expect.any(Date) } }],
         },

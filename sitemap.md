@@ -23,7 +23,7 @@ and `/llms.txt` (the locale root); auth and MCP routes are intentionally exclude
 | `/{lang}/forgot-password` | Request a password-reset link by email (signed-out only; reset needs SMTP, otherwise the page says so). Always answers "if an account exists, we sent a link". |
 | `/{lang}/reset-password` | Landing page for the emailed reset link (`?token=` or `?error=INVALID_TOKEN`): new password and confirmation, invalid/expired link offers a new one; success goes to sign in and signs the account out everywhere. |
 | `/{lang}/mcp-login` | Agent sign-in for OAuth (feature-gated by `WMP_MCP_ENABLED`; not in SEO). |
-| `/{lang}/mcp-consent` | Agent consent: required read, optional fine scopes within the OAuth ceiling, all owned nodes or a selected list, and the client's redirect host (feature-gated; not in SEO). |
+| `/{lang}/mcp-consent` | OAuth consent: Cockpit Code gets model-only pool/expiry approval; MCP clients get required read, optional fine scopes within the OAuth ceiling, all owned nodes or a selected list, and the client's redirect host (feature-gated; not in SEO). |
 
 ## Authenticated Routes
 
@@ -32,6 +32,7 @@ All require an active session (`_auth` layout).
 | Path | Description |
 |------|-------------|
 | `/{lang}/welcome` | Get started stepper (`?step=node\|runtime\|pool\|agent\|apiKey`, each skippable): add a node (enrollment one-liner with countdown, New code, node turns green when it connects), your runtimes (New runtime from a preset or an always-on runtime), create a pool from a served model (callable ID), connect an agent (MCP URL, OAuth, agent token, first prompt), create an API key (base URL, curl). A first sign-in lands here from the Overview; Skip setup / Finish end getting started. |
+| `/{lang}/device` | Device login: type a code (never prefilled from the URL), review Cockpit Code and its self-reported machine, model-only access, pools and expiry, then approve or deny. Sign-in and required 2FA return here. |
 | `/{lang}/overview` | KPIs (requests, errors, p95, TTFT, queue wait, cloud share; agent tests excluded), Needs-you list, nodes strip, pool cards with sparklines, getting-started checklist (each item opens its Welcome step) until done. |
 | `/{lang}/models` | Every callable ID you may use (own pools and pools shared with you with can use): `owner/pool` and, where cloud mode covers you, `owner/pool:external`; type, status, base URL, copy buttons and snippets. |
 | `/{lang}/test` | Test a callable ID or one of your served models directly (web only): chat, embeddings, transcription, live speech-to-text mic panel. `?target=` preselects a callable ID or `runtime:<runtimeId>:<model>` (the Models page's Test links). |
@@ -56,6 +57,7 @@ All require an active session (`_auth` layout).
 | `/{lang}/providers` | Provider accounts with this month's spend against the monthly cap, health; add account. |
 | `/{lang}/providers/{accountId}` | Key (replace/revoke), models (enable, type, pricing), monthly cap, data collection, usage. |
 | `/{lang}/access` | Redirects to `/{lang}/access/api-keys`. |
+| `/{lang}/access/apps` | Connected model-API apps: client, self-reported machine, pools, dates and confirmed revocation; empty state has Cockpit Code login commands and instance copy buttons. |
 | `/{lang}/access/api-keys` | API keys (all pools or selected pools), expiry, base URL and example. |
 | `/{lang}/access/agents` | MCP URL, OAuth connections (edit access: permissions and allowed nodes, disconnect), agent tokens (permissions, allowed nodes, expiry; edit access). |
 | `/{lang}/access/shares` | Shares you made and shares you received; your own-key choice for shared pools; share a pool or a runtime definition by e-mail (a direct share only to a verified mailbox, otherwise an invite link shown once without SMTP); runtime definitions you share; pending pool and runtime invites (resend, withdraw). |
@@ -75,7 +77,7 @@ Gated by the `admin` layout; non-admins see a 404.
 | `/{lang}/admin` | Admin overview. |
 | `/{lang}/admin/users` | Invite, role, archive, remove. |
 | `/{lang}/admin/observability` | Every node, runtime, pool and the request log across accounts. |
-| `/{lang}/admin/settings` | Sign-up, forced 2FA, media retention and attachment cap. |
+| `/{lang}/admin/settings` | Sign-up, forced 2FA, Device login (browser login keeps working when off), media retention and attachment cap. |
 
 ## Removed (no redirects)
 
@@ -83,7 +85,7 @@ Gated by the `admin` layout; non-admins see a 404.
 `/dashboard/terminals`, `/dashboard/cli-tokens`, `/dashboard/api-tokens`,
 `/dashboard/cloud-providers`, `/dashboard/pools/**` (incl. `new`, `fallback`, `limits`,
 `settings`), `/dashboard/runtimes`, `/dashboard/request-log`, `/settings/mcp`, `/admin/devices`,
-`/device` (device login is gone).
+the former standalone CLI device flow (the current `/device` is model-API login only).
 
 ## Navigation
 
@@ -93,7 +95,7 @@ Gated by the `admin` layout; non-admins see a 404.
 - Mobile: the existing `BottomNav` with Overview · Models · Pools · Runtimes · More (sheet with the
   rest, Needs-you badge on More).
 
-45 pages: 8 public (plus the `/` redirect), 33 signed-in (plus the `/access` redirect), 4 admin.
+47 pages: 8 public (plus the `/` redirect), 35 signed-in (plus the `/access` redirect), 4 admin.
 
 
 ## Notes

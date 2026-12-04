@@ -5,6 +5,25 @@ style. See [release notes](docs/release-notes/) for the 0.4.x history.
 
 ## [Unreleased]
 
+### Added
+
+- Cockpit Code model-API login: browser and device approval with pool and expiry
+  choices, Connected apps with confirmed revocation, and an admin Device login
+  switch. Approval identifies the self-reported machine and model-only access.
+  Model-login discovery, token lifetimes and security are documented in
+  [Model API login](docs/model-api-login.md). The `/device` page calls the device flow
+  "login with a code" and the computer a "machine", matching the app's vocabulary.
+- OAuth revocation (RFC 7009) answers `200` for an unknown token or another client's token after
+  authenticating the client; a token is never revoked through another client's id.
+
+### Changed
+
+- OAuth requests that repeat a protocol parameter (`client_id`, `scope`, `resource`, …) or pad
+  one with spaces are refused with `invalid_request`, and an authorize or device request must
+  name exactly one resource. MCP refresh tokens issued before this release with more than one
+  resource (an unusual shape) are refused once with `invalid_grant`: those MCP clients log in
+  again.
+
 ### Security
 
 - The CLI's keyed file ETags use the maintained `hmac` crate (HMAC-SHA256, already in the lockfile

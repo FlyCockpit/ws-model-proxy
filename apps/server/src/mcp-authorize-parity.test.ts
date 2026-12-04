@@ -381,19 +381,16 @@ describe("MCP authorize boundary parity with the installed handler", () => {
     expect(await res.json()).toMatchObject({ error: "invalid_target" });
   });
 
-  it("repeated form resource keys: canonical LAST → forwarded, login redirect carries canonical only", async () => {
+  it("repeated form resource keys: canonical LAST → LOCAL invalid_target", async () => {
     const { app } = buildApp();
     const res = await app.request(`${BASE}${AUTHORIZE}`, {
       method: "POST",
       headers: { "content-type": FORM, origin: BASE },
       body: `scope=mcp:read&resource=${encodeURIComponent("https://foreign.example.com/mcp")}&resource=${encodeURIComponent(CANONICAL)}&${new URLSearchParams(oauthParams)}`,
     });
-    expect(res.status).toBe(302);
-    const location = new URL(res.headers.get("location")!, BASE);
-    expect(location.pathname).toContain("/mcp-login");
-    const query = location.searchParams;
-    expect(query.get("scope")).toBe("mcp:read");
-    expect(query.getAll("resource")).toEqual([CANONICAL]);
+    expect(res.status).toBe(400);
+    expect(res.headers.get("location")).toBeNull();
+    expect(await res.json()).toMatchObject({ error: "invalid_target" });
   });
 
   it("space-delimited resource value (`R R`) → LOCAL invalid_target (no space-split union at authorize)", async () => {
@@ -408,7 +405,7 @@ describe("MCP authorize boundary parity with the installed handler", () => {
     expect(await res.json()).toMatchObject({ error: "invalid_target" });
   });
 
-  it("GET duplicate scope → FORWARDED; downstream redirects invalid_request", async () => {
+  it("GET duplicate scope → LOCAL non-redirecting invalid_request", async () => {
     const { app } = buildApp();
     const query = new URLSearchParams({
       ...oauthParams,
@@ -417,25 +414,49 @@ describe("MCP authorize boundary parity with the installed handler", () => {
     });
     query.append("scope", "mcp:pools");
     const res = await app.request(`${BASE}${AUTHORIZE}?${query.toString()}`);
-    expect(res.status).toBe(302);
-    const location = new URL(res.headers.get("location")!, BASE);
-    expect(location.searchParams.get("error")).toBe("invalid_request");
+    expect(res.status).toBe(400);
+    expect(res.headers.get("location")).toBeNull();
+    expect(await res.json()).toMatchObject({ error: "invalid_request" });
   });
 
-  it("GET duplicate resource (array incl. canonical) → FORWARDED (downstream per-client enforcement owns it)", async () => {
+  it.each(["GET", "POST"])(
+    "%s repeated client_id cannot reach authorize under another client",
+    async (method) => {
+      const { app } = buildApp();
+      const params = new URLSearchParams({
+        ...oauthParams,
+        scope: "models:invoke offline_access",
+        resource: `${BASE}/v1`,
+        wsmp_login_id: "attacker",
+        prompt: "none",
+      });
+      params.set("client_id", "other");
+      params.append("client_id", "cockpit-code");
+      const response = await app.request(
+        method === "GET" ? `${BASE}${AUTHORIZE}?${params}` : `${BASE}${AUTHORIZE}`,
+        {
+          method,
+          ...(method === "POST"
+            ? { headers: { "content-type": FORM, origin: BASE }, body: params }
+            : {}),
+        },
+      );
+      expect(response.status).toBe(400);
+      expect(response.headers.get("location")).toBeNull();
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      expect(await response.json()).toMatchObject({ error: "invalid_request" });
+    },
+  );
+
+  it("GET duplicate resource (array incl. canonical) → LOCAL invalid_target", async () => {
     const { app } = buildApp();
     const query = new URLSearchParams({ ...oauthParams, scope: "mcp:read" });
     query.append("resource", "https://foreign.example.com/mcp");
     query.append("resource", CANONICAL);
     const res = await app.request(`${BASE}${AUTHORIZE}?${query.toString()}`);
-    expect(res.status).toBe(302);
-    const location = new URL(res.headers.get("location")!, BASE);
-    // Forwarded past the boundary: downstream per-client resource
-    // enforcement answers via the VALIDATED client redirect_uri (the client
-    // is linked to the canonical resource only, so the foreign member of the
-    // array is rejected there) — NOT a local guard 400.
-    expect(location.origin + location.pathname).toBe(CALLBACK);
-    expect(location.searchParams.get("error")).toBe("invalid_target");
+    expect(res.status).toBe(400);
+    expect(res.headers.get("location")).toBeNull();
+    expect(await res.json()).toMatchObject({ error: "invalid_target" });
   });
 
   it("multipart/form-data and pure application/json authorize POSTs → FORWARDED, downstream 415", async () => {

@@ -3,6 +3,8 @@ import {
   invalidateForceTwoFactorPolicyCache,
   isForceTwoFactorRequired,
 } from "@ws-model-proxy/auth/force-two-factor-policy";
+import { deviceLoginEnabled } from "@ws-model-proxy/auth/model-grant";
+import { DEVICE_LOGIN_SETTING } from "@ws-model-proxy/auth/model-login-config";
 import {
   getRuntimeSignupEnabled,
   SIGNUP_ENABLED_SETTING_KEY,
@@ -35,6 +37,7 @@ async function readServerSettings() {
   });
   const byKey = new Map(rows.map((row) => [row.key, row.value]));
   return {
+    deviceLoginEnabled: await deviceLoginEnabled(),
     signupEnabled: await getRuntimeSignupEnabled(),
     forceTwoFactor: await isForceTwoFactorRequired(),
     mediaAssetTtlHours: clampMediaAssetTtlHours(
@@ -62,6 +65,8 @@ export const adminSettingsRouter = {
         message: "You must enable 2FA for your own account before requiring it for others",
       });
     }
+    if (input.deviceLoginEnabled !== undefined)
+      await writeSetting(DEVICE_LOGIN_SETTING, String(input.deviceLoginEnabled));
     if (input.signupEnabled !== undefined) {
       await writeSetting(SIGNUP_ENABLED_SETTING_KEY, String(input.signupEnabled));
     }

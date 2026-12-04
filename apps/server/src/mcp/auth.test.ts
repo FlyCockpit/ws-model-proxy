@@ -312,9 +312,11 @@ describe("createMcpRequestHandler — signed JWT scope transition (real verifier
   it.each([
     { scope: "mcp:read mcp:write", status: 401, legacy: true },
     { scope: "mcp:write", status: 401, legacy: true },
+    { scope: "mcp:read models:invoke", status: 401, legacy: false },
+    { scope: "models:invoke offline_access", status: 401, legacy: false, audience: `${BASE}/v1` },
     { scope: `mcp:read ${MCP_FINE_SCOPES.join(" ")}`, status: 200, legacy: false },
     { scope: "mcp:files", status: 403, legacy: false },
-  ])("signed $scope → $status", async ({ scope, status, legacy }) => {
+  ])("signed $scope → $status", async ({ scope, status, legacy, audience }) => {
     const actual = await vi.importActual<typeof import("@better-auth/mcp")>("@better-auth/mcp");
     vi.mocked(requireMcpAuth).mockImplementationOnce(actual.requireMcpAuth);
     const fetchSpy = vi
@@ -327,6 +329,7 @@ describe("createMcpRequestHandler — signed JWT scope transition (real verifier
         { alg: "ES256", kid: "scope-transition" },
         {
           ...validClaims(),
+          ...(audience ? { aud: audience } : {}),
           azp: CLIENT_ID,
           scope,
           exp: Math.floor(Date.now() / 1000) + 300,

@@ -1,5 +1,10 @@
 // ───────────────────────────── Access ─────────────────────────────
 
+enum ApiKeyKind {
+  KEY
+  OAUTH
+}
+
 enum ApiKeyScope {
   /// Every pool the user owns or has a share of, now and later.
   ALL_POOLS
@@ -9,16 +14,22 @@ enum ApiKeyScope {
 
 /// Caller credential for /v1. Pools only (D1); no cloud flag (callers opt in with `:external`).
 model ApiKey {
-  id           String      @id @default(cuid(2))
-  createdAt    DateTime    @default(now())
-  userId       String
-  name         String
-  scope        ApiKeyScope @default(ALL_POOLS)
-  lookupPrefix String      @unique
-  secretDigest String      @unique
-  lastUsedAt   DateTime?
-  revokedAt    DateTime?
-  expiresAt    DateTime?
+  id            String      @id @default(cuid(2))
+  createdAt     DateTime    @default(now())
+  userId        String
+  name          String
+  scope         ApiKeyScope @default(ALL_POOLS)
+  kind          ApiKeyKind  @default(KEY)
+  lookupPrefix  String?     @unique
+  secretDigest  String?     @unique
+  oauthClientId String?
+  oauthScopes   String[]    @default([])
+  machineName   String?     @db.VarChar(64)
+  oauthBinding  String?     @unique
+  oauthIssuedAt DateTime?
+  lastUsedAt    DateTime?
+  revokedAt     DateTime?
+  expiresAt     DateTime?
 
   User    User         @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Cascade)
   Pools   ApiKeyPool[]

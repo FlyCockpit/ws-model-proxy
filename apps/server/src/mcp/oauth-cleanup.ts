@@ -1,3 +1,5 @@
+import { modelRevocationMarkerId, revokeModelGrant } from "@ws-model-proxy/auth/model-grant";
+import { MODEL_CLIENT_ID } from "@ws-model-proxy/auth/model-login-config";
 /**
  * OAuth retention and cleanup (Phase 8, Part J).
  *
@@ -118,7 +120,13 @@ import { env } from "@ws-model-proxy/env/server";
 /** The one shared fenced client's delegates this sweep touches. */
 type OAuthCleanupPrisma = Pick<
   typeof prisma,
-  "oauthAccessToken" | "oauthRefreshToken" | "oauthClient" | "oauthClientAssertion" | "verification"
+  | "oauthAccessToken"
+  | "oauthRefreshToken"
+  | "oauthClient"
+  | "oauthClientAssertion"
+  | "verification"
+  | "deviceCode"
+  | "apiKey"
 >;
 
 // ---------------------------------------------------------------------------
@@ -314,6 +322,7 @@ export function inspectExpiredAuthorizationCode(
 
 /** Per-phase removal counts (returned for logging/tests). */
 export interface OAuthCleanupCounts {
+  deviceCodes: number;
   accessTokens: number;
   refreshTokens: number;
   clientAssertions: number;
@@ -412,6 +421,12 @@ export async function sweepExpiredOAuthArtifacts({
     now.getTime() - OAUTH_UNCLAIMED_DYNAMIC_CLIENT_RETENTION_MS,
   );
 
+  const deviceCodes = await deleteBatched(
+    (where, take) => client.deviceCode.findMany({ where, select: { id: true }, take }),
+    (where, ids) => client.deviceCode.deleteMany({ where: { ...where, id: { in: ids } } }),
+    { expiresAt: { lte: graceCutoff } },
+  );
+
   const accessTokens = await deleteBatched(
     (where, take) => client.oauthAccessToken.findMany({ where, select: { id: true }, take }),
     (where, ids) => client.oauthAccessToken.deleteMany({ where: { ...where, id: { in: ids } } }),
@@ -442,6 +457,61 @@ export async function sweepExpiredOAuthArtifacts({
     },
   );
 
+  // Issuance stamps oauthIssuedAt before the provider saves tokens. Use the
+  // existing audit grace to keep in-flight issuance out of recovery unless
+  // replay explicitly requested revocation. Keyset pagination also advances
+  // past grants that still have a live token.
+  let lastGrantId: string | undefined;
+  while (!isDbShutdownFenceArmed()) {
+    const grants = await client.apiKey.findMany({
+      where: {
+        kind: "OAUTH",
+        oauthClientId: MODEL_CLIENT_ID,
+        oauthIssuedAt: { not: null },
+        revokedAt: null,
+        ...(lastGrantId ? { id: { gt: lastGrantId } } : {}),
+      },
+      select: { id: true, userId: true, oauthBinding: true, oauthIssuedAt: true },
+      orderBy: { id: "asc" },
+      take: OAUTH_CLEANUP_BATCH,
+    });
+    for (const grant of grants) {
+      if (isDbShutdownFenceArmed()) break;
+      try {
+        if (!grant.oauthBinding) continue;
+        const pending = await client.verification.findUnique({
+          where: { id: modelRevocationMarkerId(grant.oauthBinding) },
+          select: { id: true },
+        });
+        if (pending) {
+          await revokeModelGrant(grant.id, grant.userId);
+          continue;
+        }
+        if (!grant.oauthIssuedAt || grant.oauthIssuedAt > graceCutoff) continue;
+        const referenceId = grant.oauthBinding.startsWith("consent:")
+          ? grant.oauthBinding.slice(8)
+          : grant.oauthBinding;
+        const live = await client.oauthRefreshToken.findFirst({
+          where: {
+            clientId: MODEL_CLIENT_ID,
+            userId: grant.userId,
+            referenceId,
+            expiresAt: { gt: now },
+            OR: [{ revoked: null }, { rotationReplayExpiresAt: { gt: now } }],
+          },
+          select: { id: true },
+        });
+        // Healthy grants cost no transaction. Revocation repeats this check
+        // under the owner fence to protect a concurrent rotation/issuance.
+        if (!live) await revokeModelGrant(grant.id, grant.userId, { ifNoLiveRefreshAt: now });
+      } catch {
+        console.error("[oauth-cleanup] model grant revocation failed");
+      }
+    }
+    if (grants.length < OAUTH_CLEANUP_BATCH) break;
+    lastGrantId = grants[grants.length - 1]!.id;
+  }
+
   const clientAssertions = await deleteBatched(
     (where, take) => client.oauthClientAssertion.findMany({ where, select: { id: true }, take }),
     (where, ids) =>
@@ -457,6 +527,7 @@ export async function sweepExpiredOAuthArtifacts({
     (where, take) => client.oauthClient.findMany({ where, select: { id: true }, take }),
     (where, ids) => client.oauthClient.deleteMany({ where: { ...where, id: { in: ids } } }),
     {
+      clientId: { not: MODEL_CLIENT_ID },
       clientDiscoveryId: null,
       userId: null,
       referenceId: null,
@@ -557,6 +628,7 @@ export async function sweepExpiredOAuthArtifacts({
   }
 
   return {
+    deviceCodes,
     accessTokens,
     refreshTokens,
     clientAssertions,
@@ -612,6 +684,7 @@ export function startOauthCleanup({
     try {
       const counts = await sweep();
       const total =
+        counts.deviceCodes +
         counts.accessTokens +
         counts.refreshTokens +
         counts.clientAssertions +

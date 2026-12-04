@@ -27,6 +27,21 @@ function AccessLayout() {
       ),
     },
     {
+      key: "apps",
+      labelKey: "dashboard:tabs.access.apps",
+      render: (className, activeClassName, children) => (
+        <Link
+          to="/$lang/access/apps"
+          params={{ lang }}
+          activeOptions={{ exact: false }}
+          className={className}
+          activeProps={{ className: activeClassName }}
+        >
+          {children}
+        </Link>
+      ),
+    },
+    {
       key: "agents",
       labelKey: "dashboard:tabs.access.agents",
       render: (className, activeClassName, children) => (

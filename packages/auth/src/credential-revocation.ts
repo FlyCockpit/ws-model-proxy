@@ -83,6 +83,9 @@ export async function revokeUserCredentials(
         data: { revoked: now },
       });
       await tx.oauthConsent.deleteMany({ where: { userId } });
+      await tx.oauthAccessToken.deleteMany({ where: { userId, clientId: "cockpit-code" } });
+      await tx.oauthRefreshToken.deleteMany({ where: { userId, clientId: "cockpit-code" } });
+      await tx.deviceCode.deleteMany({ where: { userId } });
     });
     // Reuse the ban announcement to end this user's open streams and relay work.
     // This announces lost access only; it does not ban the user.

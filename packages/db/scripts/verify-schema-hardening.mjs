@@ -18,6 +18,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { readSection, upgradeHardening } from "../../../scripts/db/generate-initial-migrations.mjs";
+import { diffCatalogs, readSchemaCatalog } from "../../../scripts/db/lib/baseline.mjs";
 import { hardeningSqlBody } from "./hardening-sql.mjs";
 import { currentBlock, registryChecksSql } from "./registry-checks.mjs";
 
@@ -439,7 +440,16 @@ try {
       FROM provider_model WHERE id = 'upgrade-array'`,
     true,
   );
+  // The deploy delta must already install every invariant. Reapplying the
+  // canonical snapshot may repair data, but must not create/change catalog
+  // objects that the migrations omitted.
+  const deployedCatalog = await readSchemaCatalog(client, schema);
   await reapplyHardening();
+  const hardeningDelta = diffCatalogs(deployedCatalog, await readSchemaCatalog(client, schema));
+  if (hardeningDelta.missing.length || hardeningDelta.unexpected.length)
+    throw new Error(
+      `Migrations do not install the canonical hardening: ${JSON.stringify(hardeningDelta)}`,
+    );
 
   await expectValue(
     "reapplying leaves upgraded runs unchanged",
@@ -1512,6 +1522,13 @@ try {
     "api_key_pool_access",
     `INSERT INTO api_key_pool ("apiKeyId", "poolId") VALUES ('key-b', 'pool-stt')`,
     "23514",
+  );
+
+  await expectFailure(
+    "api_key_kind_shape refuses SQL NULL scopes on a KEY",
+    `UPDATE api_key SET "oauthScopes" = NULL WHERE id = 'key-b'`,
+    "23514",
+    /api_key_kind_shape/,
   );
 
   // ── fences (writer class M) ──

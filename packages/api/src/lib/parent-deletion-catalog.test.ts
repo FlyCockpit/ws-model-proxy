@@ -83,6 +83,7 @@ const history = new Set(Object.keys(HISTORY_DRAIN_EDGES));
 const GRAPH_TABLES: Record<string, string> = {
   user: "the root",
   session: "browser sessions (expiry sweep)",
+  device_code: "short-lived device requests (10-minute expiry and OAuth cleanup)",
   account: "sign-in methods",
   two_factor: "one per user",
   oauth_client: "registered OAuth clients",

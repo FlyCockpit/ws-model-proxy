@@ -25,6 +25,7 @@ import {
   type AgentAccessNarrowedEvent,
   onMcpGrantAccessNarrowed,
 } from "@ws-model-proxy/auth/mcp-grant-access";
+import { deviceLoginEnabled, onModelGrantRevoked } from "@ws-model-proxy/auth/model-grant";
 import { handlePasswordAuthRequest } from "@ws-model-proxy/auth/password-auth-handler";
 import {
   createPasswordResetRequestHandler,
@@ -52,6 +53,7 @@ import {
 import { betterAuthAdminGate } from "./better-auth-admin-gate.js";
 import { resolveClientIp, withResolvedClientIp } from "./client-ip.js";
 import { CORS_ALLOW_HEADERS, CORS_EXPOSE_HEADERS } from "./cors-headers.js";
+import { limitDeviceLogin } from "./device-login-rate-limit.js";
 import {
   EMAIL_RECIPIENT_PATHS,
   emailRecipientLimit,
@@ -79,6 +81,7 @@ import {
 } from "./mcp-oauth-rate-limit.js";
 import {
   createMcpOauthFlagGate,
+  deviceLoginBoundary,
   isMcpOauthRateLimitedRequest,
   MCP_OAUTH_AUTHORIZE_PATH,
   MCP_OAUTH_CONSENT_PATH,
@@ -130,6 +133,10 @@ import {
 } from "./model-api/realtime/websocket.js";
 import { createModelApiRoutes } from "./model-api/routes.js";
 import { transcriptionContentLengthGuard } from "./model-api/transcription-body-guard.js";
+import {
+  createModelLoginDiscoveryHandler,
+  MODEL_LOGIN_DISCOVERY_PATH,
+} from "./model-login-discovery.js";
 import { nodeEventHub } from "./node-events/hub.js";
 import { createNodeEventsHandler, NODE_EVENTS_PATH } from "./node-events/route.js";
 import { registerNodeHttpRoutes } from "./node-http.js";
@@ -336,6 +343,9 @@ const endNarrowedCredentialWork = (event: AgentAccessNarrowedEvent): Promise<voi
     },
   });
 onMcpGrantAccessNarrowed(endNarrowedCredentialWork);
+onModelGrantRevoked(async (event) => {
+  await contextServices(null).onAccessRevoked?.({ kind: "api_key", ...event });
+});
 
 /**
  * The server hooks procedures may call (packages/api `ContextServices`).
@@ -348,6 +358,12 @@ function contextServices(request: HonoContext | null): ContextServices {
   return {
     // Public invite lookups are charged to the caller's address (like sign-in).
     ...(request ? { limitInviteLookup: () => consumeInviteLookup(resolveClientIp(request)) } : {}),
+    ...(request
+      ? {
+          limitDeviceLogin: (userId: string, code: string, failed: boolean) =>
+            limitDeviceLogin(resolveClientIp(request), userId, code, failed),
+        }
+      : {}),
     limitInviteAccept: (userId: string) => consumeInviteAccept(userId),
     onPoolRoutingRulesChanged: (poolId: string) =>
       relaySessionManager.onPoolRoutingRulesChanged(poolId),
@@ -393,6 +409,16 @@ export async function createApp(options: CreateAppOptions = {}) {
   // chain, so secureHeaders never overwrites these. See media/routes.ts.
   app.get("/media/:id", createMediaGetHandler());
 
+  app.all(
+    MODEL_LOGIN_DISCOVERY_PATH,
+    createModelLoginDiscoveryHandler({
+      origin: env.BETTER_AUTH_URL,
+      oauthEnabled: env.WMP_MCP_ENABLED,
+      deviceEnabled: () => deviceLoginEnabled(),
+    }),
+  );
+  app.use("/api/auth/*", deviceLoginBoundary);
+
   // Secure-headers — sets a battery of security headers (X-Content-Type-Options,
   // X-Frame-Options, Strict-Transport-Security, etc.) on every response, plus
   // the raw-asset `sandbox` CSP override. Ordering between the two is load-bearing and
@@ -411,6 +437,11 @@ export async function createApp(options: CreateAppOptions = {}) {
   // this static bootstrap can't carry a per-request nonce, so it uses a hash.
   const themeInitCspHash = `'sha256-${createHash("sha256").update(THEME_INIT_SCRIPT).digest("base64")}'`;
   mountSecurityHeaders(app, { cspConnectSrc, themeInitCspHash });
+
+  app.use("/v1/*", async (c, next) => {
+    await next();
+    if (c.res.status === 401) c.header("www-authenticate", 'Bearer error="invalid_token"');
+  });
 
   // Harness-facing media upload (bearer model-token auth — the SAME auth posture
   // as the rest of /v1: no cookies, no CSRF, no browser CORS). Mounted with its
@@ -1000,6 +1031,14 @@ export async function createApp(options: CreateAppOptions = {}) {
   // before any redirected protocol error. Flag-off: untouched pass-through.
   // Mounted immediately before the auth handler.
   app.use("/api/auth/oauth2/authorize", mcpAuthorizeScopeGuard);
+  app.use(
+    "/api/auth/device/code",
+    onMcpOauthRoute(
+      "POST",
+      "/api/auth/device/code",
+      mcpOauthBodyCap(MCP_OAUTH_TOKEN_MAX_BODY_BYTES),
+    ),
+  );
 
   // Better Auth sees only the client IP resolved from TRUST_PROXY_HOPS, never
   // a raw client-supplied X-Forwarded-For (it keys its own limiter on it).

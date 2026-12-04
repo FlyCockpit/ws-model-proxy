@@ -152,7 +152,15 @@ An in-place drop, rename or type change in `migration.sql`, or unreadable SQL no
 
 ## The hardening
 
-`packages/db/prisma/schema-hardening.sql` is the readable reference of the database invariants, and the file the tests and code comments cite. The newest migration with a `-- section hardening` block must hold exactly its body (the LOCK statement wrapped in a retry loop, below); `pnpm db:validate` (`packages/db/scripts/verify-schema-hardening.mjs`) fails otherwise, and with `SCHEMA_VALIDATION_DATABASE_URL` it applies the migrations into a throwaway schema and exercises every object. Today that migration is `20261112000000_upgrade_to_1_0_0`. After 1.0.0 ships, a hardening change is a new migration (`pnpm db:migrate <name> --empty`) holding the whole new body in a `-- section hardening` block; the body is idempotent, as the former deploy hardening was.
+`packages/db/prisma/schema-hardening.sql` is the readable reference of the database invariants, and the file the tests and code comments cite. The newest migration with a `-- section hardening` block must hold exactly its body (the LOCK statement wrapped in a retry loop, below); `pnpm db:validate` (`packages/db/scripts/verify-schema-hardening.mjs`) fails otherwise, and with `SCHEMA_VALIDATION_DATABASE_URL` it applies the migrations into a throwaway schema and exercises every object. Today that migration is `20261204221927_model_oauth_login` (a verification snapshot with an additive deploy delta). After 1.0.0 ships, a hardening change is a new migration (`pnpm db:migrate <name> --empty`) holding the whole new body in a `-- section hardening` block; the body is idempotent, as the former deploy hardening was.
+
+When a change only adds constraints, the migration can apply that explicit, analyzable delta
+and carry the complete `-- section hardening` snapshot inside a SQL block comment. Label the
+snapshot as verification-only: deploy executes the delta, while `db:validate` checks the snapshot
+against `schema-hardening.sql`, compares the deployed catalog with the reapplied snapshot, and
+exercises its invariants. A missing or changed function, trigger or constraint fails that catalog
+comparison. This avoids redeclaring unchanged release functions and triggers just to add a new
+constraint; it does not attest opaque SQL as safe.
 
 The hardening takes every table it touches in one up-front `LOCK TABLE … NOWAIT` (DL-1, `packages/db/src/capacity-lock-order.ts`), so it never waits on a lock while holding one. In a migration that statement is retried in a subtransaction loop (`upgradeHardening` in `scripts/db/generate-initial-migrations.mjs`): a busy table rolls back the attempt with whatever it had locked, sleeps briefly, and tries again, for about 30 s within the 60 s statement timeout.
 

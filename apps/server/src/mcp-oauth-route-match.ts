@@ -22,6 +22,7 @@ import type { Context, MiddlewareHandler } from "hono";
 
 /** Exact method+path pairs handled by the MCP OAuth limiters (Phase 3). */
 export const MCP_OAUTH_RATE_LIMITED_ROUTES = [
+  ["POST", "/api/auth/device/code"],
   ["GET", "/api/auth/oauth2/authorize"],
   ["POST", "/api/auth/oauth2/authorize"],
   ["POST", "/api/auth/oauth2/consent"],
@@ -112,7 +113,12 @@ export function onMcpOauthRoute(
  * keeps stock handling (general limiter + the provider's own 404).
  */
 export function isMcpOauthRawPath(rawPathname: string): boolean {
-  return rawPathname === MCP_OAUTH_JWKS_PATH || rawPathname.startsWith(MCP_OAUTH_PATH_PREFIX);
+  return (
+    rawPathname === "/api/auth/device" ||
+    rawPathname.startsWith("/api/auth/device/") ||
+    rawPathname === MCP_OAUTH_JWKS_PATH ||
+    rawPathname.startsWith(MCP_OAUTH_PATH_PREFIX)
+  );
 }
 
 /**
@@ -136,3 +142,14 @@ export function createMcpOauthFlagGate({ enabled }: { enabled: () => boolean }):
     return next();
   };
 }
+
+/** First-party session device endpoints are reserved; only OAuth code creation is exposed. */
+export const deviceLoginBoundary: MiddlewareHandler = async (c, next) => {
+  const path = mcpOauthRawPath(c);
+  if (
+    (path === "/api/auth/device" || path.startsWith("/api/auth/device/")) &&
+    path !== "/api/auth/device/code"
+  )
+    return c.notFound();
+  return next();
+};

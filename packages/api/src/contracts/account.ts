@@ -389,6 +389,7 @@ export const adminObservabilityContract = {
 
 export const serverSettingsSchema = z
   .object({
+    deviceLoginEnabled: z.boolean(),
     signupEnabled: z.boolean(),
     forceTwoFactor: z.boolean(),
     mediaAssetTtlHours: z.number().int().min(1).max(168),

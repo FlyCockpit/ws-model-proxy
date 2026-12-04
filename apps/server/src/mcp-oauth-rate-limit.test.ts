@@ -72,6 +72,11 @@ beforeEach(() => {
 
 describe("isMcpOauthRateLimited — exact method+path allowlist", () => {
   const cases: Array<[string, string, boolean]> = [
+    ["POST", "/api/auth/device/code", true],
+    ["GET", "/api/auth/device/code", false],
+    ["POST", "/api/auth/device/token", false],
+    ["POST", "/api/auth/device/code/", false],
+    ["POST", "/api/auth/%64evice/code", false],
     ["GET", "/api/auth/oauth2/authorize", true],
     ["POST", "/api/auth/oauth2/authorize", true],
     ["POST", "/api/auth/oauth2/consent", true],
@@ -366,5 +371,22 @@ describe("isMcpOauthRawPath — flag-off 404 gate applicability (Phase 9, invari
     ]) {
       expect(isMcpOauthRawPath(path), path).toBe(false);
     }
+  });
+});
+
+describe("device code creation limit", () => {
+  it("allows ten requests per ten minutes per IP with a protocol-shaped 429", async () => {
+    mockGetConnInfo.mockReturnValue({ remote: { address: "198.51.100.211" } });
+    const app = new Hono();
+    app.use("*", mcpOauthRateLimits);
+    app.post("/api/auth/device/code", (c) => c.json({ ok: true }));
+    for (let attempt = 0; attempt < 10; attempt++)
+      expect((await app.request(`${BASE}/api/auth/device/code`, { method: "POST" })).status).toBe(
+        200,
+      );
+    const response = await app.request(`${BASE}/api/auth/device/code`, { method: "POST" });
+    expect(response.status).toBe(429);
+    expect(await response.json()).toMatchObject({ error: "rate_limited" });
+    expect(Number(response.headers.get("retry-after"))).toBeGreaterThan(0);
   });
 });

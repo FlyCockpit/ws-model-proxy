@@ -1,3 +1,7 @@
+import { deviceLoginContract } from "./device-login";
+
+export * from "./device-login";
+
 /** Canonical schemas and access levels for oRPC, MCP, node HTTP endpoints and metrics. */
 
 import { accessContract } from "./access";
@@ -31,6 +35,7 @@ export const apiContract = {
   pools: poolsContract,
   models: modelsContract,
   access: accessContract,
+  deviceLogin: deviceLoginContract,
   providers: providersContract,
   activity: activityContract,
 } as const satisfies RouterContract;

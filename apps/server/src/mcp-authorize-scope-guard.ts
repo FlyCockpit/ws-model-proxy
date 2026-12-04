@@ -4,53 +4,18 @@ import {
   requestsRemovedMcpWrite,
 } from "@ws-model-proxy/auth/agent-scopes";
 import { canonicalMcpResource } from "@ws-model-proxy/auth/mcp-config";
+import {
+  ambiguousAuthorizeParameters,
+  modelResourceError,
+} from "@ws-model-proxy/auth/model-resource-policy";
 import { env } from "@ws-model-proxy/env/server";
 import type { MiddlewareHandler } from "hono";
 
-/**
- * Server-side authorization request boundary (Phase 2).
- *
- * Better Auth 1.7 has no `defaultScope` option. A MISSING `scope` on
- * `/api/auth/oauth2/authorize` would default to every scope stored on the
- * client (better-auth#12194; a DCR client registered without `scope` stores
- * the whole ceiling), so it is rejected HERE. A blank one (Better Auth would
- * split it into no scopes, or refuse a tab-joined value) is refused too, as
- * wsmp policy. Both answers are local and non-redirecting: wsmp's chosen
- * boundary, so the caller never sees a protocol error before the client and
- * redirect URI are validated (Better Auth itself redirects errors only to a
- * registered URI, else its error page). The scope-policy plugin repeats the
- * refusal at the provider for dispatches that skip this guard. The removed
- * mcp:write scope is also refused locally. Any other PRESENT scope is
- * forwarded UNCHANGED so Better Auth validates the client, redirect URI, and
- * scope values first — application code never parses/rebuilds
- * unsupported-scope redirects.
- *
- * RFC 8707 resource indicator: the authorize request must ask for THIS
- * server's canonical MCP resource (`<BETTER_AUTH_URL>/mcp`, mcp-config
- * invariant 1). A missing resource — or a requested set that does not
- * contain the canonical resource — is rejected locally with
- * `invalid_target`, never via the caller's redirect_uri, for the same
- * unvalidated-redirect reason as the scope rule.
- *
- * Parsing matches installed better-call 1.4.5 / oauth-provider 1.7.18:
- * - Only the exact base media type application/x-www-form-urlencoded is
- *   accepted for POST (case-insensitive, parameters excluded). Hybrid types,
- *   JSON and multipart are forwarded unchanged for the handler's 415.
- * - Form entries use the last value per key, including BOM-prefixed keys
- *   being distinct from scope/resource. A resource value is never split.
- * - GET duplicate scopes are left to downstream validation; repeated resource
- *   keys are treated as a set that must contain this server's resource.
- *
- * Scope is judged before resource. Only a clone is read, preserving the body
- * bytes for Better Auth. Form parsing failures are local non-redirecting 400s.
- * While WMP_MCP_ENABLED is off this middleware does not inspect requests.
- *
- * APPLICABILITY (L18, pass 4): the guard fires only when the RAW request
- * pathname is EXACTLY the authorize path. better-call routes on the raw
- * pathname, but Hono's `c.req.path` percent-DECODES unreserved triples
- * like `%61`, so a request for `/api/auth/oauth2/%61uthorize` would
- * otherwise be judged here while downstream 404s — the guard must never be
- * broader than the route it fronts.
+/** Raw HTTP authorization boundary. Every request names exactly one known resource.
+ * Model requests belong only to cockpit-code and never mix MCP scopes. Form scopes
+ * must be unambiguous before better-call's last-value form parsing.
+ * Unsupported methods/media types retain downstream handling. The auth plugin repeats
+ * this policy for signed continuations and internal dispatches.
  */
 
 export const MCP_AUTHORIZE_PATH = "/api/auth/oauth2/authorize";
@@ -86,49 +51,40 @@ export function requestedResourcesIncludeCanonical(
   return resources.includes(canonicalMcpResource(baseUrl));
 }
 
-function inspectQuery(params: URLSearchParams, canonical: string): AuthorizeBoundaryDecision {
-  // scope: exactly one occurrence may be judged locally; repeats are left to
-  // downstream's "must not appear more than once" invalid_request redirect.
+function inspectQuery(params: URLSearchParams, baseUrl: string): AuthorizeBoundaryDecision {
+  if (ambiguousAuthorizeParameters(params)) return "invalid-request";
   const scopes = params.getAll("scope");
-  if (scopes.length > 1) return "forward";
   if (scopes.length === 0 || isBlankScope(scopes[0])) return "invalid-scope";
   if (requestsRemovedMcpWrite(scopes[0])) return "removed-scope";
-  const resources = params.getAll("resource");
-  if (resources.length === 0) return "invalid-target";
-  if (resources.length === 1) {
-    return resources[0] === canonical ? "forward" : "invalid-target";
-  }
-  return requestedResourcesIncludeCanonical(resources, canonical) ? "forward" : "invalid-target";
+  if (params.getAll("resource").length !== 1) return "invalid-target";
+  const error = modelResourceError(params, baseUrl);
+  return error === "invalid_target"
+    ? "invalid-target"
+    : error === "invalid_scope"
+      ? "invalid-scope"
+      : "forward";
 }
 
 async function inspectFormPost(
   request: Request,
-  canonical: string,
+  baseUrl: string,
 ): Promise<AuthorizeBoundaryDecision> {
   let form: FormData;
   try {
     form = await request.clone().formData();
   } catch {
-    // Keep malformed form requests local; never redirect using an unvalidated URI.
     return "invalid-request";
   }
-  // LAST value per key, in iteration order — exactly better-call's
-  // `formData().forEach((value, key) => { result[key] = value.toString(); })`.
-  const last = new Map<string, string>();
+  const params = new URLSearchParams();
   for (const [key, value] of form.entries()) {
-    last.set(key, value.toString());
+    params.append(key, value.toString());
   }
-  const scope = last.get("scope");
-  if (scope === undefined || isBlankScope(scope)) return "invalid-scope";
-  if (requestsRemovedMcpWrite(scope)) return "removed-scope";
-  const resource = last.get("resource");
-  if (resource === undefined) return "invalid-target";
-  return resource === canonical ? "forward" : "invalid-target";
+  return inspectQuery(params, baseUrl);
 }
 
 /**
- * Judge an authorize request's `scope` and `resource` parameters against
- * the pinned downstream semantics without consuming its body.
+ * Judge an authorize request's parameter ambiguity, scope and resource without
+ * consuming its body. Ambiguity is refused before downstream parsing.
  * `"not-applicable"` means the method/content-type combination is not one
  * the boundary governs — forwarded for Better Auth to answer (415).
  */
@@ -136,19 +92,18 @@ export async function inspectAuthorizeRequest(
   request: Request,
   baseUrl: string,
 ): Promise<AuthorizeBoundaryDecision> {
-  const canonical = canonicalMcpResource(baseUrl);
   // GET only: the provider registers GET/POST handlers, so better-call's
   // findRoute 404s a HEAD authorize request. Judging HEAD here would fire
   // the boundary on a request downstream never serves (L18 applicability:
   // the guard must never be broader than the route it fronts) — HEAD is
   // not-applicable → forwarded → downstream 404.
   if (request.method === "GET") {
-    return inspectQuery(new URL(request.url).searchParams, canonical);
+    return inspectQuery(new URL(request.url).searchParams, baseUrl);
   }
   if (request.method === "POST") {
     const contentType = request.headers.get("content-type");
     if (!isFormAdmissible(contentType)) return "not-applicable";
-    return inspectFormPost(request, canonical);
+    return inspectFormPost(request, baseUrl);
   }
   return "not-applicable";
 }
@@ -181,18 +136,18 @@ export function invalidAuthorizeScopeResponse(): Response {
 export function invalidAuthorizeTargetResponse(): Response {
   return authorizationErrorBody(
     "invalid_target",
-    "The authorization request must include this server's MCP resource in the resource parameter.",
+    "The authorization request must name exactly one known resource.",
   );
 }
 
 /**
- * RFC 6749 §5.2-style error response for a form body that cannot be parsed.
+ * RFC 6749 §5.2-style error response for ambiguous parameters or an unparseable body.
  * Same local, non-redirecting shape as the other rejections.
  */
 export function invalidAuthorizeRequestResponse(): Response {
   return authorizationErrorBody(
     "invalid_request",
-    "The authorization request body could not be parsed.",
+    "The authorization request must contain unambiguous parameters and a valid body.",
   );
 }
 

@@ -743,6 +743,26 @@ const PROVIDER: Exemption = {
 
 /** Procedures that take no node, runtime, instance, step, profile or command id. */
 const EXEMPT: Readonly<Record<string, Exemption>> = {
+  "access.connectedApps.list": NO_ID_LIST,
+  "access.connectedApps.revoke": {
+    reason: "the caller's model OAuth grants; cross-owner rejection in routers/access.test.ts",
+    ids: { id: "the caller's connected app grant" },
+  },
+  "deviceLogin.status": OWN_ACCOUNT,
+  "deviceLogin.lookup": {
+    reason:
+      "binds an unclaimed code to the signed-in user; another user's bound code is rejected in routers/device-login.test.ts",
+    ids: { userCode: "short-lived user-entered capability, never a node or runtime id" },
+  },
+  "deviceLogin.approve": {
+    reason:
+      "only the bound user may approve; code ownership and pool access are tested in routers/device-login.test.ts",
+    ids: { userCode: "a device code bound to the caller", poolIds: "pools the caller can use" },
+  },
+  "deviceLogin.deny": {
+    reason: "only the bound user may deny, tested in routers/device-login.test.ts",
+    ids: { userCode: "a device code bound to the caller" },
+  },
   "app.config": OWN_ACCOUNT,
   "app.flags": OWN_ACCOUNT,
   "app.features": OWN_ACCOUNT,

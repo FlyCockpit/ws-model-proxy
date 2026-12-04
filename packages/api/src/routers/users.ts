@@ -17,6 +17,8 @@ import {
   notifyUserDeletionMarked,
 } from "@ws-model-proxy/auth/user-deletion-listeners";
 import prisma, { type Prisma } from "@ws-model-proxy/db";
+import { fenceOwners } from "@ws-model-proxy/db/capacity-lock-order";
+import { revokeUserModelCredentials } from "@ws-model-proxy/db/model-credentials";
 import {
   type DurableUserDeletionResult,
   deleteUserDurably,
@@ -394,6 +396,7 @@ export const usersRouter = {
       });
     }
     await withAdminRemovalGuard(input.userId, async (tx) => {
+      await fenceOwners(tx, [input.userId]);
       await tx.user.update({
         where: { id: input.userId },
         data: { banned: true, banReason: input.reason ?? null, banExpires: null },
@@ -401,6 +404,7 @@ export const usersRouter = {
       await tx.session.deleteMany({
         where: { OR: [{ userId: input.userId }, { impersonatedBy: input.userId }] },
       });
+      await revokeUserModelCredentials(tx, input.userId);
     });
     // Post-commit: end the user's in-flight relay file ops and commands
     // (#159). A listener failure is logged, never thrown: the ban stands.

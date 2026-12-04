@@ -56,6 +56,7 @@ export const MCP_FINE_SCOPES = [
   "mcp:models:test",
 ] as const;
 export function oauthScopeCeiling(tokenScopes: readonly string[]): AgentScope[] {
+  if (tokenScopes.includes("models:invoke")) return [];
   return AGENT_SCOPES.filter((scope) => scope === "read" || tokenScopes.includes(`mcp:${scope}`));
 }
 
