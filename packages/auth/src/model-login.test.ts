@@ -1041,6 +1041,36 @@ describe("model login through the installed OAuth provider", () => {
     const original = state.memory.oauthRefreshToken!.find(
       (row) => row.token === createHash("sha256").update(first.refresh_token!).digest("base64url"),
     )!;
+    const siblingRow = state.memory.oauthRefreshToken!.find(
+      (row) =>
+        row.token === createHash("sha256").update(sibling.refresh_token!).digest("base64url"),
+    )!;
+    // Better Auth 1.7.29 invalidateRefreshFamily deletes persisted oauthAccessToken
+    // rows by (clientId, userId, refreshId != null); verify sibling logins stay isolated.
+    state.memory.oauthAccessToken!.push(
+      {
+        id: "at-first",
+        token: "digest-first",
+        clientId: MODEL_CLIENT_ID,
+        userId: original.userId,
+        referenceId: original.referenceId,
+        refreshId: original.id,
+        scopes: ["models:invoke", "offline_access"],
+        createdAt: new Date(),
+        expiresAt: new Date(Date.now() + 600_000),
+      },
+      {
+        id: "at-sibling",
+        token: "digest-sibling",
+        clientId: MODEL_CLIENT_ID,
+        userId: siblingRow.userId,
+        referenceId: siblingRow.referenceId,
+        refreshId: siblingRow.id,
+        scopes: ["models:invoke", "offline_access"],
+        createdAt: new Date(),
+        expiresAt: new Date(Date.now() + 600_000),
+      },
+    );
     original.rotationReplayExpiresAt = new Date(1);
     // The hook observed the row just before another request rotated it;
     // the endpoint sees the committed rotation and takes its reuse fallback.
@@ -1054,6 +1084,7 @@ describe("model login through the installed OAuth provider", () => {
     expect(state.grants[0]?.revokedAt).toBeInstanceOf(Date);
     expect(state.grants[1]?.revokedAt).toBeNull();
     expect(state.memory.oauthRefreshToken).toHaveLength(1);
+    expect(state.memory.oauthAccessToken!.map((row) => row.id)).toEqual(["at-sibling"]);
     expect(
       (await f.form("oauth2/token", { ...body, refresh_token: sibling.refresh_token! })).status,
     ).toBe(200);

@@ -8,18 +8,33 @@
 // with a message that names both variables and both ways out.
 // ---------------------------------------------------------------------------
 
-/**
- * The loopback hosts @better-auth/mcp allows over plain http (its
- * `isLoopbackHost`): `localhost`, `[::1]`, and dotted-quad 127.0.0.0/8.
- * `hostname` is a WHATWG `URL#hostname`, so IPv6 keeps its brackets.
- */
-export function isMcpLoopbackHost(hostname: string): boolean {
-  const octets = hostname.split(".");
-  const ipv4Loopback =
+function isIpv4Loopback(host: string): boolean {
+  const octets = host.split(".");
+  return (
     octets.length === 4 &&
     octets[0] === "127" &&
-    octets.every((octet) => /^\d+$/.test(octet) && Number(octet) <= 255);
-  return hostname === "localhost" || hostname === "[::1]" || ipv4Loopback;
+    octets.every((octet) => octet === "0" || (/^[1-9]\d{0,2}$/.test(octet) && Number(octet) <= 255))
+  );
+}
+
+/**
+ * The loopback hosts @better-auth/mcp allows over plain http (via
+ * `@better-auth/core/utils/host`'s `isLoopbackHost`): `localhost` and RFC 6761
+ * `.localhost` subdomains (with optional trailing dots), `[::1]`, dotted-quad
+ * `127.0.0.0/8` (no leading zeros), and IPv4-mapped IPv6 loopback
+ * (`[::ffff:7f00:0]`–`[::ffff:7fff:ffff]` / `[::ffff:127.0.0.0/8]`).
+ * Defined for WHATWG `URL#hostname` inputs (where IPv6 keeps its brackets and
+ * ports are absent), matching `@better-auth/mcp`'s `validateMcpResource`.
+ */
+export function isMcpLoopbackHost(hostname: string): boolean {
+  const lowered = hostname.toLowerCase();
+  if (lowered === "[::1]") return true;
+  if (/^\[::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}\]$/.test(lowered)) return true;
+  if (lowered.startsWith("[::ffff:") && lowered.endsWith("]")) {
+    return isIpv4Loopback(lowered.slice("[::ffff:".length, -1));
+  }
+  const stripped = lowered.replace(/\.+$/, "");
+  return stripped === "localhost" || stripped.endsWith(".localhost") || isIpv4Loopback(stripped);
 }
 
 /**

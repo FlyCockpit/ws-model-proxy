@@ -768,8 +768,11 @@ export const auth = betterAuth({
         // DELETE. Retained history was already refused before sessions and
         // accounts were touched (./user-deletion-preflight.ts). If completion
         // fails transiently the marker stays and the deletion sweeper finishes
-        // the user, so the route still reports success. After the delete
-        // commits, close the deleted user's live relay sessions in this
+        // the user (note: Better Auth 1.7.29's admin.removeUser re-checks
+        // findUserById and throws FAILED_TO_DELETE_USER if the row remains,
+        // while wsmp blocks HTTP /api/auth/admin/remove-user via
+        // betterAuthAdminGate and users.remove calls deleteUserDurably directly).
+        // After the delete commits, close the deleted user's live relay sessions in this
         // process (see user-deletion-listeners.ts); Better Auth runs no
         // delete.after for a delete the before hook declined.
         before: async (user) => {

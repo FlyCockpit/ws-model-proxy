@@ -16,7 +16,7 @@ const FULL_OAUTH_SCOPE = `mcp:read ${MCP_FINE_SCOPES.join(" ")}`;
 /**
  * Committed real-handler parity tests (Part D pass 3, L21): the authorize
  * boundary in mcp-authorize-scope-guard.ts must judge exactly the request
- * the INSTALLED downstream stack (better-auth@1.7.18 → better-call@1.4.5
+ * the INSTALLED downstream stack (better-auth@1.7.29 → better-call@1.4.6
  * getBody + oauth-provider query parsing) would judge. Every fixture here
  * mounts the guard in front of a real `betterAuth` instance (memory
  * adapter, real resolveMcpPlugins with the flag on, mocked Prisma mcpGrant
@@ -1223,7 +1223,7 @@ describe("MCP authorize boundary parity with the installed handler", () => {
 });
 
 // ------------------------------------------------------------------
-// better-auth#12194 (open upstream; fix PR #12231 unmerged): oauth-provider 1.7.18 answers an
+// better-auth#12194 (open upstream; fix PR #12231 unmerged): oauth-provider 1.7.29 answers an
 // authorize request without `scope` with every scope stored on the client. The parity client,
 // like a DCR client registered without `scope`, stores the whole ceiling (mcp:read, the six
 // fine scopes, offline_access). These cases show what wsmp issues for a scopeless or partial

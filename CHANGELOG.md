@@ -31,6 +31,10 @@ style. See [release notes](docs/release-notes/) for the 0.4.x history.
 
 ### Security
 
+- Update the Better Auth family (`better-auth`, `@better-auth/oauth-provider`, `@better-auth/mcp`,
+  `@better-auth/cimd`) from `1.7.18` to `1.7.29` (with `better-call` `1.4.6`), bringing in upstream's
+  cross-client refresh-family revocation fix alongside wsmp's cross-client revoke guard as defense
+  in depth, plus upstream OAuth, DPoP, CIMD, session, and two-factor hardening.
 - The CLI's keyed file ETags use the maintained `hmac` crate (HMAC-SHA256, already in the lockfile
   through `hkdf`) instead of a hand-written HMAC. ETags stay byte-identical, so ETags held by
   clients stay valid. The CLI compares a presented ETag with the current one in constant time

@@ -55,8 +55,8 @@ overrides:
   "zod@>=4 <4.6.7": 4.6.7
   # CVE-2026-44635 (JSON-path injection) is patched in 0.28.17. Pinned EXACT
   # (not just `>=0.28.17`) to dedupe to a single installed copy: better-auth
-  # 1.7.18 declares kysely as a DEPENDENCY (`^0.28.17 || ^0.29.0`, no kysely
-  # peer entry) while @better-auth/core@1.7.18 PEERS `^0.28.5 || ^0.29.0`.
+  # 1.7.29 declares kysely as a DEPENDENCY (`^0.28.17 || ^0.29.0`, no kysely
+  # peer entry) while @better-auth/core@1.7.29 PEERS `^0.28.5 || ^0.29.0`.
   # Both ranges admit 0.29.x, so without the exact pin pnpm may resolve
   # 0.29.x for some dependents and 0.28.x for others, and duplicate
   # @better-auth/core copies split plugin types. `pnpm why kysely` shows
@@ -120,13 +120,14 @@ catalog:
   "@orpc/zod": ^1.16.6
   "@orpc/tanstack-query": ^1.16.6
   # Exact pins: the 1.7.x family must stay aligned so @better-auth/core and
-  # plugin types resolve to a single copy. 1.7.18 fixes GHSA-fvxx-76fc-893x and
-  # GHSA-9hm7-xhfp-cx58 (carved out of the release-age gate above until it ages
-  # in); bump the whole family together.
-  better-auth: 1.7.18
-  "@better-auth/oauth-provider": 1.7.18
-  "@better-auth/mcp": 1.7.18
-  "@better-auth/cimd": 1.7.18
+  # plugin types resolve to a single copy. 1.7.29 fixes cross-client refresh
+  # family invalidation on revoke (with wsmp's guard kept as defense in depth)
+  # alongside upstream OAuth/CIMD/DPoP/session/2FA fixes; bump the whole family
+  # together.
+  better-auth: 1.7.29
+  "@better-auth/oauth-provider": 1.7.29
+  "@better-auth/mcp": 1.7.29
+  "@better-auth/cimd": 1.7.29
   # MCP SDK v2 (server transport). Exact pin: the handler/auth-adapter API
   # surface is versioned with the protocol; bump deliberately.
   "@modelcontextprotocol/server": 2.4.0

@@ -30,9 +30,13 @@ describe("mcpOriginProblem", () => {
 
   it.each([
     "http://localhost:3000",
+    "http://localhost.:3000",
+    "http://app.localhost:3000",
+    "http://app.localhost.:3000",
     "http://127.0.0.1:3999",
     "http://127.1.2.3",
     "http://[::1]:3000",
+    "http://[::ffff:127.0.0.1]:3000",
   ])("accepts loopback http %s while MCP is on", (url) => {
     expect(mcpOriginProblem({ mcpEnabled: true, betterAuthUrl: url })).toBeNull();
   });
@@ -53,10 +57,35 @@ describe("mcpOriginProblem", () => {
 
 describe("isMcpLoopbackHost", () => {
   it("matches the hosts @better-auth/mcp allows over http, and nothing else", () => {
-    for (const host of ["localhost", "[::1]", "127.0.0.1", "127.255.255.255"]) {
+    for (const host of [
+      "localhost",
+      "localhost.",
+      "app.localhost",
+      "app.localhost.",
+      "[::1]",
+      "[::ffff:7f00:1]",
+      "[::ffff:7fff:ffff]",
+      "[::ffff:127.0.0.1]",
+      "127.0.0.1",
+      "127.255.255.255",
+    ]) {
       expect(isMcpLoopbackHost(host)).toBe(true);
     }
-    for (const host of ["::1", "127.0.0.256", "127.0.0", "0.0.0.0", "192.168.1.10", "wsmp.local"]) {
+    for (const host of [
+      "::1",
+      "[::1].",
+      "[::ffff:localhost]",
+      "[::ffff:8000:1]",
+      "[::ffff:192.168.1.1]",
+      "[::ffff:127.00.0.1]",
+      "127.00.0.1",
+      "127.0.0.256",
+      "127.0.0",
+      "0.0.0.0",
+      "192.168.1.10",
+      "wsmp.local",
+      "localhost.example.com",
+    ]) {
       expect(isMcpLoopbackHost(host)).toBe(false);
     }
   });

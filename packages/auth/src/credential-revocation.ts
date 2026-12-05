@@ -36,7 +36,7 @@ export async function revokeUserCredentials(
           ? { OR: [{ userId, token: { not: keepSessionToken } }, { impersonatedBy: userId }] }
           : { OR: [{ userId }, { impersonatedBy: userId }] },
       });
-      // Better Auth 1.7.18 two-factor stores the user id only on the 2fa-* login
+      // Better Auth 1.7.29 two-factor stores the user id only on the 2fa-* login
       // challenge and trust-device-* rows. OTP values are `${hashedCode}:${attempts}`
       // and attempt counters are numeric strings, so collect their parent challenge
       // identifiers before deleting anything. Repeat in both sweeps under the fence.

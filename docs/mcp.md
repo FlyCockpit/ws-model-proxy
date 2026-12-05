@@ -908,7 +908,7 @@ Two registration paths are enabled (CIMD = **Client ID Metadata Document**):
   whole ceiling, so a client that follows the `/mcp` challenge reaches consent.
   CIMD registration uses the complete ceiling. Registered capabilities are not
   authorization: scopes still require validation and consent at authorize time.
-- DCR narrowing is not atomic. Better Auth 1.7.18 stores a new DCR client with
+- DCR narrowing is not atomic. Better Auth 1.7.29 stores a new DCR client with
   the whole ceiling and only then lets wsmp narrow it to the requested scopes.
   If that update fails, wsmp deletes the client and its resource links and
   answers HTTP 500 without a `client_id` or secret. A crash between the two
@@ -1075,7 +1075,7 @@ and the one-time refresh of pre-upgrade access tokens.
 
 At the authorization endpoint, a missing or blank `scope` is rejected locally
 with a non-redirecting OAuth `invalid_scope` error. For a missing `scope`,
-Better Auth 1.7.18 would otherwise request every scope stored on the client
+Better Auth 1.7.29 would otherwise request every scope stored on the client
 (better-auth#12194), which for a client registered without `scope` is the whole
 ceiling; refusing a blank one is wsmp's own rule. The server refuses it before Better Auth sees it, and the provider's
 scope policy refuses it again for any internal dispatch, including a resumed

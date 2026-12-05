@@ -1,7 +1,7 @@
 import { APIError } from "better-auth/api";
 import { revokeUserCredentials } from "./credential-revocation";
 
-/** Better Auth 1.7.18 commits recovery before onPasswordReset: secure standing access first. */
+/** Better Auth 1.7.29 commits recovery before onPasswordReset: secure standing access first. */
 export async function secureAccountBeforePasswordReset(ctx: {
   path?: string;
   body?: { token?: unknown } | undefined;

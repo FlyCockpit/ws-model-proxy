@@ -31,7 +31,7 @@ const db = vi.hoisted(() => {
         if ("equals" in filter && row[key] !== filter.equals) return false;
         if ("startsWith" in filter && !String(row[key]).startsWith(String(filter.startsWith)))
           return false;
-        if ("not" in filter && row[key] === filter.not) return false;
+        if ("not" in filter && matches(row, { [key]: filter.not })) return false;
         if ("in" in filter && !(filter.in as unknown[]).includes(row[key])) return false;
         if (
           "gt" in filter &&
@@ -39,8 +39,18 @@ const db = vi.hoisted(() => {
         )
           return false;
         if (
+          "gte" in filter &&
+          !(row[key] instanceof Date && filter.gte instanceof Date && row[key] >= filter.gte)
+        )
+          return false;
+        if (
           "lt" in filter &&
           !(row[key] instanceof Date && filter.lt instanceof Date && row[key] < filter.lt)
+        )
+          return false;
+        if (
+          "lte" in filter &&
+          !(row[key] instanceof Date && filter.lte instanceof Date && row[key] <= filter.lte)
         )
           return false;
         return true;

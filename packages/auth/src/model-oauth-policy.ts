@@ -42,7 +42,7 @@ function parameters(value: unknown): URLSearchParams {
   }
   return params;
 }
-/** Pinned provider 1.7.18: getStoredToken/defaultHasher are not exported.
+/** Pinned provider 1.7.29: getStoredToken/defaultHasher are not exported.
  * Mirrors SHA-256/base64url without padding. No prefix or formatRefreshToken
  * is configured, so upstream decodeRefreshToken returns the raw token unchanged. */
 export function oauthTokenDigest(token: string): string {
@@ -394,9 +394,11 @@ export function modelOAuthPolicy({ baseUrl }: { baseUrl: string }) {
                   return; // Let upstream reject malformed client credentials.
                 }
               }
-              // Provider 1.7.18 invalidates a revoked token's family before checking
-              // ownership. Hide foreign rows only on this request's adapter, so
-              // upstream authenticates first and handles them exactly like unknowns.
+              // Defense in depth: provider 1.7.29 now checks clientId before
+              // invalidating a revoked token's family (1.7.18 did not). Keep
+              // hiding foreign rows on this request's adapter so upstream still
+              // authenticates first and treats them like unknowns even if an
+              // upstream regression ever reintroduces cross-client invalidation.
               const adapter = ctx.context.adapter;
               ctx.context.adapter = {
                 ...adapter,
@@ -514,6 +516,18 @@ export function modelOAuthPolicy({ baseUrl }: { baseUrl: string }) {
                       ],
                     });
                   }
+                  if (input.model === "oauthAccessToken") {
+                    // Better Auth 1.7.29 invalidateRefreshFamily deletes oauthAccessToken
+                    // rows directly by (clientId, userId, refreshId != null); scope to this
+                    // login's referenceId so sibling cockpit-code logins stay isolated.
+                    return adapter.deleteMany({
+                      ...input,
+                      where: [
+                        ...(input.where ?? []),
+                        { field: "referenceId", value: refresh.referenceId! },
+                      ],
+                    });
+                  }
                   return adapter.deleteMany(input);
                 },
               };
@@ -527,7 +541,7 @@ export function modelOAuthPolicy({ baseUrl }: { baseUrl: string }) {
           handler: createAuthMiddleware(async (ctx) => {
             const result = ctx.context.returned;
             if (!isAPIError(result) || result.statusCode !== 400) return;
-            // Provider 1.7.18 checks error.name === "BAD_REQUEST", but Better
+            // Provider 1.7.29 still checks error.name === "BAD_REQUEST", but Better
             // Call names these "APIError". Restore its intended RFC 7009 no-op
             // only for token lookup failures, after client authentication.
             if (

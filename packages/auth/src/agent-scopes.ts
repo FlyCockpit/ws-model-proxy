@@ -66,7 +66,7 @@ export function requestsRemovedMcpWrite(scope: unknown): boolean {
 }
 
 /**
- * An authorize request must name its scopes. Better Auth 1.7.18 answers a missing `scope` with
+ * An authorize request must name its scopes. Better Auth 1.7.29 answers a missing `scope` with
  * every scope stored on the client (better-auth#12194), and a client registered without a
  * `scope` stores the whole registration ceiling, so wsmp refuses it instead.
  */

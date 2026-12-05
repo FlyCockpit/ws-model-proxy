@@ -123,7 +123,7 @@ export function mcpScopePolicy() {
               typeof requested === "string" && requested.trim().length > 0
                 ? [...new Set(requested.split(" ").filter(Boolean))]
                 : [...MCP_SCOPES];
-            // oauth-provider 1.7.18 validates the request, then persists its entire
+            // oauth-provider 1.7.29 validates the request, then persists its entire
             // registration ceiling and builds this response from the stored client.
             // With no requested subset, retain exactly MCP_SCOPES in canonical order;
             // registration is not authorization. Otherwise keep the requested subset.
@@ -170,7 +170,7 @@ export function mcpScopePolicy() {
                 }
               }
               // An after-hook APIError inherits the endpoint's already-selected
-              // 201 in Better Auth 1.7.18. A Response preserves the real 500 status.
+              // 201 in Better Auth 1.7.29. A Response preserves the real 500 status.
               return Response.json(
                 {
                   error: "server_error",

@@ -228,7 +228,10 @@ export const DPOP_VERIFICATION_IDENTIFIER_PREFIX = "dpop-proof:";
  *   :171  a proof is rejected ONLY when `iat > nowSeconds + 5 ||
  *          nowSeconds - iat > proofMaxAgeSeconds` — i.e. it stays ACCEPTABLE
  *          while `floor(now/1000) - iat <= proofMaxAgeSeconds`;
- *   :185  the reservation is stored at `expiresAt = (iat + proofMaxAgeSeconds) * 1000`.
+ *   :185  1.7.3–1.7.18 stored `expiresAt = (iat + proofMaxAgeSeconds) * 1000`;
+ *          1.7.29 added `+ 1` (`(iat + proofMaxAgeSeconds + 1) * 1000`). Keeping
+ *          the 1 s safety margin below remains unconditionally safe (at most 1 s
+ *          extra retention) and protects against any clock-floor regression.
  *
  * Worst case: at real time `expiresAt + 999ms`, `floor(now)` still equals
  * `iat + proofMaxAgeSeconds`, the age check is `maxAge > maxAge` = false, and

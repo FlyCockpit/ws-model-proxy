@@ -374,11 +374,14 @@ describe("bucket C — prisma adapter native join + B1 terminal guarantee", () =
     const { app } = buildPrismaApp({ sessionRow: { ...session }, userFind });
     const res = await app.request(`${BASE}/api/auth/get-session`, { headers: { cookie } });
     expect(res.status).toBe(500);
-    // factory.mjs:191-195 reaches handleFallbackJoin (joined key absent) →
-    // the separate user lookup rejects → the raw Error would hit the
-    // console; bucket B intercepts it.
+    // factory.mjs reaches handleFallbackJoin (joined key absent) → the
+    // separate user lookup rejects. Better Auth 1.7.29 removed the raw
+    // console.error(error) from handleFallbackJoin, so both the fallback-join
+    // diagnostic and get-session's outer catch flow through the logger bridge;
+    // bucket B remains installed as a terminal backstop.
     expect(userFind).toHaveBeenCalled();
-    expect(logText()).toContain("error (sanitized): Error");
+    expect(logText()).toContain(`[auth] error ${MESSAGE_REDACTED_MARKER}`);
+    expect(logText()).toContain("[auth] INTERNAL_SERVER_ERROR (Error: Error)");
     assertNoRawErrorOutput();
   });
 

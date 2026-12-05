@@ -51,7 +51,7 @@ const db = vi.hoisted(() => {
         if ("equals" in filter && have !== filter.equals) return false;
         if ("startsWith" in filter && !String(have).startsWith(String(filter.startsWith)))
           return false;
-        if ("not" in filter && have === filter.not) return false;
+        if ("not" in filter && matches(row, { [key]: filter.not })) return false;
         if ("in" in filter && !(filter.in as unknown[]).includes(have)) return false;
         if (
           "lt" in filter &&
@@ -59,8 +59,18 @@ const db = vi.hoisted(() => {
         )
           return false;
         if (
+          "lte" in filter &&
+          !(have instanceof Date && filter.lte instanceof Date && have <= filter.lte)
+        )
+          return false;
+        if (
           "gt" in filter &&
           !(have instanceof Date && filter.gt instanceof Date && have > filter.gt)
+        )
+          return false;
+        if (
+          "gte" in filter &&
+          !(have instanceof Date && filter.gte instanceof Date && have >= filter.gte)
         )
           return false;
         return true;
@@ -98,34 +108,48 @@ const db = vi.hoisted(() => {
     const delegate = (name: string) => {
       const findMany = async ({
         where = {},
+        orderBy,
         take,
         select,
       }: {
         where?: Row;
+        orderBy?: Record<string, "asc" | "desc">;
         take?: number;
         select?: Row;
       } = {}) => {
         onRead?.(where);
-        return (read()[name] ?? [])
-          .filter((row) => matches(row, where))
-          .slice(0, take)
-          .map((row) => {
-            const result = { ...row };
-            if (name === "user" && select?.accounts) {
-              result.accounts = (read().account ?? [])
-                .filter((account) => account.userId === row.id)
-                .slice(0, 2);
-              result.sessions = (read().session ?? [])
-                .filter(
-                  (session) =>
-                    session.userId === row.id &&
-                    session.expiresAt instanceof Date &&
-                    session.expiresAt > new Date(),
-                )
-                .slice(0, 1);
-            }
-            return result;
-          });
+        const filtered = (read()[name] ?? []).filter((row) => matches(row, where));
+        if (orderBy) {
+          const [sortField, direction] = Object.entries(orderBy)[0] ?? [];
+          if (sortField && direction) {
+            filtered.sort((a, b) => {
+              const av = a[sortField];
+              const bv = b[sortField];
+              const cmp =
+                av instanceof Date && bv instanceof Date
+                  ? av.getTime() - bv.getTime()
+                  : String(av ?? "").localeCompare(String(bv ?? ""));
+              return direction === "desc" ? -cmp : cmp;
+            });
+          }
+        }
+        return filtered.slice(0, take).map((row) => {
+          const result = { ...row };
+          if (name === "user" && select?.accounts) {
+            result.accounts = (read().account ?? [])
+              .filter((account) => account.userId === row.id)
+              .slice(0, 2);
+            result.sessions = (read().session ?? [])
+              .filter(
+                (session) =>
+                  session.userId === row.id &&
+                  session.expiresAt instanceof Date &&
+                  session.expiresAt > new Date(),
+              )
+              .slice(0, 1);
+          }
+          return result;
+        });
       };
       return {
         findMany,
@@ -560,6 +584,37 @@ describe("production selective reset finalization", () => {
     expect(
       db.events.filter((event) => event === `${spendingTx}:lock:00:owner:invitee`),
     ).toHaveLength(1);
+  });
+
+  it("admits reset spend and acquires owner fence once before Better Auth 1.7.29 deleteMany-before-consumeOne", async () => {
+    const { reset } = await setup();
+    const latest = db.tables.verification!.find(
+      (row) => row.identifier === `reset-password:${token}`,
+    )!;
+    // Insert an expired older duplicate BEFORE latest so orderBy: { createdAt: "desc" }
+    // is actively required to select the valid newest row rather than failing on the expired one.
+    db.tables.verification!.unshift({
+      id: "duplicate-older-reset-row",
+      identifier: `reset-password:${token}`,
+      value: userId,
+      expiresAt: new Date(Date.now() - 60_000),
+      createdAt: new Date((latest.createdAt as Date).getTime() - 10_000),
+      updatedAt: new Date((latest.createdAt as Date).getTime() - 10_000),
+    });
+    expect((await reset()).status).toBe(200);
+    expect(
+      db.tables.verification!.filter((row) => String(row.identifier).startsWith("reset-password:")),
+    ).toEqual([]);
+    expect(user()).toMatchObject({ emailVerified: true, provedEmail: provedEmailKey(email) });
+    const userWrite = db.events.find((event) => event.includes(":write:user"))!;
+    const spendingTx = userWrite.split(":")[0]!;
+    const txEvents = db.events.filter((event) => event.startsWith(`${spendingTx}:`));
+    const lockIndices = txEvents
+      .map((event, idx) => (event === `${spendingTx}:lock:00:owner:invitee` ? idx : -1))
+      .filter((idx) => idx >= 0);
+    const firstWriteIndex = txEvents.findIndex((event) => event.startsWith(`${spendingTx}:write:`));
+    expect(lockIndices).toHaveLength(1);
+    expect(firstWriteIndex).toBeGreaterThan(lockIndices[0]!);
   });
 
   it("consumeOne refuses a token whose owner differs from the held password lock", async () => {
