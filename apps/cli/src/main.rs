@@ -12,11 +12,10 @@ use clap::{CommandFactory, Parser};
 
 use wsmp::app::cli::{Cli, Command};
 use wsmp::exit::ExitCode;
-use wsmp::{app::commands, app::logging, app::output, exit, process::shutdown, services::tls};
+use wsmp::{app::commands, app::logging, app::output, exit, process::shutdown, tls};
 
 fn main() {
     let cli = Cli::parse();
-    tls::install_crypto_provider();
     let log_file = match &cli.command {
         Command::Run(args) => args.log_file.as_deref(),
         _ => None,
@@ -44,7 +43,7 @@ fn main() {
         previous_hook(info);
     }));
 
-    let code = match run(&cli) {
+    let code = match tls::install_crypto_provider().and_then(|()| run(&cli)) {
         Ok(()) => ExitCode::Success,
         Err(err) if exit::is_broken_pipe(&err) => ExitCode::Success,
         Err(err) => {

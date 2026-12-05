@@ -411,15 +411,17 @@ fn run_probe(target: &Target) -> TestResult {
         }
         Probe::Readiness { url, .. } | Probe::Models { url } => {
             result.request = format!("GET {url}");
-            let agent: ureq::Agent = ureq::Agent::config_builder()
-                .timeout_global(Some(TEST_TIMEOUT))
-                .http_status_as_error(false)
-                .max_redirects(0)
-                .build()
-                .into();
-            let request = agent.get(url.as_str()).header("Accept", "application/json");
-            let sent = crate::host::probe::with_endpoint_auth(request, &target.endpoint)
-                .and_then(|request| request.call().context("sending the request"));
+            let sent = crate::tls::ureq_config_builder().and_then(|builder| {
+                let agent: ureq::Agent = builder
+                    .timeout_global(Some(TEST_TIMEOUT))
+                    .http_status_as_error(false)
+                    .max_redirects(0)
+                    .build()
+                    .into();
+                let request = agent.get(url.as_str()).header("Accept", "application/json");
+                crate::host::probe::with_endpoint_auth(request, &target.endpoint)
+                    .and_then(|request| request.call().context("sending the request"))
+            });
             result.latency_ms = elapsed(started);
             match sent {
                 Ok(mut response) => {

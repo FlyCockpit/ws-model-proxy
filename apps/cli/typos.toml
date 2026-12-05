@@ -9,6 +9,8 @@ extend-exclude = [
     "*.png",
     # Vendored upstream libfuse headers (test support only), see its PROVENANCE.md.
     "tests/support/exchangeless/vendor/",
+    # Verbatim upstream AWS-LC license and third-party notices bundled in release archives.
+    "AWS-LC-LICENSE.txt",
 ]
 
 [default.extend-words]

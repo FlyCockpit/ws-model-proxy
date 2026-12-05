@@ -35,6 +35,7 @@ const {
   cliInstallSource,
   defaultCliReleaseBaseUrl,
   installScript,
+  windowsInstallScript,
 } = await import("./node-http.js");
 const { SERVER_VERSION } = await import("./version.js");
 
@@ -565,5 +566,47 @@ describe.skipIf(!canRun)("install.sh behavior", () => {
     expect(out.calls).toBe(
       `cargo install --git ${CLI_REPOSITORY} --rev ${REV} --locked --force wsmp\n`,
     );
+  });
+
+  it("forces generic and target-specific AWS_LC_SYS_USE_SYSTEM overrides to 0 during source builds", () => {
+    const dir = join(work, `run-${++runs}`);
+    const home = join(dir, "home");
+    const stubs = join(dir, "stubs");
+    const envLog = join(dir, "cargo-env");
+    mkdirSync(home, { recursive: true });
+    mkdirSync(stubs, { recursive: true });
+    writeFileSync(join(stubs, "rustc"), "#!/bin/sh\necho 'host: x86_64-unknown-linux-gnu'\n", {
+      mode: 0o755,
+    });
+    writeFileSync(
+      join(stubs, "cargo"),
+      `#!/bin/sh\nenv | awk -F= '/^AWS_LC_SYS_USE_SYSTEM/ { print }' | sort > '${envLog}'\n`,
+      { mode: 0o755 },
+    );
+    const script = installScript(ORIGIN, { kind: "source" });
+    for (const shell of ["sh", "dash"].filter(has)) {
+      const result = spawnSync(shell, [], {
+        input: script,
+        encoding: "utf8",
+        env: {
+          HOME: home,
+          PATH: `${stubs}:/usr/bin:/bin`,
+          AWS_LC_SYS_USE_SYSTEM: "1",
+          AWS_LC_SYS_USE_SYSTEM_x86_64_unknown_linux_gnu: "1",
+          AWS_LC_SYS_USE_SYSTEM_aarch64_unknown_linux_musl: "1",
+        },
+      });
+      expect(result.status, `${result.stdout}${result.stderr}`).toBe(0);
+      const seen = readFileSync(envLog, "utf8").trim().split("\n");
+      expect(seen).toEqual([
+        "AWS_LC_SYS_USE_SYSTEM=0",
+        "AWS_LC_SYS_USE_SYSTEM_aarch64_unknown_linux_musl=0",
+        "AWS_LC_SYS_USE_SYSTEM_x86_64_unknown_linux_gnu=0",
+      ]);
+    }
+    const psScript = windowsInstallScript(ORIGIN, { kind: "source" });
+    expect(psScript).toContain("Env:AWS_LC_SYS_USE_SYSTEM*");
+    expect(psScript).toContain("$env:AWS_LC_SYS_USE_SYSTEM = '0'");
+    expect(psScript).toContain("$env:AWS_LC_SYS_USE_SYSTEM_x86_64_pc_windows_msvc = '0'");
   });
 });

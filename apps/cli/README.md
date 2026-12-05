@@ -37,7 +37,13 @@ The script installs the release binary of the server's version on Linux x86_64 a
 on macOS. It verifies the archive's
 SHA-256 against the release's `sha256.sum` and refuses to install on any mismatch or missing checksum.
 On other systems, or when the server pins a commit (`WMP_CLI_SOURCE_REV`), it builds from source
-with `cargo install`, which needs Rust 1.89 or newer (<https://rustup.rs>) and a C compiler.
+with `cargo install`, which needs Rust 1.89 or newer (<https://rustup.rs>) and a C compiler to
+compile AWS-LC (`aws-lc-sys`, used for hybrid `X25519MLKEM768` TLS). On `x86_64` and `aarch64`
+Linux, macOS, and Windows x64 MSVC, `aws-lc-sys` builds via its `cc` builder with pregenerated
+bindings and prebuilt NASM objects so only a C compiler is needed; other targets or custom
+configurations also need CMake (and NASM or Clang/bindgen). Building inside `apps/cli` pins `AWS_LC_SYS_USE_SYSTEM=0` in `apps/cli/.cargo/config.toml` so
+vendored AWS-LC is compiled instead of auto-linking a system library; `/install.sh` and
+`/install.ps1` set `AWS_LC_SYS_USE_SYSTEM=0` for source builds as well.
 
 On Linux the script picks the build by C library:
 
@@ -66,7 +72,7 @@ gh attestation verify wsmp-aarch64-unknown-linux-musl.tar.xz --repo FlyCockpit/w
 Or build a release tag with cargo directly:
 
 ```sh
-cargo install --git https://github.com/FlyCockpit/ws-model-proxy --tag v1.0.0 --locked wsmp
+AWS_LC_SYS_USE_SYSTEM=0 cargo install --git https://github.com/FlyCockpit/ws-model-proxy --tag v1.0.0 --locked wsmp
 ```
 
 **Windows.** In PowerShell (Windows PowerShell 5.1 or PowerShell 7), from your server:

@@ -14,6 +14,8 @@ installers = ["shell", "powershell", "homebrew"]
 # wsmp-<its own GNU triple>/wsmp. Homebrew's Linux blocks also come from GNU
 # targets. Keep genuine GNU artifacts throughout 1.x; drop them at 2.0.
 targets = ["aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"]
+# Ship AWS-LC's third-party license and copyright notices in every release archive.
+include = ["AWS-LC-LICENSE.txt"]
 # Path that installers should place binaries in
 install-path = "CARGO_HOME"
 # Where to host releases

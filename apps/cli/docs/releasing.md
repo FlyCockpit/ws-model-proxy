@@ -49,7 +49,8 @@ node on its compiled target.
 
 Release jobs reject musl binaries with an ELF interpreter or shared-library dependencies and
 add `musl-COPYRIGHT.txt` to each musl archive, refreshing its checksum and manifest hash
-before global artifacts are generated.
+before global artifacts are generated. Every target archive also includes `AWS-LC-LICENSE.txt`
+(from `dist-workspace.toml`) with the AWS-LC and third-party notices for `aws-lc-sys`.
 
 **The glibc floor is checked.** The GNU runners stay on `ubuntu-22.04` / `ubuntu-22.04-arm`
 (glibc 2.35), and `scripts/check-glibc-floor.sh` fails the release (`release.yml`, "Verify the

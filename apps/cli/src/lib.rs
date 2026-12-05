@@ -8,8 +8,8 @@
 //! `app` (the command line), `relay` (the running relay), `services` (the work
 //! the node does), `host` (the machine), `node` (what the node is, on disk),
 //! `process` (child processes) and `wire` (the relay wire format). The leaves
-//! every layer uses (`paths`, `slug`, `time`, `exit`, `display_escape`) stay
-//! at the crate root.
+//! every layer uses (`paths`, `slug`, `time`, `tls`, `exit`, `display_escape`)
+//! stay at the crate root.
 
 pub mod app;
 pub mod display_escape;
@@ -22,6 +22,7 @@ pub mod relay;
 pub mod services;
 pub mod slug;
 pub mod time;
+pub mod tls;
 pub mod wire;
 
 #[cfg(all(test, windows))]

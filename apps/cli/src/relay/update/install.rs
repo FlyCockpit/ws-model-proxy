@@ -74,7 +74,7 @@ impl Layout {
 /// plain http.
 pub fn download(url: &str, dest: &Path) -> Result<()> {
     let https = url.starts_with("https://");
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let agent: ureq::Agent = crate::tls::ureq_config_builder()?
         .timeout_global(Some(DOWNLOAD_TIMEOUT))
         .max_redirects(5)
         .https_only(https)

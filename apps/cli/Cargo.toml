@@ -56,19 +56,22 @@ rand = "0.10"
 # Temporary files for atomic config writes.
 tempfile = "3"
 # HTTP calls to the self-hosted app and OpenAI-compatible local endpoints.
-ureq = { version = "3", features = ["json"] }
+# `rustls-no-provider`: keep ureq from pulling in rustls's `ring` provider so
+# every TLS connection uses the process-wide `aws-lc-rs` provider installed by
+# `wsmp::tls` (with `prefer-post-quantum`).
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip", "json"] }
 # SHA-256 inventory identity must match the server's acknowledged revision.
 sha2 = "0.11"
 # Async HTTP transport permits cancellation to interrupt connect, upload, and
 # response reads instead of merely setting a flag beside a blocking request.
-# `rustls-no-provider`: ureq already compiles in rustls's `ring` provider, and a
-# second provider (reqwest's `rustls` feature pulls in aws-lc-rs) stops rustls
-# from choosing one, so `wss://` connects panic. `wsmp::tls` installs ring.
+# `rustls-no-provider`: reqwest reads the process-wide provider installed by
+# `wsmp::tls` rather than enabling a second provider or dropping
+# `prefer-post-quantum` through reqwest's own rustls feature set.
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "stream"] }
-# Named directly to install the process-wide `ring` crypto provider and to build
-# the relay's TLS configuration (see `wsmp::services::tls`); default features
-# would add aws-lc-rs back.
-rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+# Named directly to install the single process-wide `aws-lc-rs` crypto provider
+# with `prefer-post-quantum` (X25519MLKEM768 first, classical groups after;
+# non-FIPS) and to build the relay's TLS configuration (see `wsmp::tls`).
+rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12", "logging"] }
 # `signal`: shutdown signals (SIGTERM/SIGINT/SIGHUP on Unix; console control
 # events on Windows) start the bounded relay shutdown (`wsmp::shutdown`). On
 # Unix a handler replaces blocking them for `sigwait`, so children never
@@ -82,7 +85,7 @@ url = "2"
 # Foreground daemon websocket connection to the app relay.
 tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
 # The system's root certificates for the relay's TLS configuration, loaded once per
-# process (`wsmp::services::tls`) instead of on every connect as tungstenite's
+# process (`wsmp::tls`) instead of on every connect as tungstenite's
 # default does. Already in the build through tungstenite and reqwest (owner 11-25).
 rustls-native-certs = "0.8"
 # Structured logging. `--log-format`, `RUST_LOG`/`WSMP_LOG` filtering.

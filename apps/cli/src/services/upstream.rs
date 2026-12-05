@@ -33,8 +33,7 @@ pub(crate) fn http_client() -> Result<&'static reqwest::Client> {
     if let Some(client) = UPSTREAM_HTTP_CLIENT.get() {
         return Ok(client);
     }
-    crate::services::tls::install_crypto_provider();
-    let client = reqwest::Client::builder()
+    let client = crate::tls::reqwest_client_builder()?
         .connect_timeout(UPSTREAM_CONNECT_TIMEOUT)
         // Redirects are an execution boundary: replaying configured credentials
         // to a Location target (even same-origin) is not safe without validating

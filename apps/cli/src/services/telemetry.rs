@@ -191,7 +191,13 @@ fn run(tx: SyncSender<FromWorker>, stop: Arc<AtomicBool>, shared: Arc<Mutex<Shar
     let spawned = thread::Builder::new()
         .name("wsmp-load".to_string())
         .spawn(move || {
-            let agent = crate::host::engine::http_agent(crate::host::engine::LOAD_TIMEOUT);
+            let agent = match crate::host::engine::http_agent(crate::host::engine::LOAD_TIMEOUT) {
+                Ok(agent) => agent,
+                Err(error) => {
+                    tracing::warn!(error = %error, "load sampler stopped: TLS initialization failed");
+                    return;
+                }
+            };
             run_loads(&load_tx, &load_stop, &load_shared, move |endpoint, kind| {
                 crate::host::engine::sample_load(&agent, endpoint, *kind)
             });

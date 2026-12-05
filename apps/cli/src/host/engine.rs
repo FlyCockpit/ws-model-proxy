@@ -104,12 +104,12 @@ pub(crate) fn endpoint_header_pairs(endpoint: &EndpointConfig) -> Result<Vec<(St
     Ok(pairs)
 }
 
-pub(crate) fn http_agent(timeout: Duration) -> ureq::Agent {
-    ureq::Agent::config_builder()
+pub(crate) fn http_agent(timeout: Duration) -> Result<ureq::Agent> {
+    Ok(crate::tls::ureq_config_builder()?
         .timeout_global(Some(timeout))
         .max_redirects(0)
         .build()
-        .into()
+        .into())
 }
 
 /// GET one engine route with the endpoint's configured credentials and read
@@ -160,8 +160,17 @@ pub fn detect_engine(
     endpoint: &EndpointConfig,
     models: &[(String, Option<u64>)],
 ) -> DetectedEngine {
-    let agent = http_agent(DETECT_TIMEOUT);
-    let fetch = |route: &str, limit: u64| fetch_route(&agent, endpoint, route, limit).ok();
+    let agent = match http_agent(DETECT_TIMEOUT) {
+        Ok(agent) => Some(agent),
+        Err(error) => {
+            tracing::warn!(error = %error, "engine detection skipped: TLS initialization failed");
+            None
+        }
+    };
+    let fetch = |route: &str, limit: u64| {
+        let agent = agent.as_ref()?;
+        fetch_route(agent, endpoint, route, limit).ok()
+    };
     detect_with(endpoint.engine.declared_kind(), models, fetch)
 }
 
@@ -979,7 +988,8 @@ mod tests {
             base_url,
             ..EndpointConfig::default()
         };
-        let load = sample_load(&http_agent(LOAD_TIMEOUT), &endpoint, EngineKind::Vllm);
+        let agent = http_agent(LOAD_TIMEOUT).expect("http agent");
+        let load = sample_load(&agent, &endpoint, EngineKind::Vllm);
         server.join().expect("metrics server");
         let load = load.expect("live gauge after histogram");
         assert_eq!(load.running, 3);
@@ -1118,7 +1128,8 @@ mod tests {
             base_url,
             ..EndpointConfig::default()
         };
-        let result = fetch_route(&http_agent(DETECT_TIMEOUT), &endpoint, "props", limit);
+        let agent = http_agent(DETECT_TIMEOUT).expect("http agent");
+        let result = fetch_route(&agent, &endpoint, "props", limit);
         server.join().expect("test engine thread");
         Some(result)
     }

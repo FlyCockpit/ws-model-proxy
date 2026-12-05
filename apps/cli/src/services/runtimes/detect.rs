@@ -261,7 +261,7 @@ fn probe_port(
         IpAddr::V4(_) => format!("http://127.0.0.1:{port}/"),
         IpAddr::V6(_) => format!("http://[::1]:{port}/"),
     };
-    let agent = loopback_agent();
+    let agent = loopback_agent()?;
     let fetch = |route: &str, limit: u64| -> Option<String> {
         if Instant::now() + REQUEST_TIMEOUT > deadline {
             return None;
@@ -282,15 +282,24 @@ fn probe_port(
 /// An agent for loopback probes only: no proxy (ureq reads `*_PROXY` by
 /// default, which would carry a loopback request elsewhere), no redirects,
 /// strict timeouts. Requests carry no credentials.
-fn loopback_agent() -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .proxy(None)
-        .max_redirects(0)
-        .timeout_global(Some(REQUEST_TIMEOUT))
-        .timeout_connect(Some(CONNECT_TIMEOUT))
-        .http_status_as_error(true)
-        .build()
-        .into()
+fn loopback_agent() -> Option<ureq::Agent> {
+    let builder = match crate::tls::ureq_config_builder() {
+        Ok(builder) => builder,
+        Err(error) => {
+            tracing::warn!(error = %error, "loopback runtime probe skipped: TLS initialization failed");
+            return None;
+        }
+    };
+    Some(
+        builder
+            .proxy(None)
+            .max_redirects(0)
+            .timeout_global(Some(REQUEST_TIMEOUT))
+            .timeout_connect(Some(CONNECT_TIMEOUT))
+            .http_status_as_error(true)
+            .build()
+            .into(),
+    )
 }
 
 #[derive(Deserialize)]

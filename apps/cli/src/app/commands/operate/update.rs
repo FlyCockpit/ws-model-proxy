@@ -96,7 +96,7 @@ fn fetch_manifest(server_url: &str) -> Result<Manifest> {
     let url = base
         .join(MANIFEST_PATH)
         .context("building the manifest URL")?;
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let agent: ureq::Agent = crate::tls::ureq_config_builder()?
         .timeout_global(Some(Duration::from_secs(30)))
         .max_redirects(0)
         .build()

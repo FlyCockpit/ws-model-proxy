@@ -31,6 +31,11 @@ style. See [release notes](docs/release-notes/) for the 0.4.x history.
 
 ### Security
 
+- Prefer hybrid post-quantum key exchange (X25519MLKEM768) for TLS. The `wsmp` CLI now uses
+  rustls's non-FIPS `aws-lc-rs` crypto provider with `prefer-post-quantum` instead of `ring` across
+  all outbound TLS connections (relay WebSocket, enrollment, self-update, upstream HTTP, and local
+  engine probes), offering `X25519MLKEM768` first with classical fallback (`X25519`, `secp256r1`,
+  `secp384r1`).
 - Update the Better Auth family (`better-auth`, `@better-auth/oauth-provider`, `@better-auth/mcp`,
   `@better-auth/cimd`) from `1.7.18` to `1.7.29` (with `better-call` `1.4.6`), bringing in upstream's
   cross-client refresh-family revocation fix alongside wsmp's cross-client revoke guard as defense

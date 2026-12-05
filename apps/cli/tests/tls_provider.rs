@@ -1,11 +1,12 @@
-//! Regression test: exactly one rustls crypto provider may be compiled in.
-//! With two (reqwest's `rustls` feature adds aws-lc-rs next to ureq's ring),
-//! rustls cannot pick one from crate features and tungstenite panics on the
-//! first `wss://` connect.
+//! Regression test: exactly one rustls crypto provider (`aws-lc-rs`, never
+//! `ring`) may be compiled in. With two compiled providers, rustls cannot pick
+//! one from crate features and `tungstenite::connect` panics on the first
+//! `wss://` connect if `install_crypto_provider` has not run yet.
 //!
 //! This file runs as its own process and deliberately does not call
-//! `wsmp::services::tls::install_crypto_provider`, so the connect below takes the
-//! crate-feature fallback path that panicked.
+//! `wsmp::tls::install_crypto_provider`, so the connect below takes the
+//! crate-feature fallback path and proves rustls selects `aws-lc-rs` with
+//! `prefer-post-quantum` and without FIPS.
 
 use std::net::TcpListener;
 use std::thread;
@@ -28,5 +29,14 @@ fn wss_connect_selects_the_single_compiled_provider() {
     assert!(
         result.is_err(),
         "the fake server cannot complete a TLS handshake"
+    );
+
+    let provider = rustls::crypto::CryptoProvider::get_default()
+        .expect("single compiled provider installed by rustls");
+    assert!(!provider.fips(), "FIPS mode must be off");
+    assert_eq!(
+        provider.kx_groups.first().map(|group| group.name()),
+        Some(rustls::NamedGroup::X25519MLKEM768),
+        "compiled provider must prefer X25519MLKEM768"
     );
 }

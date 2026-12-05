@@ -184,12 +184,21 @@ pub fn probe_count_context(
     adapter_count_route: Option<&str>,
 ) -> CountContextFact {
     let declared = endpoint.engine.declared_kind();
-    let agent = engine::http_agent(engine::DETECT_TIMEOUT);
-    let post = |route: &str, body: &Value| {
-        post_json_route(&agent, endpoint, route, body, TOKENIZE_BODY_LIMIT).ok()
+    let agent = match engine::http_agent(engine::DETECT_TIMEOUT) {
+        Ok(agent) => Some(agent),
+        Err(error) => {
+            tracing::warn!(error = %error, "context-count probe skipped: TLS initialization failed");
+            None
+        }
     };
-    let get =
-        |route: &str| engine::fetch_route(&agent, endpoint, route, engine::JSON_BODY_LIMIT).ok();
+    let post = |route: &str, body: &Value| {
+        let agent = agent.as_ref()?;
+        post_json_route(agent, endpoint, route, body, TOKENIZE_BODY_LIMIT).ok()
+    };
+    let get = |route: &str| {
+        let agent = agent.as_ref()?;
+        engine::fetch_route(agent, endpoint, route, engine::JSON_BODY_LIMIT).ok()
+    };
     probe_with(
         CountProbeRequest {
             declared,
@@ -452,7 +461,7 @@ fn post_counted_until(
             format!("posting `{route}` timed out"),
         ));
     }
-    let agent = engine::http_agent(remaining);
+    let agent = engine::http_agent(remaining).map_err(|error| classify_post_error(error, route))?;
     post_json_route(&agent, endpoint, route, body, TOKENIZE_BODY_LIMIT)
         .map_err(|error| classify_post_error(error, route))
 }

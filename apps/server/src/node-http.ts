@@ -398,7 +398,21 @@ install_source() {
   command -v cargo >/dev/null 2>&1 ||
     die "cargo is not installed. Install Rust 1.89 or newer from https://rustup.rs and a C compiler (cc), then run this again."
   say "building wsmp from $WSMP_REPOSITORY ($*) with cargo; this takes a few minutes..."
-  cargo install --git "$WSMP_REPOSITORY" "$@" --locked --force wsmp
+  (
+    export AWS_LC_SYS_USE_SYSTEM=0
+    for var in $(env | awk -F= '/^AWS_LC_SYS_USE_SYSTEM_[A-Za-z0-9_]+=/ { print $1 }'); do
+      eval "export $var=0"
+    done
+    host_triple=$(rust_host)
+    case "$host_triple" in
+      ""|*[!A-Za-z0-9_-]*) ;;
+      *)
+        host_var="AWS_LC_SYS_USE_SYSTEM_$(printf '%s' "$host_triple" | tr '-' '_')"
+        eval "export $host_var=0"
+        ;;
+    esac
+    exec cargo install --git "$WSMP_REPOSITORY" "$@" --locked --force wsmp
+  )
   installed="\${CARGO_INSTALL_ROOT:-$(cargo_home)}/bin/wsmp"
   receipt_method=source
   receipt_target=$(rust_host)
@@ -571,7 +585,24 @@ function Install-Source {
     throw 'wsmp: cargo is not installed. Install Rust 1.89 or newer from https://rustup.rs (with the Visual Studio C++ build tools), then run this again.'
   }
   Say "building wsmp from $WsmpRepository ($($WsmpSourceArgs -join ' ')) with cargo; this takes a few minutes..."
-  & $cargo install --git $WsmpRepository @WsmpSourceArgs --locked --force wsmp
+  $savedUseSystem = @{}
+  foreach ($entry in Get-ChildItem Env:AWS_LC_SYS_USE_SYSTEM* -ErrorAction SilentlyContinue) {
+    $savedUseSystem[$entry.Name] = $entry.Value
+    Set-Item -Path "Env:$($entry.Name)" -Value '0'
+  }
+  $env:AWS_LC_SYS_USE_SYSTEM = '0'
+  $env:AWS_LC_SYS_USE_SYSTEM_x86_64_pc_windows_msvc = '0'
+  try {
+    & $cargo install --git $WsmpRepository @WsmpSourceArgs --locked --force wsmp
+  } finally {
+    foreach ($entry in Get-ChildItem Env:AWS_LC_SYS_USE_SYSTEM* -ErrorAction SilentlyContinue) {
+      if ($savedUseSystem.ContainsKey($entry.Name)) {
+        Set-Item -Path "Env:$($entry.Name)" -Value $savedUseSystem[$entry.Name]
+      } else {
+        Remove-Item -Path "Env:$($entry.Name)" -ErrorAction SilentlyContinue
+      }
+    }
+  }
   if ($LASTEXITCODE -ne 0) { throw 'wsmp: cargo install failed.' }
   $root = if ($env:CARGO_INSTALL_ROOT) { $env:CARGO_INSTALL_ROOT } else { Get-CargoHome }
   Join-Path $root 'bin\\wsmp.exe'

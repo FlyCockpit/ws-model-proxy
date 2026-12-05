@@ -131,7 +131,7 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn try_probe_endpoint(endpoint: &EndpointConfig) -> Result<ProbeReport> {
     let url = models_url(&endpoint.base_url)?;
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let agent: ureq::Agent = crate::tls::ureq_config_builder()?
         .timeout_global(Some(PROBE_TIMEOUT))
         .max_redirects(0)
         .build()

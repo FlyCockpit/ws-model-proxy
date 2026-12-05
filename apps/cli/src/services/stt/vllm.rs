@@ -675,30 +675,38 @@ pub(super) fn open_socket(endpoint: &EngineEndpoint) -> Result<(Socket, TcpStrea
     let config = WebSocketConfig::default()
         .max_message_size(Some(ENGINE_MESSAGE_MAX_BYTES))
         .max_frame_size(Some(ENGINE_MESSAGE_MAX_BYTES));
-    let (mut socket, _) = tungstenite::client_tls_with_config(request, tcp, Some(config), None)
-        .map_err(|error| match error {
-            tungstenite::HandshakeError::Failure(tungstenite::Error::Http(response)) => {
-                match response.status().as_u16() {
-                    // No realtime route: the engine is too old or not vLLM.
-                    404 | 405 => (
-                        RelayFailure::UnsupportedCapability,
-                        "the engine has no realtime endpoint",
-                    ),
-                    400..=499 => (
-                        RelayFailure::Upstream4xx,
-                        "the engine refused the connection",
-                    ),
-                    _ => (
-                        RelayFailure::Upstream5xx,
-                        "the engine failed the connection",
-                    ),
+    let connector = crate::tls::ws_connector(uri.scheme_str() == Some("wss")).map_err(|_| {
+        (
+            RelayFailure::Transport,
+            "could not initialize TLS for the engine",
+        )
+    })?;
+    let (mut socket, _) =
+        tungstenite::client_tls_with_config(request, tcp, Some(config), connector).map_err(
+            |error| match error {
+                tungstenite::HandshakeError::Failure(tungstenite::Error::Http(response)) => {
+                    match response.status().as_u16() {
+                        // No realtime route: the engine is too old or not vLLM.
+                        404 | 405 => (
+                            RelayFailure::UnsupportedCapability,
+                            "the engine has no realtime endpoint",
+                        ),
+                        400..=499 => (
+                            RelayFailure::Upstream4xx,
+                            "the engine refused the connection",
+                        ),
+                        _ => (
+                            RelayFailure::Upstream5xx,
+                            "the engine failed the connection",
+                        ),
+                    }
                 }
-            }
-            _ => (
-                RelayFailure::Transport,
-                "the engine WebSocket handshake failed",
-            ),
-        })?;
+                _ => (
+                    RelayFailure::Transport,
+                    "the engine WebSocket handshake failed",
+                ),
+            },
+        )?;
     // Set on the socket the reads go through, never on the clone: on Windows
     // a duplicated socket handle keeps its own receive timeout, so a timeout
     // set on `handle` would leave every read blocking for the handshake time.

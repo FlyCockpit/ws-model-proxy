@@ -36,8 +36,10 @@ confidence-threshold = 0.9
 multiple-versions = "warn"
 wildcards = "deny"
 # Crates you never want, with a reason:
-# deny = [{ crate = "openssl", reason = "use rustls instead" }]
-deny = []
+deny = [
+    { crate = "ring", reason = "TLS uses rustls aws-lc-rs with prefer-post-quantum; do not reintroduce ring" },
+    { crate = "aws-lc-fips-sys", reason = "FIPS mode is not wanted; use non-FIPS aws-lc-sys" },
+]
 
 [sources]
 # Only allow crates from crates.io by default. Add git sources explicitly.

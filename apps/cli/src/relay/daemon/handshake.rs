@@ -92,11 +92,7 @@ fn relay_redirect_allowed(from: &Url, to: &Url, followed: usize) -> bool {
 /// The connector of a relay connection: for `wss` the process's TLS configuration (its root
 /// certificates loaded once), for `ws` none.
 fn relay_connector(tls: bool) -> io::Result<Option<tungstenite::Connector>> {
-    if !tls {
-        return Ok(None);
-    }
-    crate::services::tls::native_roots_client_config()
-        .map(|config| Some(tungstenite::Connector::Rustls(config)))
+    crate::tls::ws_connector(tls)
 }
 
 fn relay_connect_timeout() -> tungstenite::Error {
@@ -170,9 +166,10 @@ fn connect_relay_with_deadline(
         let handshake_timeout = remaining()?.min(Duration::from_secs(15));
         stream.set_read_timeout(Some(handshake_timeout))?;
         stream.set_write_timeout(Some(handshake_timeout))?;
-        // connect()'s TLS defaults: rustls, the installed ring provider, native root
-        // certificates, and no custom WebSocket config; the configuration is built
-        // once per process (`native_roots_client_config`). Its first build loads the
+        // connect()'s TLS defaults: rustls, the installed aws-lc-rs provider
+        // (prefer-post-quantum), native root certificates, and no custom WebSocket
+        // config; the configuration is built once per process
+        // (`native_roots_client_config`). Its first build loads the
         // system's root certificates before any I/O the socket timeouts bound (on
         // macOS from the keychain, which can take a second under load). So the
         // handshake runs on a helper and is waited for within the same deadline, as
@@ -766,7 +763,7 @@ mod tests {
     /// A `wss` connection takes the process's TLS configuration; `ws` takes none.
     #[test]
     fn wss_connects_take_the_process_tls_configuration() {
-        let shared = crate::services::tls::native_roots_client_config().expect("native roots");
+        let shared = crate::tls::native_roots_client_config().expect("native roots");
         let Ok(Some(tungstenite::Connector::Rustls(config))) = relay_connector(true) else {
             panic!("no rustls connector for wss");
         };
@@ -800,7 +797,7 @@ mod tests {
             let second = silent_connect();
             assert!(timed_out(&second), "second: {second}");
             assert_eq!(
-                crate::services::tls::tests::ROOT_LOADS.load(std::sync::atomic::Ordering::SeqCst),
+                crate::tls::tests::ROOT_LOADS.load(std::sync::atomic::Ordering::SeqCst),
                 1
             );
             return;

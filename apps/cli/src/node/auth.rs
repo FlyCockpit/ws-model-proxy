@@ -151,13 +151,15 @@ pub fn fetch_well_known(server_url: &str) -> Result<WellKnown> {
 /// Discovery without enrollment validation, also used to diagnose an unreadable HTTP 426.
 pub(crate) fn fetch_well_known_document(server_url: &str) -> Result<WellKnown> {
     let url = join(server_url, WELL_KNOWN_PATH)?;
-    let mut response = ureq::get(url.as_str())
-        .header("Accept", "application/json")
-        .config()
+    let agent: ureq::Agent = crate::tls::ureq_config_builder()?
         .http_status_as_error(false)
         .max_redirects(0)
         .timeout_global(Some(std::time::Duration::from_secs(15)))
         .build()
+        .into();
+    let mut response = agent
+        .get(url.as_str())
+        .header("Accept", "application/json")
         .call()
         .with_context(|| format!("reaching `{}`", url.as_str()))?;
     let status = response.status().as_u16();
@@ -247,13 +249,16 @@ pub fn is_enrollment_code(code: &str) -> bool {
 pub fn enroll(server_url: &str, request: &EnrollRequest<'_>) -> Result<EnrollOutcome> {
     let url = join(server_url, ENROLL_PATH)?;
     let body = serde_json::to_vec(request).context("serializing the enrollment request")?;
-    let mut response = ureq::post(url.as_str())
-        .header("Accept", "application/json")
-        .header("Content-Type", "application/json")
-        .config()
+    let agent: ureq::Agent = crate::tls::ureq_config_builder()?
         .http_status_as_error(false)
         .max_redirects(0)
+        .timeout_global(Some(std::time::Duration::from_secs(30)))
         .build()
+        .into();
+    let mut response = agent
+        .post(url.as_str())
+        .header("Accept", "application/json")
+        .header("Content-Type", "application/json")
         .send(body)
         .with_context(|| format!("enrolling at `{}`", url.as_str()))?;
     let status = response.status().as_u16();

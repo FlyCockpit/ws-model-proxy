@@ -15,7 +15,8 @@ The Rust command-line relay client for WS Model Proxy. The `wsmp` CLI enrolls a 
 | ---- | ------------ |
 | `src/lib.rs` | Shared implementation modules used by the binary and tests. |
 | `src/main.rs` | Entry point: parse arguments, initialize logging, dispatch, map errors to exit codes. |
-| `src/<layer>/` | The crate's layers, each using only the ones below it: `app`, `relay`, `services`, `host`, `node`, `process`, `wire`, plus crate-root leaves (see `src/lib.rs`). |
+| `src/<layer>/` | The crate's layers, each using only the ones below it: `app`, `relay`, `services`, `host`, `node`, `process`, `wire`, plus crate-root leaves (`paths`, `slug`, `time`, `tls`, `exit`, `display_escape`; see `src/lib.rs`). |
+| `src/tls.rs` | Single process-wide rustls provider (non-FIPS `aws-lc-rs` with `prefer-post-quantum`) and centralized `reqwest`, `ureq`, and `tungstenite` TLS helpers. Do not reintroduce `ring` or bypass `crate::tls`. |
 | `src/app/cli.rs` | Clap argument definitions. Keep CLI shape here and command logic elsewhere. |
 | `src/app/commands/` | One file per subcommand, each exposing `Args` and `run(&Args)`, grouped by role (`setup/`, `operate/`, `internal/`). |
 | `src/node/config.rs` | Local JSON config (`config.json`): structs, load/save, validation. |

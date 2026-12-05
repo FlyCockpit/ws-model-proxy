@@ -42,6 +42,8 @@ export async function prepareBuilds({ root, directory, processes, env, bump, rel
     ...env,
     WSMP_DISABLE_DOTENV: "1",
     CI: "true",
+    AWS_LC_SYS_USE_SYSTEM: "0",
+    AWS_LC_SYS_USE_SYSTEM_x86_64_unknown_linux_musl: "0",
     CARGO_TARGET_DIR: join(directory, "cargo-target"),
     CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: "musl-gcc",
     CC_x86_64_unknown_linux_musl: "musl-gcc",

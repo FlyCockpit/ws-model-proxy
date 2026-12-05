@@ -654,8 +654,7 @@ fn send_media_error(
 /// 3xx response visible to `fetch_media` as a `Status` error rather than chasing
 /// its `Location` header.
 fn build_media_fetch_client() -> Result<reqwest::Client> {
-    crate::services::tls::install_crypto_provider();
-    reqwest::Client::builder()
+    crate::tls::reqwest_client_builder()?
         .timeout(RELAY_MEDIA_FETCH_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
         .build()

@@ -963,7 +963,8 @@ impl Runtime for NativeRuntime {
         let Ok(timeout) = deadline.remaining() else {
             return Err(HealthMiss::Timeout);
         };
-        let agent = ureq::Agent::config_builder()
+        let agent = crate::tls::ureq_config_builder()
+            .map_err(|_| HealthMiss::Unreachable)?
             .timeout_global(Some(timeout))
             .http_status_as_error(false)
             .max_redirects(0)

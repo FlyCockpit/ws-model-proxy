@@ -12,6 +12,11 @@ We aim to acknowledge reports within 72 hours and agree on a fix and disclosure 
 
 This CLI includes several baseline protections:
 
+- **Hybrid post-quantum TLS by default** — rustls uses the non-FIPS
+  `aws-lc-rs` crypto provider with `prefer-post-quantum`, installed once
+  process-wide by `wsmp::tls` with no silent fallback. Outbound TLS clients
+  offer `X25519MLKEM768` (`0x11ec`) first in TLS 1.3 and fall back to
+  classical groups (`X25519`, `secp256r1`, `secp384r1`) for classical-only peers.
 - **`#![forbid(unsafe_code)]`-equivalent** lint at the crate level — no `unsafe`
   without an explicit, reviewed change.
 - **`cargo-deny`** in CI: a license allowlist, banned/duplicate-crate checks,
