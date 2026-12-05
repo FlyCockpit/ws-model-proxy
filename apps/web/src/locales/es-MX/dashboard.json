@@ -2313,6 +2313,51 @@
         "yes": "Razonamiento",
         "no": "Sin razonamiento"
       },
+      "reasoningConfig": {
+        "label": "Niveles de razonamiento",
+        "hint": "Anulación opcional de los niveles de razonamiento admitidos y el nivel predeterminado. Los pools anuncian la unión y filtran las solicitudes por nivel.",
+        "summary": "Niveles: {{summary}}",
+        "clearOverride": "Usar lo declarado por el nodo",
+        "scopeLabel": "Alcance de niveles de razonamiento",
+        "scope": {
+          "all": "Todas las superficies",
+          "per_surface": "Por superficie"
+        },
+        "surfaces": {
+          "openaiChatCompletions": "OpenAI Chat Completions",
+          "openaiResponses": "OpenAI Responses",
+          "anthropicMessages": "Anthropic Messages"
+        },
+        "shortSurfaces": {
+          "openaiChatCompletions": "Chat",
+          "openaiResponses": "Responses",
+          "anthropicMessages": "Messages"
+        },
+        "defaultOnly": "predeterminado: {{level}}",
+        "levels": {
+          "none": "Ninguno",
+          "minimal": "Mínimo",
+          "low": "Bajo",
+          "medium": "Medio",
+          "high": "Alto",
+          "xhigh": "Muy alto",
+          "max": "Máximo"
+        },
+        "supportedLevels": "Niveles admitidos",
+        "defaultLevel": "Nivel predeterminado",
+        "defaultNone": "Sin especificar",
+        "encoding": "Codificación",
+        "encodingAuto": "Automática (predeterminada)",
+        "encodings": {
+          "openai_reasoning_effort": "OpenAI reasoning_effort",
+          "openai_reasoning_object": "OpenAI reasoning.effort",
+          "openai_output_config_effort": "OpenAI output_config.effort",
+          "openai_top_level_effort": "OpenAI effort de nivel superior",
+          "anthropic_thinking": "Presupuesto de pensamiento Anthropic",
+          "anthropic_adaptive_thinking": "Pensamiento adaptativo Anthropic",
+          "anthropic_output_config_effort": "Anthropic output_config.effort"
+        }
+      },
       "values": {
         "text_generation": "Texto",
         "vision_input": "Imágenes de entrada",

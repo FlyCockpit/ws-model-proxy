@@ -2,9 +2,16 @@ import { describe, expect, it } from "vitest";
 import { parseOpenAiCompatibleCapabilities } from "./openai-compatible-capabilities";
 import {
   ANTHROPIC_THINKING_BUDGET_MAX,
+  anthropicBudgetToReasoningLevel,
+  effectiveReasoningConfigOverride,
   encodeReasoning,
+  mergeReasoningConfigOverride,
+  orderReasoningLevels,
+  reasoningConfigOverrideInputSchema,
+  reasoningConfigOverrideValueSchema,
   reasoningConfigSchema,
   reasoningSelectorState,
+  resolveEffectiveReasoningConfig,
 } from "./reasoning-contract";
 
 describe("reasoning config", () => {
@@ -313,5 +320,161 @@ describe("reasoningSelectorState", () => {
       levelsUnknown: true,
       options: ["unset", "none", "minimal", "low", "medium", "high", "xhigh", "max"],
     });
+  });
+});
+
+describe("reasoningConfigOverride schemas and effective resolution", () => {
+  it("validates all-surfaces and per-surface overrides and rejects invalid combinations", () => {
+    expect(
+      reasoningConfigOverrideInputSchema.safeParse({
+        supportedLevels: ["high", "low"],
+        defaultLevel: "low",
+      }).success,
+    ).toBe(true);
+    // Surface-specific encoding is rejected on all-surfaces override.
+    expect(
+      reasoningConfigOverrideInputSchema.safeParse({
+        supportedLevels: ["low", "high"],
+        encoding: { kind: "openai_reasoning_effort" },
+      }).success,
+    ).toBe(false);
+    // Per-surface overrides allow surface-compatible encodings and reject incompatible ones.
+    expect(
+      reasoningConfigOverrideInputSchema.safeParse({
+        openaiChatCompletions: {
+          supportedLevels: ["low", "high"],
+          defaultLevel: "low",
+          encoding: { kind: "openai_reasoning_effort" },
+        },
+        anthropicMessages: {
+          supportedLevels: ["low", "high"],
+          encoding: { kind: "anthropic_thinking", budgetByLevel: { low: 2048 } },
+        },
+      }).success,
+    ).toBe(true);
+    expect(
+      reasoningConfigOverrideInputSchema.safeParse({
+        openaiChatCompletions: {
+          encoding: { kind: "anthropic_thinking" },
+        },
+      }).success,
+    ).toBe(false);
+    expect(
+      reasoningConfigOverrideInputSchema.safeParse({
+        anthropicMessages: {
+          encoding: { kind: "openai_reasoning_object" },
+        },
+      }).success,
+    ).toBe(false);
+    // Empty object and mixed flat/per-surface keys are rejected.
+    expect(reasoningConfigOverrideInputSchema.safeParse({}).success).toBe(false);
+    expect(
+      reasoningConfigOverrideInputSchema.safeParse({
+        supportedLevels: ["low"],
+        openaiChatCompletions: { supportedLevels: ["low"] },
+      }).success,
+    ).toBe(false);
+    // Per-surface null clears one surface on input, but is rejected in stored value schema.
+    expect(
+      reasoningConfigOverrideInputSchema.safeParse({ openaiChatCompletions: null }).success,
+    ).toBe(true);
+    expect(
+      reasoningConfigOverrideValueSchema.safeParse({ openaiChatCompletions: null }).success,
+    ).toBe(false);
+  });
+
+  it("merges per-surface overrides, clears individual or all surfaces, and prefers override over detected", () => {
+    const detected = {
+      openaiChatCompletions: { supportedLevels: ["low", "medium"], defaultLevel: "low" },
+      openaiResponses: { supportedLevels: ["low", "medium", "high"], defaultLevel: "medium" },
+    } as const;
+    const allOverride = mergeReasoningConfigOverride(null, {
+      supportedLevels: ["high", "medium"],
+      defaultLevel: "high",
+    });
+    expect(
+      resolveEffectiveReasoningConfig({
+        override: allOverride,
+        detected: {
+          openaiChatCompletions: { supportedLevels: ["low", "medium"], defaultLevel: "low" },
+        },
+        surface: "openaiChatCompletions",
+      }),
+    ).toEqual({ supportedLevels: ["high", "medium"], defaultLevel: "high" });
+    // Clearing one surface from an all-surfaces override expands and removes only that surface.
+    const partialClear = mergeReasoningConfigOverride(allOverride, {
+      openaiChatCompletions: null,
+    });
+    expect(partialClear).toEqual({
+      openaiResponses: { supportedLevels: ["high", "medium"], defaultLevel: "high" },
+      anthropicMessages: { supportedLevels: ["high", "medium"], defaultLevel: "high" },
+    });
+    // Effective config falls back to node-declared on the cleared surface while keeping others.
+    expect(
+      resolveEffectiveReasoningConfig({
+        override: partialClear,
+        detected: {
+          openaiChatCompletions: {
+            ...detected.openaiChatCompletions,
+            supportedLevels: ["low", "medium"],
+          },
+          openaiResponses: {
+            ...detected.openaiResponses,
+            supportedLevels: ["low", "medium", "high"],
+          },
+        },
+        surface: "openaiChatCompletions",
+      }),
+    ).toEqual({ supportedLevels: ["low", "medium"], defaultLevel: "low" });
+    expect(
+      effectiveReasoningConfigOverride({
+        override: { openaiChatCompletions: { supportedLevels: ["high"] } },
+        detected: {
+          openaiChatCompletions: { supportedLevels: ["low"] },
+          openaiResponses: { supportedLevels: ["medium"] },
+        },
+      }),
+    ).toEqual({
+      openaiChatCompletions: { supportedLevels: ["high"] },
+      openaiResponses: { supportedLevels: ["medium"] },
+    });
+    // Clearing all surfaces returns null.
+    expect(mergeReasoningConfigOverride(partialClear, null)).toBeNull();
+    expect(
+      mergeReasoningConfigOverride(
+        { openaiChatCompletions: { supportedLevels: ["low"] } },
+        { openaiChatCompletions: null },
+      ),
+    ).toBeNull();
+  });
+
+  it("orders levels canonically and maps Anthropic thinking budgets to levels", () => {
+    expect(orderReasoningLevels(["max", "low", "none", "high", "low"])).toEqual([
+      "none",
+      "low",
+      "high",
+      "max",
+    ]);
+    expect(anthropicBudgetToReasoningLevel(16384)).toBe("high");
+    expect(
+      anthropicBudgetToReasoningLevel(4096, {
+        encoding: { kind: "anthropic_thinking", budgetByLevel: { medium: 4096 } },
+      }),
+    ).toBe("medium");
+    // Explicit custom budget wins even when it collides with another level's default budget.
+    expect(
+      anthropicBudgetToReasoningLevel(8192, {
+        supportedLevels: ["high"],
+        encoding: { kind: "anthropic_thinking", budgetByLevel: { high: 8192 } },
+      }),
+    ).toBe("high");
+    // Once a level has a custom budget, its old default budget no longer maps to that level.
+    expect(
+      anthropicBudgetToReasoningLevel(2048, {
+        supportedLevels: ["low", "high"],
+        encoding: { kind: "anthropic_thinking", budgetByLevel: { low: 4096 } },
+      }),
+    ).toBeUndefined();
+    expect(anthropicBudgetToReasoningLevel(5555)).toBeUndefined();
   });
 });

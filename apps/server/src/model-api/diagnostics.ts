@@ -6,10 +6,7 @@
  * Synthetic requests and responses are never persisted as content.
  */
 
-import {
-  openAiCapabilitiesFromCoarse,
-  supportsChatCompletions,
-} from "@ws-model-proxy/api/lib/openai-compatible-capabilities";
+import { supportsChatCompletions } from "@ws-model-proxy/api/lib/openai-compatible-capabilities";
 import prisma from "@ws-model-proxy/db";
 import { type RelaySessionManager, relaySessionManager } from "../relay/session-manager.js";
 import { PostgresCapacityAdmissionStore } from "./capacity/postgres-store.js";
@@ -23,6 +20,7 @@ import { extractAssistantTextFromChatCompletion, readResponseUtf8 } from "./medi
 import { PROBE_MAX_TOKENS, probeReasoningFields } from "./probe-settings.js";
 import { poolRoutes } from "./resolve.js";
 import { poolMemberDiagnosticHandler } from "./routes.js";
+import { servedModelCapabilities } from "./served-model-capabilities.js";
 
 const TEST_TIMEOUT_MS = 20_000;
 const EXPECTED_PROBE_WORD = /\bpong\b/i;
@@ -219,7 +217,7 @@ async function poolMemberTest({
   if (!model) {
     return { outcome: "not-relay-capable" };
   }
-  const effectiveCapabilities = openAiCapabilitiesFromCoarse(model.capabilities);
+  const effectiveCapabilities = servedModelCapabilities(model);
   const supportsChat = supportsChatCompletions({
     capabilities: effectiveCapabilities,
     coarse: model.capabilities,

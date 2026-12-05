@@ -62,8 +62,12 @@ const commonCapabilityShape = {
       tools: booleanSupportSchema,
       /** Reasoning (thinking) controls; absent is unknown, and only false refuses them. */
       reasoning: booleanSupportSchema,
+      reasoningConfig: reasoningConfigSchema.optional(),
     })
     .strict()
+    .superRefine((value, context) =>
+      validateSurfaceReasoningConfig(value, "openaiChatCompletions", context),
+    )
     .optional(),
   embeddings: z
     .object({
@@ -85,8 +89,12 @@ const commonCapabilityShape = {
       compact: booleanSupportSchema,
       tools: booleanSupportSchema,
       reasoning: booleanSupportSchema,
+      reasoningConfig: reasoningConfigSchema.optional(),
     })
     .strict()
+    .superRefine((value, context) =>
+      validateSurfaceReasoningConfig(value, "openaiResponses", context),
+    )
     .optional(),
 } as const;
 

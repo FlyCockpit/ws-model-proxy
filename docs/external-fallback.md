@@ -698,7 +698,12 @@ saturated pools stay listed. `owner/pool:external` is listed next to a listed pl
 name when this caller could be served that way (switch on, the cloud mode covers the
 caller, and at least one cloud member or an own-key route), from configuration, not
 provider health. A pool with only cloud members lists `owner/pool:external` alone on
-the same conditions (its plain name is never callable).
+the same conditions (its plain name is never callable). Plain pool and alias entries
+advertise `reasoning_levels` (the canonical-order union of active local members'
+effective supported levels) and `default_reasoning_level` (only when every active local
+member shares that default), mirrored under `capabilities`; both fields are omitted when
+reasoning is unsupported or levels are unknown, and are omitted on `owner/pool:external`
+entries because cloud reasoning capabilities belong to the external provider.
 
 Attempts that are refused before provider I/O settle their token-count and spend
 reservations at zero. If bytes may have reached the provider and no trustworthy

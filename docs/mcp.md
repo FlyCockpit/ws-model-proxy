@@ -496,14 +496,37 @@ member.
 
 Whether a served model takes tool calls and reasoning (thinking) controls is
 not detected: declare it with `runtime_update`'s `modelCapabilities`
-(`{runtimeModelId, tools?, reasoning?}`, each `true`, `false`, or `null` for
-unknown) once you know it, for example from the engine's tool-call parser
-flags. A pool sends tool or reasoning requests to members declared `true`
-first, then to unknown members, and never to a member declared `false` (a
-reasoning effort of `"none"` still reaches it). Directly addressed models are
-not filtered. `runtimes_get` shows the declarations on each
-served model, and `/v1/models` advertises `supports_tools` /
-`supports_reasoning` once they are known.
+(`{runtimeModelId, capabilities?, tools?, reasoning?, reasoningConfig?}`, where
+`tools` and `reasoning` are each `true`, `false`, or `null` for unknown) once
+you know it, for example from the engine's tool-call parser flags. You can also
+override a served model's reasoning levels and default with `reasoningConfig`
+either for all surfaces (`{supportedLevels?, defaultLevel?}`) or per protocol
+surface (`{openaiChatCompletions?, openaiResponses?, anthropicMessages?}`, each
+taking `{supportedLevels?, defaultLevel?, encoding?}`, or `null` to clear one
+surface). Setting a `reasoningConfig` override requires `reasoning: true`;
+passing `reasoningConfig: null` clears the override back to what the node
+declared. The effective config for a surface is the owner override if set, else
+node-declared.
+
+A pool sends tool or reasoning requests to members declared `true` first, then
+to unknown members, and never to a member declared `false` (a reasoning effort
+of `"none"` still reaches `false`, though it is kept off reasoning members
+whose `supportedLevels` exclude `"none"`). When a request asks for a specific
+reasoning level (`reasoning_effort`, `reasoning.effort`, `output_config.effort`,
+`effort`, or Anthropic `thinking`), pools filter out members that cannot serve
+that level before the normal routing order (cache affinity, metrics, and limits
+stay unchanged); requests with no level use each member's own default; if no
+member can serve the requested level, the proxy returns `400`
+(`unsupported_capability`). Directly addressed models are not filtered.
+`runtimes_get` shows the declarations and effective `reasoningConfig` on each
+served model. `/v1/models` advertises `supports_tools`, `supports_reasoning`,
+`reasoning_levels` (in canonical order `none`, `minimal`, `low`, `medium`,
+`high`, `xhigh`, `max`) and `default_reasoning_level` (and mirrors them under
+`capabilities`) from the effective config for the surface being served, omitted
+when reasoning is unsupported or levels are unknown. Pools and aliases
+advertise the union of their active local members' `reasoning_levels` and
+`default_reasoning_level` only when every active member supports one shared
+default (omitted otherwise, and omitted on `:external`).
 
 Put model downloads and other setup in an idempotent `prepare` step, so applying
 a profile on a fresh node fetches weights by itself. A spec is at most 48 KiB as

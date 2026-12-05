@@ -1,5 +1,10 @@
 import { z } from "zod";
 import { NODE_LOCAL_PLACEHOLDERS } from "../lib/command-render";
+import {
+  reasoningConfigOverrideInputSchema,
+  reasoningConfigOverrideValueSchema,
+  validateSetCapabilitiesReasoning,
+} from "../lib/reasoning-contract";
 import { COMPAT_ENDPOINTS, requestCompatSchema } from "../lib/request-compat";
 import {
   authoredRuntimeSpecSchema,
@@ -65,18 +70,22 @@ export const runtimeSlugSchema = slugSchema.refine(
 
 // ── Views ──
 
-/** A served-model capability change sets at least one of capabilities, tools and reasoning. */
+/** A served-model capability change sets at least one of capabilities, tools, reasoning or reasoningConfig. */
 export function changesServedModelCapabilities(input: {
   capabilities?: unknown;
   tools?: unknown;
   reasoning?: unknown;
+  reasoningConfig?: unknown;
 }): boolean {
   return (
-    input.capabilities !== undefined || input.tools !== undefined || input.reasoning !== undefined
+    input.capabilities !== undefined ||
+    input.tools !== undefined ||
+    input.reasoning !== undefined ||
+    input.reasoningConfig !== undefined
   );
 }
 export const SERVED_MODEL_CAPABILITIES_REQUIRED = {
-  message: "Set capabilities, tools or reasoning.",
+  message: "Set capabilities, tools, reasoning or reasoningConfig.",
 };
 
 export const runtimeModelViewSchema = z
@@ -91,6 +100,14 @@ export const runtimeModelViewSchema = z
     tools: z.boolean().nullable(),
     /** The owner's declaration that the model takes reasoning controls; null: unknown. */
     reasoning: z.boolean().nullable(),
+    /** Node-declared reasoning config (per surface or all surfaces); null: none declared. */
+    detectedReasoningConfig: reasoningConfigOverrideValueSchema.nullable(),
+    /** Owner's raw reasoning config override (per surface or all surfaces); null: no override. */
+    declaredReasoningConfig: reasoningConfigOverrideValueSchema.nullable(),
+    /** Effective reasoning config (owner override if set, else node-declared); null: none. */
+    reasoningConfig: reasoningConfigOverrideValueSchema.nullable(),
+    /** Whether reasoningConfig has an active owner override. */
+    reasoningConfigOverridden: z.boolean(),
     retired: z.boolean(),
     /** Pools using this served model (own and contributed). */
     pools: z.array(
@@ -863,12 +880,19 @@ export const runtimesContract = {
           tools: z.boolean().nullable().optional(),
           /** Takes reasoning controls. null: unknown. Absent: unchanged. */
           reasoning: z.boolean().nullable().optional(),
+          /**
+           * Reasoning config override for all surfaces or per protocol surface
+           * (`openaiChatCompletions`, `openaiResponses`, `anthropicMessages`).
+           * Requires `reasoning: true`. null clears the override back to node-declared.
+           */
+          reasoningConfig: reasoningConfigOverrideInputSchema.nullable().optional(),
           note: noteSchema.optional(),
         })
         .strict()
-        .refine(changesServedModelCapabilities, SERVED_MODEL_CAPABILITIES_REQUIRED),
+        .refine(changesServedModelCapabilities, SERVED_MODEL_CAPABILITIES_REQUIRED)
+        .superRefine(validateSetCapabilitiesReasoning),
       runtimeModelViewSchema,
-      "Override a served model's capabilities, or declare whether it takes tool calls and reasoning.",
+      "Override a served model's capabilities, or declare whether it takes tool calls, reasoning, and reasoning levels.",
       ["runtime_update"],
     ),
   },

@@ -276,5 +276,268 @@ describe("declared tool and reasoning advertisement", () => {
     const ext = openAiModelListExtensions(externalModelListFlags(flags));
     expect(ext).not.toHaveProperty("supports_tools");
     expect(ext).not.toHaveProperty("supports_reasoning");
+    expect(ext).not.toHaveProperty("reasoning_levels");
+    expect(ext).not.toHaveProperty("default_reasoning_level");
   });
+});
+
+describe("reasoning_levels and default_reasoning_level advertisement", () => {
+  const modelRow = (
+    id: string,
+    opts: {
+      reasoning?: boolean | null;
+      reasoningConfig?: unknown;
+      detectedReasoningConfig?: unknown;
+      capabilities?: string[];
+      active?: boolean;
+    } = {},
+  ) => ({
+    active: opts.active ?? true,
+    model: {
+      id,
+      capabilities: opts.capabilities ?? ["TEXT_GENERATION"],
+      reasoning: opts.reasoning ?? null,
+      reasoningConfig: opts.reasoningConfig ?? null,
+      detectedReasoningConfig: opts.detectedReasoningConfig ?? null,
+    },
+  });
+
+  it("orders single-model reasoning_levels canonically and includes default_reasoning_level", () => {
+    const ext = openAiModelListExtensionsFromCapabilities({
+      version: 1,
+      protocol: "openai-compatible",
+      chatCompletions: {
+        supported: true,
+        streaming: true,
+        reasoning: true,
+        reasoningConfig: {
+          supportedLevels: ["max", "low", "high", "none"],
+          defaultLevel: "high",
+        },
+      },
+    });
+    expect(ext).toMatchObject({
+      supports_reasoning: true,
+      reasoning_levels: ["none", "low", "high", "max"],
+      default_reasoning_level: "high",
+      capabilities: {
+        reasoning: true,
+        reasoning_levels: ["none", "low", "high", "max"],
+        default_reasoning_level: "high",
+      },
+    });
+  });
+
+  it("omits reasoning_levels and default_reasoning_level when reasoning is unsupported or levels are unknown", () => {
+    const noLevels = openAiModelListExtensionsFromCapabilities({
+      version: 1,
+      protocol: "openai-compatible",
+      chatCompletions: { supported: true, reasoning: true },
+    });
+    expect(noLevels.supports_reasoning).toBe(true);
+    expect(noLevels).not.toHaveProperty("reasoning_levels");
+    expect(noLevels).not.toHaveProperty("default_reasoning_level");
+
+    const defaultWithoutLevels = openAiModelListExtensionsFromCapabilities({
+      version: 1,
+      protocol: "openai-compatible",
+      chatCompletions: {
+        supported: true,
+        reasoning: true,
+        reasoningConfig: { defaultLevel: "medium" },
+      },
+    });
+    expect(defaultWithoutLevels).not.toHaveProperty("reasoning_levels");
+    expect(defaultWithoutLevels).not.toHaveProperty("default_reasoning_level");
+
+    const disabled = openAiModelListExtensionsFromCapabilities({
+      version: 1,
+      protocol: "openai-compatible",
+      chatCompletions: { supported: true, reasoning: false },
+    });
+    expect(disabled).not.toHaveProperty("reasoning_levels");
+    expect(disabled).not.toHaveProperty("default_reasoning_level");
+  });
+
+  it("reads the effective config for the surface being served", () => {
+    const v4 = {
+      version: 4 as const,
+      protocol: "openai-compatible" as const,
+      surfaces: {
+        openaiChatCompletions: {
+          source: "declared" as const,
+          confidence: "exact" as const,
+          operations: ["create" as const],
+          reasoning: true,
+          reasoningConfig: {
+            supportedLevels: ["low" as const, "medium" as const],
+            defaultLevel: "low" as const,
+          },
+        },
+        openaiResponses: {
+          source: "declared" as const,
+          confidence: "exact" as const,
+          operations: ["create" as const],
+          reasoning: true,
+          reasoningConfig: {
+            supportedLevels: ["high" as const, "xhigh" as const],
+            defaultLevel: "high" as const,
+          },
+        },
+      },
+    };
+    expect(
+      openAiModelListExtensionsFromCapabilities(v4, { surface: "openaiChatCompletions" }),
+    ).toMatchObject({
+      reasoning_levels: ["low", "medium"],
+      default_reasoning_level: "low",
+    });
+    expect(
+      openAiModelListExtensionsFromCapabilities(v4, { surface: "openaiResponses" }),
+    ).toMatchObject({
+      reasoning_levels: ["high", "xhigh"],
+      default_reasoning_level: "high",
+    });
+    expect(
+      openAiModelListExtensionsFromCapabilities(v4, { surface: "anthropicMessages" }),
+    ).not.toHaveProperty("reasoning_levels");
+  });
+
+  it("unions pool member levels and advertises default_reasoning_level only when every active member shares it", () => {
+    const sharedDefault = openAiModelListExtensions(
+      poolModelListFlags([
+        modelRow("a", {
+          reasoning: true,
+          reasoningConfig: { supportedLevels: ["low", "medium"], defaultLevel: "medium" },
+        }),
+        modelRow("b", {
+          reasoning: true,
+          reasoningConfig: { supportedLevels: ["high", "medium"], defaultLevel: "medium" },
+        }),
+      ]),
+    );
+    expect(sharedDefault).toMatchObject({
+      reasoning_levels: ["low", "medium", "high"],
+      default_reasoning_level: "medium",
+    });
+
+    // Differing defaults -> union levels kept, default omitted.
+    const differingDefaults = openAiModelListExtensions(
+      poolModelListFlags([
+        modelRow("a", {
+          reasoning: true,
+          reasoningConfig: { supportedLevels: ["low", "medium"], defaultLevel: "low" },
+        }),
+        modelRow("b", {
+          reasoning: true,
+          reasoningConfig: { supportedLevels: ["medium", "high"], defaultLevel: "high" },
+        }),
+      ]),
+    );
+    expect(differingDefaults.reasoning_levels).toEqual(["low", "medium", "high"]);
+    expect(differingDefaults).not.toHaveProperty("default_reasoning_level");
+
+    // One member lacks reasoning/default -> union levels kept, default omitted.
+    const mixedWithNonReasoning = openAiModelListExtensions(
+      poolModelListFlags([
+        modelRow("a", {
+          reasoning: true,
+          reasoningConfig: { supportedLevels: ["low", "medium"], defaultLevel: "medium" },
+        }),
+        modelRow("b", { reasoning: false }),
+      ]),
+    );
+    expect(mixedWithNonReasoning.reasoning_levels).toEqual(["low", "medium"]);
+    expect(mixedWithNonReasoning).not.toHaveProperty("default_reasoning_level");
+
+    // Disabled member does not break shared default or add levels.
+    const withDisabled = openAiModelListFlagsWithDisabled();
+    expect(withDisabled).toMatchObject({
+      reasoning_levels: ["low", "medium"],
+      default_reasoning_level: "medium",
+    });
+
+    // :external strips local reasoning_levels and default_reasoning_level.
+    const external = openAiModelListExtensions(
+      externalModelListFlags(
+        poolModelListFlags([
+          modelRow("a", {
+            reasoning: true,
+            reasoningConfig: { supportedLevels: ["low", "high"], defaultLevel: "high" },
+          }),
+        ]),
+      ),
+    );
+    expect(external).not.toHaveProperty("reasoning_levels");
+    expect(external).not.toHaveProperty("default_reasoning_level");
+    expect(external.capabilities).not.toHaveProperty("reasoning_levels");
+    expect(external.capabilities).not.toHaveProperty("default_reasoning_level");
+  });
+
+  it("resolves one surface for the whole pool and never mixes levels across incompatible surfaces", () => {
+    // Responses-recommended pool: Member 1 supports Responses ["low"]; Member 2 is Chat-only ["high"].
+    // Advertising on openaiResponses must NOT pull Member 2's Chat-only "high" into the union.
+    const mixedSurface = openAiModelListExtensions(
+      poolModelListFlags(
+        [
+          modelRow("responses-member", {
+            capabilities: ["TEXT_GENERATION", "RESPONSES_API"],
+            reasoning: true,
+            reasoningConfig: {
+              openaiResponses: { supportedLevels: ["low"], defaultLevel: "low" },
+            },
+          }),
+          modelRow("chat-only-member", {
+            capabilities: ["TEXT_GENERATION"],
+            reasoning: true,
+            reasoningConfig: {
+              openaiChatCompletions: { supportedLevels: ["high"], defaultLevel: "high" },
+            },
+          }),
+        ],
+        { preferredSurface: "openaiResponses" },
+      ),
+    );
+    expect(mixedSurface.reasoning_levels).toEqual(["low"]);
+    expect(mixedSurface).not.toHaveProperty("default_reasoning_level");
+
+    // Local Anthropic-native pool advertises anthropicMessages levels.
+    const anthropicPool = openAiModelListExtensions(
+      poolModelListFlags([
+        {
+          active: true,
+          model: {
+            id: "claude-local",
+            api: "ANTHROPIC",
+            capabilities: ["TEXT_GENERATION"],
+            reasoning: true,
+            reasoningConfig: {
+              anthropicMessages: { supportedLevels: ["high", "low"], defaultLevel: "high" },
+            },
+          },
+        },
+      ]),
+    );
+    expect(anthropicPool).toMatchObject({
+      supports_reasoning: true,
+      reasoning_levels: ["low", "high"],
+      default_reasoning_level: "high",
+    });
+  });
+
+  function openAiModelListFlagsWithDisabled() {
+    return openAiModelListExtensions(
+      poolModelListFlags([
+        modelRow("a", {
+          reasoning: true,
+          reasoningConfig: { supportedLevels: ["low", "medium"], defaultLevel: "medium" },
+        }),
+        modelRow("b", {
+          active: false,
+          reasoning: true,
+          reasoningConfig: { supportedLevels: ["max"], defaultLevel: "max" },
+        }),
+      ]),
+    );
+  }
 });

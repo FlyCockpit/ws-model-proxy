@@ -457,6 +457,53 @@ describe("0.4.0 MCP tool manifest", () => {
         modelCapabilities: [{ runtimeModelId: "m", tools: null }],
       }).success,
     ).toBe(true);
+    expect(
+      update?.input.safeParse({
+        runtimeId: "r",
+        modelCapabilities: [
+          {
+            runtimeModelId: "m",
+            reasoning: true,
+            reasoningConfig: { supportedLevels: ["low", "high"], defaultLevel: "low" },
+          },
+        ],
+      }).success,
+    ).toBe(true);
+    expect(
+      update?.input.safeParse({
+        runtimeId: "r",
+        modelCapabilities: [
+          {
+            runtimeModelId: "m",
+            reasoning: true,
+            reasoningConfig: {
+              openaiChatCompletions: {
+                supportedLevels: ["low", "high"],
+                encoding: { kind: "openai_reasoning_effort" },
+              },
+            },
+          },
+        ],
+      }).success,
+    ).toBe(true);
+    expect(
+      update?.input.safeParse({
+        runtimeId: "r",
+        modelCapabilities: [{ runtimeModelId: "m", reasoningConfig: null }],
+      }).success,
+    ).toBe(true);
+    expect(
+      update?.input.safeParse({
+        runtimeId: "r",
+        modelCapabilities: [
+          {
+            runtimeModelId: "m",
+            reasoning: false,
+            reasoningConfig: { supportedLevels: ["low"] },
+          },
+        ],
+      }).success,
+    ).toBe(false);
   });
 
   it("uses the user's words in names and descriptions", () => {

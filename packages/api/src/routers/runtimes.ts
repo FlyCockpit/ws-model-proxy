@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { ORPCError } from "@orpc/server";
 import { hasProvedEmail } from "@ws-model-proxy/auth/proved-email";
-import prisma from "@ws-model-proxy/db";
+import prisma, { Prisma } from "@ws-model-proxy/db";
 import { contractProcedure, type SignedInContext } from "../contract-procedure";
 import { agentRulesApply } from "../contracts/auth-context";
 import type { RefusalReason } from "../contracts/refusals";
@@ -35,6 +35,13 @@ import {
 import { endSteps } from "../lib/operator-need";
 import { PlacementPlanner } from "../lib/placement";
 import { loadPlacementContext } from "../lib/placement-load";
+import {
+  effectiveReasoningConfigOverride,
+  hasDetectedReasoningForInput,
+  mergeReasoningConfigOverride,
+  parseReasoningConfigOverride,
+  reasoningConfigInputSetsAnyConfig,
+} from "../lib/reasoning-contract";
 import {
   isForeignKeyViolation,
   isUniqueViolation,
@@ -301,6 +308,8 @@ type RuntimeModelRow = {
   capabilitiesOverridden: boolean;
   declaredTools: boolean | null;
   declaredReasoning: boolean | null;
+  detectedReasoningConfig?: unknown;
+  declaredReasoningConfig?: unknown;
   retired: boolean;
   Members: Array<{
     poolId: string;
@@ -310,6 +319,15 @@ type RuntimeModelRow = {
 };
 
 function runtimeModelView(model: RuntimeModelRow) {
+  const detectedReasoningConfig = parseReasoningConfigOverride(model.detectedReasoningConfig);
+  const declaredReasoningConfig = parseReasoningConfigOverride(model.declaredReasoningConfig);
+  const reasoningDisabled = model.declaredReasoning === false;
+  const effectiveReasoningConfig = reasoningDisabled
+    ? null
+    : effectiveReasoningConfigOverride({
+        override: declaredReasoningConfig,
+        detected: detectedReasoningConfig,
+      });
   return {
     id: model.id,
     upstreamModelId: model.upstreamModelId,
@@ -321,6 +339,10 @@ function runtimeModelView(model: RuntimeModelRow) {
     capabilitiesOverridden: model.capabilitiesOverridden,
     tools: model.declaredTools,
     reasoning: model.declaredReasoning,
+    detectedReasoningConfig,
+    declaredReasoningConfig: reasoningDisabled ? null : declaredReasoningConfig,
+    reasoningConfig: effectiveReasoningConfig,
+    reasoningConfigOverridden: !reasoningDisabled && declaredReasoningConfig !== null,
     retired: model.retired,
     pools: model.Members.map((member) => ({
       poolId: member.poolId,
@@ -1177,28 +1199,114 @@ export const runtimesRouter = {
       async ({ input, context }) => {
         const userId = userIdOf(context);
         assertAgentScope(context.auth, "runtimes");
-        callerActor(context.auth, userId);
-        if (context.auth.kind === "agent_token" || context.auth.kind === "oauth_access_token") {
-          const model = await prisma.runtimeModel.findFirst({
+        const actor = callerActor(context.auth, userId);
+        await graphWrite([userId], async (tx) => {
+          const existing = await tx.runtimeModel.findFirst({
             where: { id: input.runtimeModelId, userId },
-            select: { runtimeId: true },
+            select: {
+              runtimeId: true,
+              capabilities: true,
+              capabilitiesOverridden: true,
+              declaredTools: true,
+              declaredReasoning: true,
+              detectedReasoningConfig: true,
+              declaredReasoningConfig: true,
+            },
           });
-          if (!model) throw notFound("That served model does not exist.");
-          await assertAgentRuntimeNodes(prisma, context.auth, userId, model.runtimeId);
-        }
-        const updated = await prisma.runtimeModel.updateMany({
-          where: { id: input.runtimeModelId, userId },
-          data: {
+          if (!existing) throw notFound("That served model does not exist.");
+          if (context.auth.kind === "agent_token" || context.auth.kind === "oauth_access_token") {
+            await assertAgentRuntimeNodes(tx, context.auth, userId, existing.runtimeId);
+          }
+          const detected = parseReasoningConfigOverride(existing.detectedReasoningConfig);
+          const current = parseReasoningConfigOverride(existing.declaredReasoningConfig);
+          let nextReasoning: boolean | null | undefined = input.reasoning;
+          let nextReasoningConfig: Prisma.InputJsonValue | typeof Prisma.DbNull | undefined;
+          let nextReasoningConfigAudit: unknown = current;
+          if (input.reasoning === false || input.reasoning === null) {
+            // Turning reasoning off or back to unknown always clears any owner reasoningConfig
+            // override (even if a per-surface null clear was also sent in the same call).
+            nextReasoningConfig = Prisma.DbNull;
+            nextReasoningConfigAudit = null;
+          } else if (input.reasoningConfig !== undefined) {
+            if (reasoningConfigInputSetsAnyConfig(input.reasoningConfig)) {
+              const detectedCovers =
+                existing.declaredReasoning === null &&
+                hasDetectedReasoningForInput(detected, input.reasoningConfig);
+              const reasoningEnabled =
+                input.reasoning === true || existing.declaredReasoning === true || detectedCovers;
+              if (!reasoningEnabled) {
+                throw new ORPCError("BAD_REQUEST", {
+                  message: "reasoningConfig requires reasoning: true.",
+                });
+              }
+              // Keep the DB invariant: a stored declaredReasoningConfig always has declaredReasoning = true.
+              if (input.reasoning === undefined && detectedCovers) {
+                nextReasoning = true;
+              }
+            }
+            const merged = mergeReasoningConfigOverride(current, input.reasoningConfig);
+            nextReasoningConfig =
+              merged === null ? Prisma.DbNull : (merged as Prisma.InputJsonValue);
+            nextReasoningConfigAudit = merged;
+          }
+          const updateData = {
             ...(input.capabilities === undefined
               ? {}
               : input.capabilities === null
                 ? { capabilities: [], capabilitiesOverridden: false }
                 : { capabilities: input.capabilities, capabilitiesOverridden: true }),
             ...(input.tools === undefined ? {} : { declaredTools: input.tools }),
-            ...(input.reasoning === undefined ? {} : { declaredReasoning: input.reasoning }),
-          },
+            ...(nextReasoning === undefined ? {} : { declaredReasoning: nextReasoning }),
+            ...(nextReasoningConfig === undefined
+              ? {}
+              : { declaredReasoningConfig: nextReasoningConfig }),
+          };
+          const updated = await tx.runtimeModel.updateMany({
+            where: { id: input.runtimeModelId, userId },
+            data: updateData,
+          });
+          if (updated.count === 0) throw notFound("That served model does not exist.");
+          const afterCapabilities =
+            input.capabilities === undefined
+              ? existing.capabilities
+              : input.capabilities === null
+                ? []
+                : input.capabilities;
+          const afterOverridden =
+            input.capabilities === undefined
+              ? existing.capabilitiesOverridden
+              : input.capabilities !== null;
+          const afterTools = input.tools === undefined ? existing.declaredTools : input.tools;
+          const afterReasoning =
+            nextReasoning === undefined ? existing.declaredReasoning : nextReasoning;
+          await tx.auditEvent.create({
+            data: {
+              userId,
+              actor: actor.actor,
+              actorUserId: actor.actorUserId,
+              agentTokenId: actor.agentTokenId,
+              mcpGrantId: actor.mcpGrantId,
+              action: "runtime_model.capabilities_updated",
+              resourceType: "runtime_model",
+              resourceId: input.runtimeModelId,
+              before: {
+                capabilities: existing.capabilities,
+                capabilitiesOverridden: existing.capabilitiesOverridden,
+                tools: existing.declaredTools,
+                reasoning: existing.declaredReasoning,
+                reasoningConfig: current,
+              } as Prisma.InputJsonValue,
+              after: {
+                capabilities: afterCapabilities,
+                capabilitiesOverridden: afterOverridden,
+                tools: afterTools,
+                reasoning: afterReasoning,
+                reasoningConfig: nextReasoningConfigAudit,
+                ...(input.note ? { note: input.note } : {}),
+              } as Prisma.InputJsonValue,
+            },
+          });
         });
-        if (updated.count === 0) throw notFound("That served model does not exist.");
         return ownedRuntimeModelView(userId, input.runtimeModelId);
       },
     ),

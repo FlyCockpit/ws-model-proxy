@@ -2313,6 +2313,51 @@
         "yes": "Reasoning",
         "no": "No reasoning"
       },
+      "reasoningConfig": {
+        "label": "Reasoning levels",
+        "hint": "Optional override for supported reasoning levels and default level. Pools advertise the union and filter requests by level.",
+        "summary": "Levels: {{summary}}",
+        "clearOverride": "Use node-declared",
+        "scopeLabel": "Reasoning level scope",
+        "scope": {
+          "all": "All surfaces",
+          "per_surface": "Per surface"
+        },
+        "surfaces": {
+          "openaiChatCompletions": "OpenAI Chat Completions",
+          "openaiResponses": "OpenAI Responses",
+          "anthropicMessages": "Anthropic Messages"
+        },
+        "shortSurfaces": {
+          "openaiChatCompletions": "Chat",
+          "openaiResponses": "Responses",
+          "anthropicMessages": "Messages"
+        },
+        "defaultOnly": "default: {{level}}",
+        "levels": {
+          "none": "None",
+          "minimal": "Minimal",
+          "low": "Low",
+          "medium": "Medium",
+          "high": "High",
+          "xhigh": "Extra high",
+          "max": "Max"
+        },
+        "supportedLevels": "Supported levels",
+        "defaultLevel": "Default level",
+        "defaultNone": "Not specified",
+        "encoding": "Wire encoding",
+        "encodingAuto": "Automatic (surface default)",
+        "encodings": {
+          "openai_reasoning_effort": "OpenAI reasoning_effort",
+          "openai_reasoning_object": "OpenAI reasoning.effort",
+          "openai_output_config_effort": "OpenAI output_config.effort",
+          "openai_top_level_effort": "OpenAI top-level effort",
+          "anthropic_thinking": "Anthropic thinking budget",
+          "anthropic_adaptive_thinking": "Anthropic adaptive thinking",
+          "anthropic_output_config_effort": "Anthropic output_config.effort"
+        }
+      },
       "values": {
         "text_generation": "Text",
         "vision_input": "Images in",

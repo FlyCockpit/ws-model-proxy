@@ -113,6 +113,43 @@ function isNoneEffort(value: unknown): boolean {
   return normalizedType(value) === "none";
 }
 
+function pushLevel(levels: string[], value: unknown) {
+  const normalized = normalizedType(value);
+  if (normalized && !levels.includes(normalized)) levels.push(normalized);
+}
+
+/**
+ * Explicit reasoning effort level(s) requested on the wire across OpenAI Chat,
+ * OpenAI Responses, and Anthropic Messages payloads (`reasoning_effort`,
+ * `reasoning.effort`, `output_config.effort`, `effort`, and Anthropic
+ * `thinking: { type: "disabled" }` as `"none"`). Empty when the request does
+ * not ask for a specific level (each member then uses its own default).
+ */
+export function requestedReasoningLevels(payload: JsonObject): string[] {
+  const levels: string[] = [];
+  pushLevel(levels, payload.reasoning_effort);
+  const reasoning = object(payload.reasoning);
+  if (reasoning) pushLevel(levels, reasoning.effort);
+  const outputConfig = object(payload.output_config);
+  if (outputConfig) pushLevel(levels, outputConfig.effort);
+  pushLevel(levels, payload.effort);
+  const thinking = object(payload.thinking);
+  if (thinking && normalizedType(thinking.type) === "disabled" && levels.length === 0) {
+    levels.push("none");
+  }
+  return levels;
+}
+
+/** Positive integer `thinking.budget_tokens` for Anthropic `thinking: { type: "enabled" }`. */
+export function requestedThinkingBudgetTokens(payload: JsonObject): number | undefined {
+  const thinking = object(payload.thinking);
+  if (!thinking || normalizedType(thinking.type) !== "enabled") return undefined;
+  const budget = thinking.budget_tokens;
+  return typeof budget === "number" && Number.isSafeInteger(budget) && budget > 0
+    ? budget
+    : undefined;
+}
+
 /**
  * True when the request's only reasoning control turns reasoning off: `reasoning_effort` and/or
  * `reasoning.effort` set to "none", with no other reasoning or thinking field. The profiler
@@ -134,6 +171,13 @@ export function reasoningOnlyTurnedOff(payload: JsonObject): boolean {
   }
   if (payload.thinking !== undefined && payload.thinking !== null) {
     if (normalizedType(object(payload.thinking)?.type) !== "disabled") return false;
+  }
+  const outputEffort = object(payload.output_config)?.effort;
+  if (outputEffort !== undefined && outputEffort !== null && !isNoneEffort(outputEffort)) {
+    return false;
+  }
+  if (payload.effort !== undefined && payload.effort !== null && !isNoneEffort(payload.effort)) {
+    return false;
   }
   return true;
 }

@@ -138,17 +138,46 @@ describe("routing to procedures", () => {
     ]);
   });
 
-  it("runtime_update passes tool and reasoning declarations to setCapabilities", () => {
+  it("runtime_update passes tool, reasoning and reasoningConfig declarations to setCapabilities", () => {
     expect(
       routeToolCall("runtime_update", {
         runtimeId: "r",
-        modelCapabilities: [{ runtimeModelId: "m", tools: true, reasoning: null }],
+        modelCapabilities: [
+          {
+            runtimeModelId: "m",
+            tools: true,
+            reasoning: true,
+            reasoningConfig: {
+              openaiChatCompletions: {
+                supportedLevels: ["low", "medium", "high"],
+                defaultLevel: "medium",
+              },
+            },
+          },
+          { runtimeModelId: "m2", reasoningConfig: null },
+        ],
+        note: "override levels",
       }),
     ).toEqual([
-      { path: "runtimes.update", input: { runtimeId: "r" } },
+      { path: "runtimes.update", input: { runtimeId: "r", note: "override levels" } },
       {
         path: "runtimes.models.setCapabilities",
-        input: { runtimeModelId: "m", tools: true, reasoning: null },
+        input: {
+          runtimeModelId: "m",
+          tools: true,
+          reasoning: true,
+          reasoningConfig: {
+            openaiChatCompletions: {
+              supportedLevels: ["low", "medium", "high"],
+              defaultLevel: "medium",
+            },
+          },
+          note: "override levels",
+        },
+      },
+      {
+        path: "runtimes.models.setCapabilities",
+        input: { runtimeModelId: "m2", reasoningConfig: null, note: "override levels" },
       },
     ]);
   });

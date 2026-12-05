@@ -30,6 +30,7 @@ const resolve = vi.hoisted(() => ({
   listCallableTargetsForUser: vi.fn(),
   listCallableTargetsForApiKey: vi.fn(),
   poolRoutes: vi.fn(async () => []),
+  poolActiveLocalModels: vi.fn(async () => null),
   testRoutes: vi.fn(async () => []),
 }));
 vi.mock("./resolve.js", () => resolve);
@@ -210,6 +211,7 @@ beforeEach(() => {
   });
   resolve.listCallableTargetsForApiKey.mockResolvedValue({ pools: [POOL], tests: [] });
   resolve.poolRoutes.mockResolvedValue([RESPONSES_ONLY_ROUTE] as never);
+  resolve.poolActiveLocalModels.mockResolvedValue(null);
   sentRelayRequests = [];
   nodeAnswer = () => undefined;
   overflow.listPublicOverflowTargets.mockResolvedValue({
@@ -496,7 +498,14 @@ describe("declared tool and reasoning support on a pool", () => {
   /** A TEXT_GENERATION member on its own instance, with the given declarations. */
   function member(
     n: number,
-    declared: { tools?: boolean | null; reasoning?: boolean | null },
+    declared: {
+      tools?: boolean | null;
+      reasoning?: boolean | null;
+      reasoningConfig?: unknown;
+      detectedReasoningConfig?: unknown;
+      capabilities?: string[];
+      api?: "OPENAI" | "ANTHROPIC" | null;
+    },
     weight = 1,
   ): PoolRoute {
     return {
@@ -507,9 +516,14 @@ describe("declared tool and reasoning support on a pool", () => {
       model: {
         ...RESPONSES_ONLY_ROUTE.model,
         id: `rm-${n}`,
-        capabilities: ["TEXT_GENERATION"],
+        api: declared.api ?? "OPENAI",
+        capabilities: declared.capabilities ?? ["TEXT_GENERATION"],
         tools: declared.tools ?? null,
         reasoning: declared.reasoning ?? null,
+        reasoningConfig: (declared.reasoningConfig ??
+          null) as PoolRoute["model"]["reasoningConfig"],
+        detectedReasoningConfig: (declared.detectedReasoningConfig ??
+          null) as PoolRoute["model"]["detectedReasoningConfig"],
       },
     };
   }
@@ -617,5 +631,418 @@ describe("declared tool and reasoning support on a pool", () => {
     await response.text();
     expect(response.status).not.toBe(200);
     expect(sentRelayRequests).toHaveLength(0);
+  });
+
+  it("filters mixed-level pool members by requested level before normal routing order", async () => {
+    const lowOnly = member(
+      1,
+      {
+        reasoning: true,
+        reasoningConfig: { supportedLevels: ["low", "medium"], defaultLevel: "medium" },
+      },
+      10,
+    );
+    const highOnly = member(
+      2,
+      {
+        reasoning: true,
+        reasoningConfig: { supportedLevels: ["high", "xhigh"], defaultLevel: "high" },
+      },
+      1,
+    );
+    resolve.poolRoutes.mockResolvedValue([lowOnly, highOnly] as never);
+
+    // Asking for "high" filters out higher-weight member-1 and routes to member-2.
+    const highRes = await chat({ reasoning_effort: "high" });
+    expect(highRes.status).toBe(200);
+    expect(sentRelayRequests.map((sent) => (sent as { handle?: string }).handle)).toEqual([
+      "handle-2",
+    ]);
+
+    // Asking for "low" routes to member-1.
+    sentRelayRequests.length = 0;
+    const lowRes = await chat({ reasoning_effort: "low" });
+    expect(lowRes.status).toBe(200);
+    expect(sentRelayRequests.map((sent) => (sent as { handle?: string }).handle)).toEqual([
+      "handle-1",
+    ]);
+
+    // Request with no level keeps normal routing order (higher-weight member-1).
+    sentRelayRequests.length = 0;
+    const noLevelRes = await chat({});
+    expect(noLevelRes.status).toBe(200);
+    expect(sentRelayRequests.map((sent) => (sent as { handle?: string }).handle)).toEqual([
+      "handle-1",
+    ]);
+
+    // Asking for an unsupported level returns a clear unsupported error without dispatching.
+    sentRelayRequests.length = 0;
+    const maxRes = await chat({ reasoning_effort: "max" });
+    expect(maxRes.status).toBe(400);
+    const body = (await maxRes.json()) as { error?: { code?: string; message?: string } };
+    expect(body.error?.code).toBe("unsupported_capability");
+    expect(body.error?.message).toContain("max");
+    expect(sentRelayRequests).toHaveLength(0);
+  });
+
+  it("filters reasoning_effort none away from members whose supportedLevels exclude none", async () => {
+    resolve.poolRoutes.mockResolvedValue([
+      member(1, { reasoning: true, reasoningConfig: { supportedLevels: ["low", "high"] } }, 10),
+      member(
+        2,
+        { reasoning: true, reasoningConfig: { supportedLevels: ["none", "low", "high"] } },
+        1,
+      ),
+    ] as never);
+    const response = await chat({ reasoning_effort: "none" });
+    expect(response.status).toBe(200);
+    expect(sentRelayRequests.map((sent) => (sent as { handle?: string }).handle)).toEqual([
+      "handle-2",
+    ]);
+  });
+
+  it("filters Responses API requests by per-surface reasoningConfig levels", async () => {
+    resolve.poolRoutes.mockResolvedValue([
+      member(
+        1,
+        {
+          capabilities: ["TEXT_GENERATION", "RESPONSES_API"],
+          reasoning: true,
+          reasoningConfig: {
+            openaiChatCompletions: { supportedLevels: ["low", "high"] },
+            openaiResponses: { supportedLevels: ["low"] },
+          },
+        },
+        10,
+      ),
+      member(
+        2,
+        {
+          capabilities: ["TEXT_GENERATION", "RESPONSES_API"],
+          reasoning: true,
+          reasoningConfig: {
+            openaiResponses: { supportedLevels: ["high"] },
+          },
+        },
+        1,
+      ),
+    ] as never);
+    const response = await app().request("/responses", {
+      method: "POST",
+      headers: { authorization: "Bearer wsmp_key_test", "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "owner/chat",
+        input: "hello",
+        reasoning: { effort: "high" },
+      }),
+    });
+    expect(response.status).toBe(200);
+    expect(sentRelayRequests.map((sent) => (sent as { handle?: string }).handle)).toEqual([
+      "handle-2",
+    ]);
+  });
+
+  it("filters native local Anthropic Messages members by anthropicMessages reasoningConfig", async () => {
+    resolve.poolRoutes.mockResolvedValue([
+      member(
+        1,
+        {
+          api: "ANTHROPIC",
+          reasoning: true,
+          reasoningConfig: {
+            anthropicMessages: { supportedLevels: ["low", "medium"], defaultLevel: "medium" },
+          },
+        },
+        10,
+      ),
+      member(
+        2,
+        {
+          api: "ANTHROPIC",
+          reasoning: true,
+          reasoningConfig: {
+            anthropicMessages: {
+              supportedLevels: ["high", "xhigh"],
+              defaultLevel: "high",
+              encoding: { kind: "anthropic_thinking" },
+            },
+          },
+        },
+        1,
+      ),
+    ] as never);
+
+    const messages = (extra: Record<string, unknown>) =>
+      app().request("/messages", {
+        method: "POST",
+        headers: {
+          "x-api-key": "wsmp_key_test",
+          "anthropic-version": "2023-06-01",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          model: "owner/chat",
+          max_tokens: 1024,
+          messages: [{ role: "user", content: "hello" }],
+          ...extra,
+        }),
+      });
+
+    // Requesting high via output_config.effort routes to member-2.
+    const highRes = await messages({ output_config: { effort: "high" } });
+    expect(highRes.status).toBe(200);
+    expect(sentRelayRequests.map((sent) => (sent as { handle?: string }).handle)).toEqual([
+      "handle-2",
+    ]);
+
+    // Requesting high via thinking.budget_tokens (16384 = high) routes to member-2.
+    sentRelayRequests.length = 0;
+    const budgetRes = await messages({ thinking: { type: "enabled", budget_tokens: 16384 } });
+    expect(budgetRes.status).toBe(200);
+    expect(sentRelayRequests.map((sent) => (sent as { handle?: string }).handle)).toEqual([
+      "handle-2",
+    ]);
+
+    // Requesting unsupported level "max" returns 400 without dispatching.
+    sentRelayRequests.length = 0;
+    const maxRes = await messages({ output_config: { effort: "max" } });
+    expect(maxRes.status).toBe(400);
+    expect(sentRelayRequests).toHaveLength(0);
+  });
+
+  it("returns 400 unsupported_capability rather than 503 when only an inactive member supports the requested level", async () => {
+    const activeLowOnly = member(1, {
+      reasoning: true,
+      reasoningConfig: { supportedLevels: ["low", "medium"] },
+    });
+    const inactiveHighOnly = {
+      ...member(2, {
+        reasoning: true,
+        reasoningConfig: { supportedLevels: ["high", "xhigh"] },
+      }),
+      member: { ...RESPONSES_ONLY_ROUTE.member, id: "member-2", weight: 1, active: false },
+    };
+    resolve.poolRoutes.mockResolvedValue([activeLowOnly, inactiveHighOnly] as never);
+    const res = await chat({ reasoning_effort: "high" });
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { error?: { code?: string; message?: string } };
+    expect(body.error?.code).toBe("unsupported_capability");
+    expect(body.error?.message).toContain("high");
+    expect(sentRelayRequests).toHaveLength(0);
+  });
+
+  it("returns 400 unsupported_capability when an unstarted active member cannot serve the level and only an inactive member can", async () => {
+    const inactiveHighOnly = {
+      ...member(2, {
+        reasoning: true,
+        reasoningConfig: { supportedLevels: ["high", "xhigh"] },
+      }),
+      member: { ...RESPONSES_ONLY_ROUTE.member, id: "member-2", weight: 1, active: false },
+    };
+    resolve.poolRoutes.mockResolvedValue([inactiveHighOnly] as never);
+    resolve.poolActiveLocalModels.mockResolvedValue([
+      {
+        active: true,
+        model: {
+          ...RESPONSES_ONLY_ROUTE.model,
+          id: "rm-unstarted",
+          capabilities: ["TEXT_GENERATION"],
+          reasoning: true,
+          reasoningConfig: { supportedLevels: ["low", "medium"] },
+        },
+      },
+    ] as never);
+    const res = await chat({ reasoning_effort: "high" });
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { error?: { code?: string; message?: string } };
+    expect(body.error?.code).toBe("unsupported_capability");
+    expect(body.error?.message).toContain("high");
+    expect(sentRelayRequests).toHaveLength(0);
+  });
+
+  it("returns 503 rather than 400 when an unstarted active member supports the requested level", async () => {
+    resolve.poolRoutes.mockResolvedValue([]);
+    resolve.poolActiveLocalModels.mockResolvedValue([
+      {
+        active: true,
+        model: {
+          ...RESPONSES_ONLY_ROUTE.model,
+          id: "rm-unstarted-high",
+          capabilities: ["TEXT_GENERATION"],
+          reasoning: true,
+          reasoningConfig: { supportedLevels: ["low", "high"] },
+        },
+      },
+    ] as never);
+    const res = await chat({ reasoning_effort: "high" });
+    expect(res.status).toBe(503);
+    expect(sentRelayRequests).toHaveLength(0);
+
+    // Same when an inactive incompatible route is present alongside the compatible unstarted member.
+    const inactiveLow = {
+      ...member(2, {
+        reasoning: true,
+        reasoningConfig: { supportedLevels: ["low"] },
+      }),
+      member: { ...RESPONSES_ONLY_ROUTE.member, id: "member-2", weight: 1, active: false },
+    };
+    resolve.poolRoutes.mockResolvedValue([inactiveLow] as never);
+    const withInactive = await chat({ reasoning_effort: "high" });
+    expect(withInactive.status).toBe(503);
+    expect(sentRelayRequests).toHaveLength(0);
+  });
+
+  it("returns 400 rather than 503 when an unstarted adapted member fails render validation", async () => {
+    resolve.poolRoutes.mockResolvedValue([]);
+    resolve.poolActiveLocalModels.mockResolvedValue([
+      {
+        active: true,
+        model: {
+          ...RESPONSES_ONLY_ROUTE.model,
+          id: "rm-unstarted-anthropic",
+          api: "ANTHROPIC",
+          capabilities: ["TEXT_GENERATION"],
+        },
+      },
+    ] as never);
+    const res = await chat({
+      messages: [
+        { role: "system", content: "sys" },
+        { role: "developer", content: "dev" },
+        { role: "user", content: "hello" },
+      ],
+    });
+    expect(res.status).toBe(400);
+    expect(sentRelayRequests).toHaveLength(0);
+  });
+
+  it("reports the unsupported reasoning level even on Responses requests with store: true", async () => {
+    resolve.poolRoutes.mockResolvedValue([
+      member(1, {
+        capabilities: ["TEXT_GENERATION", "RESPONSES_API"],
+        reasoning: true,
+        reasoningConfig: {
+          openaiResponses: { supportedLevels: ["low", "medium"], defaultLevel: "medium" },
+        },
+      }),
+    ] as never);
+    const res = await app().request("/responses", {
+      method: "POST",
+      headers: { authorization: "Bearer wsmp_key_test", "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "owner/chat",
+        input: "hello",
+        store: true,
+        reasoning: { effort: "max" },
+      }),
+    });
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { error?: { code?: string; message?: string } };
+    expect(body.error?.code).toBe("unsupported_capability");
+    expect(body.error?.message).toContain("max");
+    expect(sentRelayRequests).toHaveLength(0);
+  });
+
+  it("does not blame the reasoning level when one active member supports the level and fails another requirement", async () => {
+    const highNoTools = member(
+      1,
+      {
+        tools: false,
+        reasoning: true,
+        reasoningConfig: { supportedLevels: ["high"] },
+      },
+      10,
+    );
+    const lowWithTools = member(
+      2,
+      {
+        tools: true,
+        reasoning: true,
+        reasoningConfig: { supportedLevels: ["low"] },
+      },
+      1,
+    );
+    resolve.poolRoutes.mockResolvedValue([highNoTools, lowWithTools] as never);
+    const res = await chat({
+      reasoning_effort: "high",
+      tools: [{ type: "function", function: { name: "lookup", parameters: { type: "object" } } }],
+    });
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { error?: { code?: string; message?: string } };
+    expect(body.error?.code).toBe("unsupported_capability");
+    expect(body.error?.message).not.toContain('supports reasoning level "high"');
+    expect(sentRelayRequests).toHaveLength(0);
+  });
+
+  it("advertises /models using the live instance API for started models while including unstarted active models", async () => {
+    resolve.listCallableTargetsForApiKey.mockResolvedValue({
+      pools: [POOL],
+      tests: [],
+      aliases: [],
+      shadowed: new Set(),
+    });
+    // Live instance is still running OPENAI even though CurrentVersion was updated to ANTHROPIC,
+    // and an excluded live route (not returned by poolActiveLocalModels) must not leak in.
+    resolve.poolRoutes.mockResolvedValue([
+      member(1, {
+        api: "OPENAI",
+        reasoning: true,
+        reasoningConfig: {
+          openaiChatCompletions: { supportedLevels: ["low", "medium"], defaultLevel: "medium" },
+          anthropicMessages: { supportedLevels: ["max"], defaultLevel: "max" },
+        },
+      }),
+      member(9, {
+        api: "OPENAI",
+        reasoning: true,
+        reasoningConfig: {
+          openaiChatCompletions: { supportedLevels: ["xhigh"], defaultLevel: "xhigh" },
+        },
+      }),
+    ] as never);
+    resolve.poolActiveLocalModels.mockResolvedValue([
+      {
+        active: true,
+        model: {
+          ...RESPONSES_ONLY_ROUTE.model,
+          id: "rm-1",
+          api: "ANTHROPIC",
+          capabilities: ["TEXT_GENERATION"],
+          reasoning: true,
+          reasoningConfig: {
+            openaiChatCompletions: { supportedLevels: ["low", "medium"], defaultLevel: "medium" },
+            anthropicMessages: { supportedLevels: ["max"], defaultLevel: "max" },
+          },
+        },
+      },
+      {
+        active: true,
+        model: {
+          ...RESPONSES_ONLY_ROUTE.model,
+          id: "rm-2-unstarted",
+          api: "OPENAI",
+          capabilities: ["TEXT_GENERATION"],
+          reasoning: true,
+          reasoningConfig: {
+            openaiChatCompletions: { supportedLevels: ["medium", "high"], defaultLevel: "medium" },
+          },
+        },
+      },
+    ] as never);
+    const res = await app().request("/models", {
+      method: "GET",
+      headers: { authorization: "Bearer wsmp_key_test" },
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      data: Array<{
+        id: string;
+        reasoning_levels?: string[];
+        default_reasoning_level?: string;
+      }>;
+    };
+    const poolEntry = body.data.find((entry) => entry.id === "owner/chat");
+    expect(poolEntry?.reasoning_levels).toEqual(["low", "medium", "high"]);
+    expect(poolEntry?.default_reasoning_level).toBe("medium");
   });
 });

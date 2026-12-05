@@ -1,7 +1,8 @@
 import { runtimeLaunchHash } from "@ws-model-proxy/api/lib/runtime-launch-hash";
 import { type RuntimeSpec, runtimeSpecSchema } from "@ws-model-proxy/api/lib/runtime-spec";
+import { DbNull } from "@ws-model-proxy/db/json-null";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { AlwaysOnInventory } from "../relay/frames.js";
+import { type AlwaysOnInventory, alwaysOnInventorySchema } from "../relay/frames.js";
 
 const db = vi.hoisted(() => ({
   runtime: { findMany: vi.fn() },
@@ -24,6 +25,7 @@ const {
   discoveredModels,
   instanceStoredFacts,
   nodeOriginSpec,
+  syncDiscoveredModels,
 } = await import("./always-on.js");
 
 const spec: RuntimeSpec = runtimeSpecSchema.parse({
@@ -91,7 +93,13 @@ describe("always-on inventory helpers", () => {
       spec,
       entry({
         models: [
-          { id: "a", capabilities: ["text_generation", "vision_input"] },
+          {
+            id: "a",
+            capabilities: ["text_generation", "vision_input"],
+            reasoningConfig: {
+              openaiChatCompletions: { supportedLevels: ["low", "high"], defaultLevel: "low" },
+            },
+          },
           { id: "a", capabilities: [] },
           { id: "b", capabilities: [] },
         ],
@@ -99,8 +107,152 @@ describe("always-on inventory helpers", () => {
     );
     expect(models?.map((model) => model.upstreamModelId)).toEqual(["a", "b"]);
     expect(models?.[0]?.detectedCapabilities).toEqual(["TEXT_GENERATION", "VISION_INPUT"]);
+    expect(models?.[0]?.detectedReasoningConfig).toEqual({
+      openaiChatCompletions: { supportedLevels: ["low", "high"], defaultLevel: "low" },
+    });
+    expect(models?.[1]?.detectedReasoningConfig).toBeUndefined();
+    // Inventory wire schema accepts optional node-declared reasoningConfig and rejects invalid shapes.
+    expect(
+      alwaysOnInventorySchema.safeParse(
+        entry({
+          models: [
+            {
+              id: "a",
+              capabilities: ["text_generation"],
+              reasoningConfig: { supportedLevels: ["low", "high"], defaultLevel: "low" },
+            },
+          ],
+        }),
+      ).success,
+    ).toBe(true);
+    expect(
+      alwaysOnInventorySchema.safeParse(
+        entry({
+          models: [
+            {
+              id: "a",
+              capabilities: ["text_generation"],
+              reasoningConfig: { supportedLevels: ["low"], defaultLevel: "high" },
+            },
+          ],
+        }),
+      ).success,
+    ).toBe(false);
     const listed = runtimeSpecSchema.parse({ ...spec, models: [{ id: "x" }] });
     expect(discoveredModels(listed, entry())).toBeNull();
+  });
+
+  it("persists, updates, and clears detectedReasoningConfig during discovery sync", async () => {
+    const tx = {
+      runtimeModel: {
+        findMany: vi.fn(),
+        create: vi.fn(),
+        update: vi.fn(),
+        updateMany: vi.fn(),
+      },
+    };
+    const now = new Date();
+    const initialConfig = {
+      openaiChatCompletions: { supportedLevels: ["low", "medium"], defaultLevel: "low" },
+    };
+    // 1. Initial discovery creates the row with detectedReasoningConfig.
+    tx.runtimeModel.findMany.mockResolvedValueOnce([]);
+    await syncDiscoveredModels(tx as never, {
+      userId: "user1",
+      runtimeId: "rt1",
+      type: "LLM",
+      models: [
+        {
+          upstreamModelId: "qwen",
+          detectedCapabilities: ["TEXT_GENERATION"],
+          embeddingContract: undefined,
+          transcriptionProfile: undefined,
+          detectedReasoningConfig: initialConfig,
+        },
+      ],
+      complete: true,
+      now,
+    });
+    expect(tx.runtimeModel.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          upstreamModelId: "qwen",
+          detectedReasoningConfig: initialConfig,
+        }),
+      }),
+    );
+
+    // 2. Subsequent discovery with updated levels updates detectedReasoningConfig.
+    const updatedConfig = {
+      openaiChatCompletions: { supportedLevels: ["low", "medium", "high"], defaultLevel: "medium" },
+    };
+    tx.runtimeModel.findMany.mockResolvedValueOnce([
+      {
+        upstreamModelId: "qwen",
+        type: "LLM",
+        detectedCapabilities: ["TEXT_GENERATION"],
+        embeddingContract: null,
+        transcriptionProfile: null,
+        detectedReasoningConfig: initialConfig,
+        retired: false,
+      },
+    ]);
+    await syncDiscoveredModels(tx as never, {
+      userId: "user1",
+      runtimeId: "rt1",
+      type: "LLM",
+      models: [
+        {
+          upstreamModelId: "qwen",
+          detectedCapabilities: ["TEXT_GENERATION"],
+          embeddingContract: undefined,
+          transcriptionProfile: undefined,
+          detectedReasoningConfig: updatedConfig,
+        },
+      ],
+      complete: true,
+      now,
+    });
+    expect(tx.runtimeModel.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ detectedReasoningConfig: updatedConfig }),
+      }),
+    );
+
+    // 3. Discovery omitting reasoningConfig clears detectedReasoningConfig to DbNull.
+    tx.runtimeModel.update.mockClear();
+    tx.runtimeModel.findMany.mockResolvedValueOnce([
+      {
+        upstreamModelId: "qwen",
+        type: "LLM",
+        detectedCapabilities: ["TEXT_GENERATION"],
+        embeddingContract: null,
+        transcriptionProfile: null,
+        detectedReasoningConfig: updatedConfig,
+        retired: false,
+      },
+    ]);
+    await syncDiscoveredModels(tx as never, {
+      userId: "user1",
+      runtimeId: "rt1",
+      type: "LLM",
+      models: [
+        {
+          upstreamModelId: "qwen",
+          detectedCapabilities: ["TEXT_GENERATION"],
+          embeddingContract: undefined,
+          transcriptionProfile: undefined,
+          detectedReasoningConfig: undefined,
+        },
+      ],
+      complete: true,
+      now,
+    });
+    expect(tx.runtimeModel.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ detectedReasoningConfig: DbNull }),
+      }),
+    );
   });
 
   it("layers a single model's engine facts over the runtime's", () => {

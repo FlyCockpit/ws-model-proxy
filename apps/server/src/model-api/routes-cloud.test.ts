@@ -30,6 +30,7 @@ const resolve = vi.hoisted(() => ({
   listCallableTargetsForUser: vi.fn(),
   listCallableTargetsForApiKey: vi.fn(),
   poolRoutes: vi.fn(async () => []),
+  poolActiveLocalModels: vi.fn(async () => null),
   testRoutes: vi.fn(async () => []),
 }));
 vi.mock("./resolve.js", () => resolve);

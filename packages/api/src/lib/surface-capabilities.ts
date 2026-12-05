@@ -1,4 +1,9 @@
 import type { OpenAiCompatibleCapabilities } from "./openai-compatible-capabilities";
+import {
+  anthropicBudgetToReasoningLevel,
+  type ReasoningConfig,
+  type ReasoningLevel,
+} from "./reasoning-contract";
 
 export const modelApiSurfaces = [
   "OPENAI_CHAT_COMPLETIONS",
@@ -21,6 +26,10 @@ export type SurfaceRequestRequirements = {
   parallelTools?: boolean;
   structuredOutput?: boolean;
   reasoning?: boolean;
+  /** Explicit reasoning effort level(s) requested by the caller (e.g. "high", "none"). */
+  reasoningLevels?: readonly string[];
+  /** Anthropic `thinking.budget_tokens` when `thinking.type === "enabled"`. */
+  thinkingBudgetTokens?: number;
   hostedTools?: boolean;
   stateful?: boolean;
   countTokens?: boolean;
@@ -69,6 +78,7 @@ type SurfaceFeatures = {
   parallelTools?: boolean;
   structuredOutput?: boolean;
   reasoning?: boolean;
+  reasoningConfig?: ReasoningConfig;
   hostedTools?: boolean;
   countTokens?: boolean;
   protocolVersion?: string;
@@ -184,7 +194,10 @@ export function responsesOperationRetrySafety(operation: ResponsesOperation) {
   }
 }
 
-function adaptedSubsetFailures(request: SurfaceRequestRequirements): string[] {
+function adaptedSubsetFailures(
+  requestedSurface: ModelApiSurface,
+  request: SurfaceRequestRequirements,
+): string[] {
   const failures: string[] = [];
   for (const key of [
     "inputAudio",
@@ -200,6 +213,15 @@ function adaptedSubsetFailures(request: SurfaceRequestRequirements): string[] {
     "countTokens",
   ] as const) {
     if (request[key]) failures.push(`${key}_not_adaptable`);
+  }
+  if (
+    !request.reasoning &&
+    (request.thinkingBudgetTokens !== undefined ||
+      (request.reasoningLevels?.length &&
+        (requestedSurface !== "ANTHROPIC_MESSAGES" ||
+          request.reasoningLevels.some((level) => level !== "none"))))
+  ) {
+    failures.push("reasoning_not_adaptable");
   }
   if (request.betaFeatures?.length) failures.push("beta_feature_not_adaptable");
   return failures;
@@ -236,6 +258,31 @@ function incompatibilities(features: SurfaceFeatures, request: SurfaceRequestReq
       (features[key] === false || (features[key] !== true && !unknownCanPassThrough))
     )
       failures.push(`${key}_unavailable`);
+  }
+  if (request.reasoningLevels?.length) {
+    const supported = features.reasoningConfig?.supportedLevels;
+    for (const level of request.reasoningLevels) {
+      if (level !== "none" && features.reasoning === false) {
+        failures.push("reasoning_level_unavailable");
+        break;
+      }
+      if (supported !== undefined && !supported.includes(level as ReasoningLevel)) {
+        failures.push("reasoning_level_unavailable");
+        break;
+      }
+    }
+  }
+  if (
+    request.thinkingBudgetTokens !== undefined &&
+    features.reasoningConfig?.supportedLevels !== undefined
+  ) {
+    const level = anthropicBudgetToReasoningLevel(
+      request.thinkingBudgetTokens,
+      features.reasoningConfig,
+    );
+    if (level !== undefined && !features.reasoningConfig.supportedLevels.includes(level)) {
+      failures.push("reasoning_level_unavailable");
+    }
   }
   const versionInventory = request.protocolVersion
     ? features.protocolVersions?.find(({ version }) => version === request.protocolVersion)
@@ -380,7 +427,7 @@ export function resolveExecutionPath({
         : request;
     const failures = [
       ...incompatibilities(features, normalizedRequest),
-      ...(mode === "adapted" ? adaptedSubsetFailures(request) : []),
+      ...(mode === "adapted" ? adaptedSubsetFailures(requestedSurface, request) : []),
     ];
     if (failures.length) return { failures, features };
     return { failures: [], features };
@@ -421,7 +468,7 @@ export function resolveExecutionPath({
           limitations: ["strict_common_subset", "native_extensions_unavailable"],
         });
     }
-    if (firstCandidateFailure)
+    if (!exact && firstCandidateFailure)
       return describe({
         mode: "unavailable",
         nativeSurface: firstCandidateFailure.nativeSurface,

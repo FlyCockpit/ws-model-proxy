@@ -62,4 +62,18 @@ describe("recovery probe request", () => {
   it("has no request for a member without a probeable surface", () => {
     expect(recoveryProbeRequest("model-a", null)).toBeNull();
   });
+
+  it("honours v1 reasoningConfig supportedLevels when picking the lowest probe level", () => {
+    const request = recoveryProbeRequest("model-a", {
+      version: 1,
+      protocol: "openai-compatible",
+      chatCompletions: {
+        supported: true,
+        streaming: true,
+        reasoning: true,
+        reasoningConfig: { supportedLevels: ["low", "high"], defaultLevel: "high" },
+      },
+    });
+    expect(request?.body).toMatchObject({ reasoning_effort: "low" });
+  });
 });

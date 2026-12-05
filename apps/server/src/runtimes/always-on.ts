@@ -53,6 +53,7 @@ import {
   type VersionEditor,
 } from "@ws-model-proxy/api/lib/runtime-store";
 import prisma, { type Prisma } from "@ws-model-proxy/db";
+import { DbNull } from "@ws-model-proxy/db/json-null";
 import type { AlwaysOnInventory } from "../relay/frames.js";
 import type { NodeSessionRef } from "../relay/session-manager.js";
 
@@ -91,6 +92,7 @@ export type DiscoveredModel = {
   detectedCapabilities: Array<(typeof CAPABILITY)[keyof typeof CAPABILITY]>;
   embeddingContract: Prisma.InputJsonValue | undefined;
   transcriptionProfile: Prisma.InputJsonValue | undefined;
+  detectedReasoningConfig: Prisma.InputJsonValue | undefined;
 };
 
 /**
@@ -112,6 +114,7 @@ export function discoveredModels(
       detectedCapabilities: model.capabilities.map((capability) => CAPABILITY[capability]),
       embeddingContract: model.embeddingContract as Prisma.InputJsonValue | undefined,
       transcriptionProfile: model.transcription as Prisma.InputJsonValue | undefined,
+      detectedReasoningConfig: model.reasoningConfig as Prisma.InputJsonValue | undefined,
     });
   }
   return models;
@@ -158,7 +161,7 @@ function sameCapabilities(left: readonly string[], right: readonly string[]): bo
 }
 
 /** Discovered models: new ones created, changed ones updated, unreported ones retired. */
-async function syncDiscoveredModels(
+export async function syncDiscoveredModels(
   tx: Tx,
   input: {
     userId: string;
@@ -181,6 +184,7 @@ async function syncDiscoveredModels(
       detectedCapabilities: true,
       embeddingContract: true,
       transcriptionProfile: true,
+      detectedReasoningConfig: true,
       retired: true,
     },
   });
@@ -197,11 +201,18 @@ async function syncDiscoveredModels(
           detectedCapabilities: model.detectedCapabilities,
           embeddingContract: model.embeddingContract,
           transcriptionProfile: model.transcriptionProfile,
+          ...(model.detectedReasoningConfig !== undefined
+            ? { detectedReasoningConfig: model.detectedReasoningConfig }
+            : {}),
           lastSeenAt: input.now,
         },
       });
       continue;
     }
+    const reasoningConfigUnchanged =
+      model.detectedReasoningConfig === undefined
+        ? row.detectedReasoningConfig === null || row.detectedReasoningConfig === undefined
+        : sameJson(row.detectedReasoningConfig, model.detectedReasoningConfig);
     if (
       row.type === input.type &&
       !row.retired &&
@@ -209,7 +220,8 @@ async function syncDiscoveredModels(
       (model.embeddingContract === undefined ||
         sameJson(row.embeddingContract, model.embeddingContract)) &&
       (model.transcriptionProfile === undefined ||
-        sameJson(row.transcriptionProfile, model.transcriptionProfile))
+        sameJson(row.transcriptionProfile, model.transcriptionProfile)) &&
+      reasoningConfigUnchanged
     )
       continue;
     await tx.runtimeModel.update({
@@ -229,6 +241,13 @@ async function syncDiscoveredModels(
         ...(model.transcriptionProfile !== undefined
           ? { transcriptionProfile: model.transcriptionProfile }
           : {}),
+        ...(reasoningConfigUnchanged
+          ? {}
+          : {
+              detectedReasoningConfig: (model.detectedReasoningConfig ?? DbNull) as
+                | Prisma.InputJsonValue
+                | typeof DbNull,
+            }),
       },
     });
   }

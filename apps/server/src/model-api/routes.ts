@@ -255,7 +255,12 @@ import {
   withEstimatedUsage,
 } from "./relay-usage-facts.js";
 import { type RelayBodySource } from "./request-body-source.js";
-import { profileSurfaceRequest, reasoningOnlyTurnedOff } from "./request-feature-profiler.js";
+import {
+  profileSurfaceRequest,
+  reasoningOnlyTurnedOff,
+  requestedReasoningLevels,
+  requestedThinkingBudgetTokens,
+} from "./request-feature-profiler.js";
 import { REQUEST_JSON_DEPTH_ERROR, requestJsonDepthExceeded } from "./request-json-depth.js";
 import {
   type ApiKeyIdentity,
@@ -265,6 +270,7 @@ import {
   listCallableTargetsForApiKey,
   listCallableTargetsForUser,
   type PoolRoute,
+  poolActiveLocalModels,
   poolRoutes,
   type RouteInstance,
   type RoutePoolPolicy,
@@ -2313,6 +2319,12 @@ function executionPathForPoolMember(
   // Local engines ignore an effort of "none", so it reaches a member declared without reasoning.
   if (operation.adaptation && reasoningOnlyTurnedOff(operation.adaptation.payload))
     delete rawRequirements.reasoning;
+  const reasoningLevels = operation.adaptation
+    ? requestedReasoningLevels(operation.adaptation.payload)
+    : [];
+  const thinkingBudgetTokens = operation.adaptation
+    ? requestedThinkingBudgetTokens(operation.adaptation.payload)
+    : undefined;
   return resolveExecutionPath({
     capabilities,
     requestedSurface: modelApiSurface(requestedSurface),
@@ -2326,6 +2338,8 @@ function executionPathForPoolMember(
         responsesOperation !== "create" &&
         responsesOperation !== "countTokens",
       ...rawRequirements,
+      ...(reasoningLevels.length > 0 ? { reasoningLevels } : {}),
+      ...(thinkingBudgetTokens !== undefined ? { thinkingBudgetTokens } : {}),
       ...(canonical ? canonicalRequestRequirements(canonical) : {}),
     },
     adaptationEnabled,
@@ -3887,7 +3901,29 @@ async function modelListResponse(
           Boolean(pool.externalEquivalentModel && pool.ownKeyProviderModelId))
       )
         externalOnlyPoolIds.add(pool.id);
-      poolFlagsById.set(pool.id, poolModelListFlags(rows));
+      const preferredSurface =
+        pool.recommendedSurfaceOverride === "openai_chat_completions"
+          ? ("openaiChatCompletions" as const)
+          : pool.recommendedSurfaceOverride === "openai_responses"
+            ? ("openaiResponses" as const)
+            : pool.recommendedSurfaceOverride === "anthropic_messages"
+              ? ("anthropicMessages" as const)
+              : undefined;
+      const activeModels = await poolActiveLocalModels(pool.id);
+      const modelListEntries = activeModels
+        ? (() => {
+            const allowedIds = new Set(activeModels.map((entry) => entry.model.id));
+            const liveAllowedRows = rows.filter(
+              (row) => row.active !== false && allowedIds.has(row.model.id),
+            );
+            const liveModelIds = new Set(liveAllowedRows.map((row) => row.model.id));
+            return [
+              ...liveAllowedRows,
+              ...activeModels.filter((entry) => !liveModelIds.has(entry.model.id)),
+            ];
+          })()
+        : rows;
+      poolFlagsById.set(pool.id, poolModelListFlags(modelListEntries, { preferredSurface }));
     }),
   );
 
@@ -4764,6 +4800,16 @@ async function relayPool({
           : undefined,
       stream: operation.stream,
       requiredFeatures,
+      ...(operation.adaptation
+        ? (() => {
+            const levels = requestedReasoningLevels(operation.adaptation.payload);
+            const budget = requestedThinkingBudgetTokens(operation.adaptation.payload);
+            return {
+              ...(levels.length > 0 ? { reasoningLevels: levels } : {}),
+              ...(budget !== undefined ? { thinkingBudgetTokens: budget } : {}),
+            };
+          })()
+        : {}),
       path: operation.path,
       headers: built.headers,
       affinityHeaders: request.headers,
@@ -5631,8 +5677,71 @@ async function relayPool({
       : [];
   // Known-compatible members always route before optimistic unknown fallbacks.
   const eligibleMembers = [...knownEligibleMembers, ...unknownFallbackMembers];
-  if (eligibleMembers.length === 0) {
-    // (b) No compatible local member.
+  const hasActivePoolMember = contextEligibleMembers.some((member) => member.active !== false);
+  const hasActiveEligibleMember = eligibleMembers.some((member) => member.active !== false);
+  const liveActiveModelIds = new Set(
+    contextEligibleMembers
+      .filter((member) => member.active !== false)
+      .map((member) => member.model.id),
+  );
+  // Check unstarted active local models only when no live active member is already eligible,
+  // skipping consented external-only requests that route directly to external overflow.
+  const unstartedActiveEntries =
+    !hasActiveEligibleMember && !forcedPoolMemberId && !(providerOnly && external.consent)
+      ? ((await poolActiveLocalModels(target.id)) ?? []).filter(
+          (entry) => !liveActiveModelIds.has(entry.model.id),
+        )
+      : [];
+  const unstartedActiveEvaluations = unstartedActiveEntries.map((entry) => {
+    const capabilities = servedModelCapabilities(entry.model);
+    const execution = executionPathForPoolMember(
+      capabilities,
+      operation,
+      canonicalAdaptationRequest,
+    );
+    let compatible = false;
+    if (!execution) {
+      compatible =
+        allowsChatTestExecutionMode(testRoutingMode, "legacy") &&
+        supportsOperation({ capabilities, operation });
+    } else if (execution.mode === "native") {
+      compatible = allowsChatTestExecutionMode(testRoutingMode, "native");
+    } else if (
+      execution.mode === "adapted" &&
+      allowsChatTestExecutionMode(testRoutingMode, "adapted")
+    ) {
+      const source = execution.nativeSurface ? protocolSurface(execution.nativeSurface) : null;
+      if (!source || !canonicalAdaptationRequest) {
+        adaptedMemberRefused = true;
+      } else {
+        try {
+          renderForExecutionTarget({
+            request: canonicalAdaptationRequest,
+            target: source,
+            model: entry.model.upstreamModelId,
+            allowLossyDeveloperRoleCollapse: operation.adaptation?.allowLossyDeveloperRoleCollapse,
+            capabilities,
+          });
+          compatible = true;
+        } catch (error) {
+          if (isRequestDepthError(error)) adaptationDepthError ??= error;
+          else if (error instanceof AdapterError) adaptationRefusal ??= error;
+          adaptedMemberRefused = true;
+        }
+      }
+    }
+    return { execution, compatible };
+  });
+  const hasUnstartedActiveCompatible = unstartedActiveEvaluations.some((item) => item.compatible);
+  const hasUnstartedActiveIncompatibleOnly =
+    unstartedActiveEvaluations.length > 0 && !hasUnstartedActiveCompatible;
+  if (
+    !hasUnstartedActiveCompatible &&
+    (eligibleMembers.length === 0 ||
+      (hasActivePoolMember && !hasActiveEligibleMember) ||
+      hasUnstartedActiveIncompatibleOnly)
+  ) {
+    // (b) No compatible active local member.
     const overflow = await tryPublicOverflow(
       "NO_COMPATIBLE_HEALTHY_PRIMARY",
       async () => undefined,
@@ -5642,26 +5751,56 @@ async function relayPool({
       return providerOnlyUnavailableResponse(overflow.reason);
     const externalFailure = terminalExternalFailure(overflow);
     const failure = externalFailure ?? "unsupported_capability";
+    const adapterFailure = adaptationDepthError ?? adaptationRefusal;
     if (
       failure === "unsupported_capability" &&
       operation.adaptation &&
       allowsChatTestExecutionMode(testRoutingMode, "adapted") &&
       adaptedMemberRefused &&
-      adaptationRefusal
+      adapterFailure
     ) {
       // Fail closed with the feature the adapter cannot translate, never a generic refusal.
       await operation.dispose?.();
       await failPoolRelayMetadata({ relayRequestId, startedAt, failure }).catch(
         metadataUpdateError,
       );
-      return adapterRequestErrorResponse(operation.adaptation.requestedSurface, adaptationRefusal);
+      return adapterRequestErrorResponse(operation.adaptation.requestedSurface, adapterFailure);
     }
     await operation.dispose?.();
     await failPoolRelayMetadata({ relayRequestId, startedAt, failure });
+    const levelRefusalMessage = (() => {
+      if (externalFailure || !operation.adaptation) return undefined;
+      const activeExecutions = [
+        ...contextEligibleMembers
+          .filter((member) => member.active !== false)
+          .map((member) => executionByMember.get(member.id)),
+        ...unstartedActiveEvaluations.map((item) => item.execution),
+      ];
+      const relevantExecutions =
+        activeExecutions.length > 0
+          ? activeExecutions
+          : contextEligibleMembers.map((member) => executionByMember.get(member.id));
+      const allFailedLevel =
+        relevantExecutions.length > 0 &&
+        relevantExecutions.every((exec) =>
+          exec?.limitations.includes("reasoning_level_unavailable"),
+        );
+      if (!allFailedLevel) return undefined;
+      const requested = requestedReasoningLevels(operation.adaptation.payload);
+      if (requested.length === 1) {
+        return `No member of this pool supports reasoning level "${requested[0]}".`;
+      }
+      if (requested.length > 1) {
+        return `No member of this pool supports reasoning levels ${requested.map((level) => `"${level}"`).join(", ")}.`;
+      }
+      return "No member of this pool supports the requested reasoning level.";
+    })();
     return operationFailureResponse(
       operation,
       failure,
-      externalFailure ? undefined : unsupportedCapabilityMessage(operation),
+      externalFailure
+        ? undefined
+        : (levelRefusalMessage ?? unsupportedCapabilityMessage(operation)),
     );
   }
 

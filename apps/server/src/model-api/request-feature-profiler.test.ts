@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { profileSurfaceRequest, reasoningOnlyTurnedOff } from "./request-feature-profiler.js";
+import {
+  profileSurfaceRequest,
+  reasoningOnlyTurnedOff,
+  requestedReasoningLevels,
+  requestedThinkingBudgetTokens,
+} from "./request-feature-profiler.js";
 
 describe("profileSurfaceRequest", () => {
   it("profiles tools, structured output, reasoning, and directional modalities", () => {
@@ -83,6 +88,10 @@ describe("reasoningOnlyTurnedOff", () => {
     expect(
       reasoningOnlyTurnedOff({ reasoning_effort: "none", thinking: { type: "enabled" } }),
     ).toBe(false);
+    expect(
+      reasoningOnlyTurnedOff({ reasoning_effort: "none", output_config: { effort: "high" } }),
+    ).toBe(false);
+    expect(reasoningOnlyTurnedOff({ reasoning_effort: "none", effort: "high" })).toBe(false);
     expect(reasoningOnlyTurnedOff({ thinking: { type: "disabled" } })).toBe(false);
   });
 });
@@ -132,5 +141,32 @@ describe("tool history", () => {
         ],
       }),
     ).toEqual({});
+  });
+});
+
+describe("requestedReasoningLevels and requestedThinkingBudgetTokens", () => {
+  it("extracts normalized levels across OpenAI Chat, Responses, and Anthropic spellings", () => {
+    expect(requestedReasoningLevels({})).toEqual([]);
+    expect(requestedReasoningLevels({ reasoning_effort: "HIGH" })).toEqual(["high"]);
+    expect(requestedReasoningLevels({ reasoning: { effort: "medium" } })).toEqual(["medium"]);
+    expect(requestedReasoningLevels({ output_config: { effort: "xhigh" } })).toEqual(["xhigh"]);
+    expect(requestedReasoningLevels({ effort: "low" })).toEqual(["low"]);
+    expect(requestedReasoningLevels({ thinking: { type: "disabled" } })).toEqual(["none"]);
+    expect(requestedReasoningLevels({ thinking: { type: "adaptive" } })).toEqual([]);
+    expect(
+      requestedReasoningLevels({
+        thinking: { type: "adaptive" },
+        output_config: { effort: "high" },
+      }),
+    ).toEqual(["high"]);
+  });
+
+  it("extracts positive integer Anthropic thinking.budget_tokens only when enabled", () => {
+    expect(
+      requestedThinkingBudgetTokens({ thinking: { type: "enabled", budget_tokens: 16384 } }),
+    ).toBe(16384);
+    expect(requestedThinkingBudgetTokens({ thinking: { type: "disabled" } })).toBeUndefined();
+    expect(requestedThinkingBudgetTokens({ thinking: { type: "adaptive" } })).toBeUndefined();
+    expect(requestedThinkingBudgetTokens({})).toBeUndefined();
   });
 });

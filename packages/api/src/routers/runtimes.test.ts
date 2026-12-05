@@ -1810,16 +1810,17 @@ describe("review follow-ups", () => {
   });
 
   it("another person's served model and share are not found", async () => {
-    db.runtimeModel.updateMany.mockResolvedValue({ count: 0 });
+    db.runtimeModel.findFirst.mockResolvedValue(null);
     expect(
       await reasonOf(
         client().models.setCapabilities({ runtimeModelId: "rm-x", capabilities: null }),
       ),
     ).toBe("NOT_FOUND");
-    expect(db.runtimeModel.updateMany.mock.calls[0]?.[0].where).toEqual({
+    expect(db.runtimeModel.findFirst.mock.calls[0]?.[0]?.where).toEqual({
       id: "rm-x",
       userId: OWNER,
     });
+    expect(db.runtimeModel.updateMany).not.toHaveBeenCalled();
     db.runtimeShare.findFirst.mockResolvedValue(null);
     expect(await reasonOf(client().shares.delete({ shareId: "sh-x" }))).toBe("NOT_FOUND");
     expect(db.runtimeShare.findFirst.mock.calls[0]?.[0]?.where).toMatchObject({
@@ -2660,6 +2661,7 @@ describe("models.setCapabilities declarations", () => {
   const modelRow = (overrides: Record<string, unknown> = {}) => ({
     id: "rm-1",
     userId: OWNER,
+    runtimeId: "rt-1",
     upstreamModelId: "qwen",
     type: "LLM" as const,
     detectedCapabilities: ["TEXT_GENERATION"],
@@ -2667,6 +2669,8 @@ describe("models.setCapabilities declarations", () => {
     capabilitiesOverridden: false,
     declaredTools: null,
     declaredReasoning: null,
+    detectedReasoningConfig: null,
+    declaredReasoningConfig: null,
     retired: false,
     Members: [],
     ...overrides,
@@ -2691,6 +2695,9 @@ describe("models.setCapabilities declarations", () => {
       reasoning: true,
       capabilities: ["TEXT_GENERATION"],
       capabilitiesOverridden: false,
+      detectedReasoningConfig: null,
+      reasoningConfig: null,
+      reasoningConfigOverridden: false,
     });
   });
 
@@ -2706,6 +2713,225 @@ describe("models.setCapabilities declarations", () => {
       "BAD_REQUEST",
     );
     expect(db.runtimeModel.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("stores an all-surfaces reasoningConfig override when reasoning is true", async () => {
+    const config = { supportedLevels: ["low", "medium", "high"], defaultLevel: "medium" };
+    db.runtimeModel.findFirst
+      .mockResolvedValueOnce(modelRow() as never)
+      .mockResolvedValueOnce(
+        modelRow({ declaredReasoning: true, declaredReasoningConfig: config }) as never,
+      );
+    db.runtimeModel.updateMany.mockResolvedValue({ count: 1 });
+    const view = await client().models.setCapabilities({
+      runtimeModelId: "rm-1",
+      reasoning: true,
+      reasoningConfig: { supportedLevels: ["low", "medium", "high"], defaultLevel: "medium" },
+      note: "set levels",
+    });
+    expect(db.runtimeModel.updateMany.mock.calls[0]?.[0].data).toEqual({
+      declaredReasoning: true,
+      declaredReasoningConfig: config,
+    });
+    expect(db.auditEvent.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          userId: OWNER,
+          action: "runtime_model.capabilities_updated",
+          resourceType: "runtime_model",
+          resourceId: "rm-1",
+          after: expect.objectContaining({
+            reasoning: true,
+            reasoningConfig: config,
+            note: "set levels",
+          }),
+        }),
+      }),
+    );
+    expect(fenceLog.held).toContain(`00:owner:${OWNER}`);
+    expect(view).toMatchObject({
+      reasoning: true,
+      declaredReasoningConfig: config,
+      reasoningConfig: config,
+      reasoningConfigOverridden: true,
+    });
+  });
+
+  it("stores per-surface reasoningConfig overrides and merges updates", async () => {
+    const existing = {
+      openaiChatCompletions: {
+        supportedLevels: ["low", "high"],
+        defaultLevel: "low",
+        encoding: { kind: "openai_reasoning_effort" },
+      },
+    };
+    const merged = {
+      ...existing,
+      openaiResponses: {
+        supportedLevels: ["low", "medium", "high"],
+        defaultLevel: "medium",
+        encoding: { kind: "openai_reasoning_object" },
+      },
+    };
+    db.runtimeModel.findFirst
+      .mockResolvedValueOnce(
+        modelRow({ declaredReasoning: true, declaredReasoningConfig: existing }) as never,
+      )
+      .mockResolvedValueOnce(
+        modelRow({ declaredReasoning: true, declaredReasoningConfig: merged }) as never,
+      );
+    db.runtimeModel.updateMany.mockResolvedValue({ count: 1 });
+    const view = await client().models.setCapabilities({
+      runtimeModelId: "rm-1",
+      reasoningConfig: {
+        openaiResponses: {
+          supportedLevels: ["low", "medium", "high"],
+          defaultLevel: "medium",
+          encoding: { kind: "openai_reasoning_object" },
+        },
+      },
+    });
+    expect(db.runtimeModel.updateMany.mock.calls[0]?.[0].data).toEqual({
+      declaredReasoningConfig: merged,
+    });
+    expect(view.declaredReasoningConfig).toEqual(merged);
+    expect(view.reasoningConfig).toEqual(merged);
+    expect(view.reasoningConfigOverridden).toBe(true);
+  });
+
+  it("clears reasoningConfig with null back to what the node declared", async () => {
+    const detected = {
+      openaiChatCompletions: { supportedLevels: ["low", "medium"], defaultLevel: "low" },
+    };
+    db.runtimeModel.findFirst
+      .mockResolvedValueOnce(
+        modelRow({
+          declaredReasoning: true,
+          detectedReasoningConfig: detected,
+          declaredReasoningConfig: { supportedLevels: ["high"] },
+        }) as never,
+      )
+      .mockResolvedValueOnce(
+        modelRow({
+          declaredReasoning: true,
+          detectedReasoningConfig: detected,
+          declaredReasoningConfig: null,
+        }) as never,
+      );
+    db.runtimeModel.updateMany.mockResolvedValue({ count: 1 });
+    const view = await client().models.setCapabilities({
+      runtimeModelId: "rm-1",
+      reasoningConfig: null,
+    });
+    expect(db.runtimeModel.updateMany.mock.calls[0]?.[0].data).toEqual({
+      declaredReasoningConfig: "DbNull",
+    });
+    expect(view.detectedReasoningConfig).toEqual(detected);
+    expect(view.declaredReasoningConfig).toBeNull();
+    expect(view.reasoningConfig).toEqual(detected);
+    expect(view.reasoningConfigOverridden).toBe(false);
+  });
+
+  it("refuses reasoningConfig when reasoning is not true", async () => {
+    // Explicit reasoning: false fails contract validation before hitting the DB.
+    expect(
+      await reasonOf(
+        client().models.setCapabilities({
+          runtimeModelId: "rm-1",
+          reasoning: false,
+          reasoningConfig: { supportedLevels: ["low"] },
+        }),
+      ),
+    ).toBe("BAD_REQUEST");
+    expect(db.runtimeModel.updateMany).not.toHaveBeenCalled();
+
+    // Omitted reasoning on a model without declaredReasoning: true is refused by the handler.
+    db.runtimeModel.findFirst.mockResolvedValueOnce(modelRow({ declaredReasoning: null }) as never);
+    expect(
+      await reasonOf(
+        client().models.setCapabilities({
+          runtimeModelId: "rm-1",
+          reasoningConfig: { supportedLevels: ["low"] },
+        }),
+      ),
+    ).toBe("BAD_REQUEST");
+    expect(db.runtimeModel.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("promotes declaredReasoning to true when overriding node-declared reasoning without explicit reasoning", async () => {
+    const detected = {
+      openaiChatCompletions: { supportedLevels: ["low", "medium"], defaultLevel: "low" },
+    };
+    const override = {
+      openaiChatCompletions: { supportedLevels: ["low", "high"], defaultLevel: "high" },
+    };
+    db.runtimeModel.findFirst
+      .mockResolvedValueOnce(
+        modelRow({ declaredReasoning: null, detectedReasoningConfig: detected }) as never,
+      )
+      .mockResolvedValueOnce(
+        modelRow({
+          declaredReasoning: true,
+          detectedReasoningConfig: detected,
+          declaredReasoningConfig: override,
+        }) as never,
+      );
+    db.runtimeModel.updateMany.mockResolvedValue({ count: 1 });
+    const view = await client().models.setCapabilities({
+      runtimeModelId: "rm-1",
+      reasoningConfig: override,
+    });
+    expect(db.runtimeModel.updateMany.mock.calls[0]?.[0].data).toEqual({
+      declaredReasoning: true,
+      declaredReasoningConfig: override,
+    });
+    expect(view.reasoning).toBe(true);
+    expect(view.declaredReasoningConfig).toEqual(override);
+  });
+
+  it("unconditionally clears declaredReasoningConfig when reasoning is set to false or null, even alongside a partial surface clear", async () => {
+    const existing = {
+      openaiChatCompletions: { supportedLevels: ["low"] },
+      openaiResponses: { supportedLevels: ["high"] },
+    };
+    db.runtimeModel.findFirst
+      .mockResolvedValueOnce(
+        modelRow({ declaredReasoning: true, declaredReasoningConfig: existing }) as never,
+      )
+      .mockResolvedValueOnce(
+        modelRow({ declaredReasoning: false, declaredReasoningConfig: null }) as never,
+      );
+    db.runtimeModel.updateMany.mockResolvedValue({ count: 1 });
+    await client().models.setCapabilities({
+      runtimeModelId: "rm-1",
+      reasoning: false,
+      reasoningConfig: { openaiChatCompletions: null },
+    });
+    expect(db.runtimeModel.updateMany.mock.calls[0]?.[0].data).toEqual({
+      declaredReasoning: false,
+      declaredReasoningConfig: "DbNull",
+    });
+  });
+
+  it("clears declaredReasoningConfig when reasoning is turned off", async () => {
+    db.runtimeModel.updateMany.mockResolvedValue({ count: 1 });
+    db.runtimeModel.findFirst.mockResolvedValue(
+      modelRow({
+        declaredReasoning: false,
+        detectedReasoningConfig: { supportedLevels: ["low"] },
+        declaredReasoningConfig: null,
+      }) as never,
+    );
+    const view = await client().models.setCapabilities({
+      runtimeModelId: "rm-1",
+      reasoning: false,
+    });
+    expect(db.runtimeModel.updateMany.mock.calls[0]?.[0].data).toEqual({
+      declaredReasoning: false,
+      declaredReasoningConfig: "DbNull",
+    });
+    expect(view.reasoningConfig).toBeNull();
+    expect(view.reasoningConfigOverridden).toBe(false);
   });
 });
 

@@ -12,6 +12,10 @@
  * `contracts.test.ts` fails when `tools/list` grows past its budget.
  */
 import { z } from "zod";
+import {
+  reasoningConfigOverrideInputSchema,
+  validateSetCapabilitiesReasoning,
+} from "../lib/reasoning-contract";
 import { nodeSecretNameSchema } from "../lib/runtime-spec";
 import { activityContract } from "./activity";
 import { AGENT_SCOPE_OF_TOOL, type AgentScope } from "./agent-scopes";
@@ -133,6 +137,8 @@ const SPEC =
 const LIMITS = "Limit overrides (null: automatic); runtimes_get shows effective values.";
 const ADVANCED = "Advanced settings by key; pools_get / runtimes_get show keys and defaults.";
 const COMPAT = "Request compatibility (replaces; null: automatic); shape in docs/mcp.md.";
+const MODEL_CAPABILITIES_COMPACT =
+  "Per served model: {runtimeModelId, capabilities?, tools?, reasoning?, reasoningConfig?}; shape in docs/mcp.md.";
 
 const runtimeCreateInput = z
   .object({
@@ -218,7 +224,9 @@ const runtimeUpdateInput = z
     restartRunning: z.boolean().optional(),
     /**
      * Per served model. capabilities null: what the node detected. tools / reasoning: whether
-     * the model takes tool calls / reasoning controls; null: unknown. Absent fields stay as they are.
+     * the model takes tool calls / reasoning controls; null: unknown. reasoningConfig: override
+     * for all surfaces or per surface (requires reasoning: true; null clears to node-declared).
+     * Absent fields stay as they are.
      */
     modelCapabilities: z
       .array(
@@ -228,10 +236,12 @@ const runtimeUpdateInput = z
             capabilities: z.array(z.enum(MODEL_CAPABILITY)).nullable().optional(),
             tools: z.boolean().nullable().optional(),
             reasoning: z.boolean().nullable().optional(),
+            reasoningConfig: reasoningConfigOverrideInputSchema.nullable().optional(),
           })
           .strict()
-          // Checked here too, so an empty entry refuses the whole call before runtimes.update runs.
-          .refine(changesServedModelCapabilities, SERVED_MODEL_CAPABILITIES_REQUIRED),
+          // Checked here too, so an invalid entry refuses the whole call before runtimes.update runs.
+          .refine(changesServedModelCapabilities, SERVED_MODEL_CAPABILITIES_REQUIRED)
+          .superRefine(validateSetCapabilitiesReasoning),
       )
       .max(64)
       .optional(),
@@ -438,13 +448,19 @@ export const MCP_TOOLS: readonly McpToolContract[] = [
   tool({
     name: "runtime_update",
     description:
-      "Save a new version (say why in note); limit edits apply live, a changed definition needs restartRunning. Setup such as model downloads belongs in the idempotent prepare step. modelCapabilities declares per served model whether it takes tools and reasoning (e.g. from a tool-call parser); pools prefer true, then unknown, never false.",
+      "Save a new version (say why in note); limit edits apply live, a changed definition needs restartRunning. Setup such as model downloads belongs in the idempotent prepare step. modelCapabilities declares per served model tools, reasoning and reasoningConfig overrides (requires reasoning: true; null clears).",
     input: runtimeUpdateInput,
     output: runtimesContract.update.output.extend({
       models: z.array(runtimeModelViewSchema).optional(),
     }),
     procedures: ["runtimes.update", "runtimes.models.setCapabilities"],
-    compactFields: { spec: SPEC, limits: LIMITS, advanced: ADVANCED, compat: COMPAT },
+    compactFields: {
+      spec: SPEC,
+      limits: LIMITS,
+      advanced: ADVANCED,
+      compat: COMPAT,
+      modelCapabilities: MODEL_CAPABILITIES_COMPACT,
+    },
   }),
   tool({
     name: "runtime_delete",

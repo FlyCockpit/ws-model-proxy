@@ -215,6 +215,8 @@ export interface PublicOverflowRequest {
   embeddingContract?: EmbeddingContract;
   stream: boolean;
   requiredFeatures: readonly string[];
+  reasoningLevels?: readonly string[];
+  thinkingBudgetTokens?: number;
   path: string;
   headers: Headers;
   /** Original authenticated request headers; kept separate from upstream allowlists. */
@@ -889,7 +891,13 @@ export function resolvePublicProviderExecution(
     Partial<
       Pick<
         PublicOverflowRequest,
-        "path" | "headers" | "method" | "exactResponsesBinding" | "embeddingContract"
+        | "path"
+        | "headers"
+        | "method"
+        | "exactResponsesBinding"
+        | "embeddingContract"
+        | "reasoningLevels"
+        | "thinkingBudgetTokens"
       >
     >,
 ): ProviderSurfaceExecution | undefined {
@@ -936,6 +944,10 @@ export function resolvePublicProviderExecution(
     request: {
       stream: request.stream,
       ...Object.fromEntries(request.requiredFeatures.map((feature) => [feature, true])),
+      ...(request.reasoningLevels?.length ? { reasoningLevels: request.reasoningLevels } : {}),
+      ...(request.thinkingBudgetTokens !== undefined
+        ? { thinkingBudgetTokens: request.thinkingBudgetTokens }
+        : {}),
       responsesOperation,
       countTokens:
         request.requestedSurface === "anthropic-messages" && responsePath.endsWith("/count_tokens"),
@@ -993,7 +1005,13 @@ export function publicTargetCompatibility(
     Partial<
       Pick<
         PublicOverflowRequest,
-        "path" | "headers" | "method" | "exactResponsesBinding" | "embeddingContract"
+        | "path"
+        | "headers"
+        | "method"
+        | "exactResponsesBinding"
+        | "embeddingContract"
+        | "reasoningLevels"
+        | "thinkingBudgetTokens"
       >
     >,
 ): "COMPATIBLE" | "CONTEXT_UNKNOWN" | "CONTEXT_EXCEEDED" | "PROTOCOL_UNAVAILABLE" {
@@ -1026,7 +1044,9 @@ export function publicTargetCompatibility(
     return "PROTOCOL_UNAVAILABLE";
   if (
     !target.capabilityInventory &&
-    request.requiredFeatures.some((feature) => !target.supportedFeatures.includes(feature))
+    (request.requiredFeatures.some((feature) => !target.supportedFeatures.includes(feature)) ||
+      (request.reasoningLevels?.some((level) => level !== "none") &&
+        !target.supportedFeatures.includes("reasoning")))
   )
     return "PROTOCOL_UNAVAILABLE";
   if (target.capabilityInventory) {

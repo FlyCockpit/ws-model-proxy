@@ -21,6 +21,7 @@ import {
   RUNTIME_JOB_ADMITTED_ERRORS,
   RUNTIME_JOB_PRE_ADMISSION_ERRORS,
 } from "@ws-model-proxy/api/lib/instance-run";
+import { reasoningConfigOverrideValueSchema } from "@ws-model-proxy/api/lib/reasoning-contract";
 import {
   ENGINES,
   fabricIpSchema,
@@ -236,6 +237,8 @@ export const inventoryModelSchema = z
     capabilities: z.array(z.enum(MODEL_CAPABILITIES)).max(MODEL_CAPABILITIES.length),
     embeddingContract: embeddingContractSchema.optional(),
     transcription: transcriptionProfileSchema.optional(),
+    /** Optional node-declared reasoning config; stored as `RuntimeModel.detectedReasoningConfig`. */
+    reasoningConfig: reasoningConfigOverrideValueSchema.optional(),
     engineFacts: engineFactsSchema.optional(),
   })
   .strict();

@@ -1,10 +1,10 @@
 import type { OpenAiCompatibleCapabilities } from "@ws-model-proxy/api/lib/openai-compatible-capabilities";
 import {
+  anthropicBudgetToReasoningLevel,
   type ChatTestReasoningSurface,
   encodeReasoning,
   type ReasoningConfig,
   type ReasoningLevel,
-  reasoningLevels,
 } from "@ws-model-proxy/api/lib/reasoning-contract";
 import type { CanonicalRequest, CanonicalThinking, ProtocolSurface } from "./canonical.js";
 import { unsupported } from "./errors.js";
@@ -33,10 +33,6 @@ const reasoningWireFields = [
   "effort",
   "output_config",
 ] as const;
-
-const budgetLevels = reasoningLevels.filter(
-  (level): level is Exclude<ReasoningLevel, "none"> => level !== "none",
-);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -83,10 +79,21 @@ export function reasoningControlForSurface(
   capabilities: OpenAiCompatibleCapabilities | null | undefined,
   surface: ProtocolSurface,
 ): ReasoningRenderControl {
-  if (!capabilities || (capabilities.version !== 3 && capabilities.version !== 4)) {
-    return { supported: false };
+  if (!capabilities) return { supported: false };
+  if (capabilities.version === 3 || capabilities.version === 4) {
+    const feature = capabilities.surfaces[surfaceInventoryKey[surface]];
+    if (feature?.reasoning !== true) return { supported: false };
+    return {
+      supported: true,
+      ...(feature.reasoningConfig ? { config: feature.reasoningConfig } : {}),
+    };
   }
-  const feature = capabilities.surfaces[surfaceInventoryKey[surface]];
+  const feature =
+    surface === "openai-chat"
+      ? capabilities.chatCompletions
+      : surface === "openai-responses"
+        ? capabilities.responses
+        : undefined;
   if (feature?.reasoning !== true) return { supported: false };
   return {
     supported: true,
@@ -94,36 +101,23 @@ export function reasoningControlForSurface(
   };
 }
 
-function enabledBudget(encoded: Record<string, unknown>): number | undefined {
-  if (!isRecord(encoded.thinking)) return undefined;
-  const budget = encoded.thinking.budget_tokens;
-  return typeof budget === "number" ? budget : undefined;
-}
-
 function levelForAnthropicBudget(
   budget: number,
   config: ReasoningConfig | undefined,
 ): ReasoningLevel | undefined {
-  const tables: Array<ReasoningConfig | undefined> =
-    config?.encoding?.kind === "anthropic_thinking" ? [config, undefined] : [undefined];
-  for (const table of tables) {
-    for (const level of budgetLevels) {
-      const encoded = encodeReasoning({
-        surface: "ANTHROPIC_MESSAGES",
-        selection: level,
-        ...(table ? { config: table } : {}),
-      });
-      if (enabledBudget(encoded) === budget) return level;
-    }
-  }
-  return undefined;
+  return anthropicBudgetToReasoningLevel(budget, config);
 }
 
 function selectionForThinking(
   thinking: CanonicalThinking,
   config: ReasoningConfig | undefined,
 ): Exclude<ReasoningLevel, never> {
-  if (thinking.type === "disabled") return "none";
+  if (thinking.type === "disabled") {
+    if (config?.supportedLevels && !config.supportedLevels.includes("none")) {
+      unsupported("thinking");
+    }
+    return "none";
+  }
   if (thinking.type === "enabled") {
     const level = levelForAnthropicBudget(thinking.budgetTokens, config);
     if (!level) unsupported("thinking");

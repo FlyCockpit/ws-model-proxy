@@ -652,4 +652,147 @@ describe("surface capability resolution", () => {
     expect(anthropicMatrix.OPENAI_CHAT_COMPLETIONS.streaming).toBe(true);
     expect(anthropicMatrix.OPENAI_RESPONSES.streaming).toBe(true);
   });
+
+  it("filters surfaces by requested reasoning levels and Anthropic thinking budget", () => {
+    const v1 = parseOpenAiCompatibleCapabilities({
+      version: 1,
+      protocol: "openai-compatible",
+      chatCompletions: {
+        supported: true,
+        streaming: true,
+        reasoning: true,
+        reasoningConfig: { supportedLevels: ["low", "medium"], defaultLevel: "medium" },
+      },
+    });
+    expect(
+      resolveExecutionPath({
+        capabilities: v1,
+        requestedSurface: "OPENAI_CHAT_COMPLETIONS",
+        request: { reasoning: true, reasoningLevels: ["medium"] },
+      }).mode,
+    ).toBe("native");
+    expect(
+      resolveExecutionPath({
+        capabilities: v1,
+        requestedSurface: "OPENAI_CHAT_COMPLETIONS",
+        request: { reasoning: true, reasoningLevels: ["high"] },
+      }),
+    ).toMatchObject({
+      mode: "unavailable",
+      limitations: ["reasoning_level_unavailable"],
+    });
+    expect(
+      resolveExecutionPath({
+        capabilities: v1,
+        requestedSurface: "OPENAI_CHAT_COMPLETIONS",
+        request: { reasoningLevels: ["none"] },
+      }),
+    ).toMatchObject({
+      mode: "unavailable",
+      limitations: ["reasoning_level_unavailable"],
+    });
+
+    const v4Anthropic = parseOpenAiCompatibleCapabilities({
+      version: 4,
+      protocol: "anthropic-compatible",
+      surfaces: {
+        anthropicMessages: {
+          source: "declared",
+          confidence: "exact",
+          operations: ["create"],
+          protocolVersions: [{ version: "2023-06-01", betaFeatures: [] }],
+          reasoning: true,
+          reasoningConfig: {
+            supportedLevels: ["low", "medium"],
+            defaultLevel: "medium",
+            encoding: { kind: "anthropic_thinking" },
+          },
+        },
+      },
+    });
+    expect(
+      resolveExecutionPath({
+        capabilities: v4Anthropic,
+        requestedSurface: "ANTHROPIC_MESSAGES",
+        request: { reasoning: true, thinkingBudgetTokens: 8192 },
+      }).mode,
+    ).toBe("native");
+    expect(
+      resolveExecutionPath({
+        capabilities: v4Anthropic,
+        requestedSurface: "ANTHROPIC_MESSAGES",
+        request: { reasoning: true, thinkingBudgetTokens: 16384 },
+      }),
+    ).toMatchObject({
+      mode: "unavailable",
+      limitations: ["reasoning_level_unavailable"],
+    });
+
+    // Colliding custom budget: 8192 is default medium, but explicitly mapped to high here.
+    const collidingAnthropic = parseOpenAiCompatibleCapabilities({
+      version: 4,
+      protocol: "anthropic-compatible",
+      surfaces: {
+        anthropicMessages: {
+          source: "declared",
+          confidence: "exact",
+          operations: ["create"],
+          protocolVersions: [{ version: "2023-06-01", betaFeatures: [] }],
+          reasoning: true,
+          reasoningConfig: {
+            supportedLevels: ["high"],
+            encoding: { kind: "anthropic_thinking", budgetByLevel: { high: 8192 } },
+          },
+        },
+      },
+    });
+    expect(
+      resolveExecutionPath({
+        capabilities: collidingAnthropic,
+        requestedSurface: "ANTHROPIC_MESSAGES",
+        request: { reasoning: true, thinkingBudgetTokens: 8192 },
+      }).mode,
+    ).toBe("native");
+
+    // With adaptationEnabled: native Chat failing on reasoning_level_unavailable keeps its refusal
+    // and never misroutes reasoning_effort: "none" into an adapted Responses request.
+    const dualSurface = parseOpenAiCompatibleCapabilities({
+      version: 1,
+      protocol: "openai-compatible",
+      chatCompletions: {
+        supported: true,
+        streaming: true,
+        reasoning: true,
+        reasoningConfig: { supportedLevels: ["low", "medium"] },
+      },
+      responses: {
+        supported: true,
+        streaming: true,
+        reasoning: true,
+        reasoningConfig: { supportedLevels: ["none", "low", "medium", "high"] },
+      },
+    });
+    expect(
+      resolveExecutionPath({
+        capabilities: dualSurface,
+        requestedSurface: "OPENAI_CHAT_COMPLETIONS",
+        request: { reasoning: true, reasoningLevels: ["high"] },
+        adaptationEnabled: true,
+      }),
+    ).toMatchObject({
+      mode: "unavailable",
+      limitations: ["reasoning_level_unavailable"],
+    });
+    expect(
+      resolveExecutionPath({
+        capabilities: dualSurface,
+        requestedSurface: "OPENAI_CHAT_COMPLETIONS",
+        request: { reasoningLevels: ["none"] },
+        adaptationEnabled: true,
+      }),
+    ).toMatchObject({
+      mode: "unavailable",
+      limitations: ["reasoning_level_unavailable"],
+    });
+  });
 });

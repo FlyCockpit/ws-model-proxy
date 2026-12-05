@@ -79,15 +79,22 @@ export const reasoningConfigSchema = z
   });
 export type ReasoningConfig = z.infer<typeof reasoningConfigSchema>;
 
-export type ReasoningContractSurface =
-  | "openaiChatCompletions"
-  | "openaiResponses"
-  | "anthropicMessages";
+export const reasoningContractSurfaces = [
+  "openaiChatCompletions",
+  "openaiResponses",
+  "anthropicMessages",
+] as const;
+export type ReasoningContractSurface = (typeof reasoningContractSurfaces)[number];
 
 const openAiSurfaces = new Set<ReasoningContractSurface>([
   "openaiChatCompletions",
   "openaiResponses",
 ]);
+
+export function orderReasoningLevels(levels: Iterable<ReasoningLevel>): ReasoningLevel[] {
+  const present = new Set(levels);
+  return reasoningLevels.filter((level) => present.has(level));
+}
 
 export function validateSurfaceReasoningConfig(
   value: { reasoning?: boolean; reasoningConfig?: ReasoningConfig },
@@ -115,6 +122,208 @@ export function validateSurfaceReasoningConfig(
   }
 }
 
+const allSurfacesReasoningConfigSchema = reasoningConfigSchema.superRefine((value, context) => {
+  if (value.encoding !== undefined) {
+    context.addIssue({
+      code: "custom",
+      message:
+        "reasoningConfig.encoding is surface-specific; set it under openaiChatCompletions, openaiResponses, or anthropicMessages.",
+      path: ["encoding"],
+    });
+  }
+});
+
+function validatePerSurfaceMap(
+  value: Partial<Record<ReasoningContractSurface, ReasoningConfig | null | undefined>>,
+  context: z.RefinementCtx,
+) {
+  let hasAny = false;
+  for (const surface of reasoningContractSurfaces) {
+    const config = value[surface];
+    if (config === undefined) continue;
+    hasAny = true;
+    if (config === null) continue;
+    const kind = config.encoding?.kind;
+    if (kind !== undefined) {
+      const isOpenAiEncoding = kind.startsWith("openai_");
+      if (isOpenAiEncoding !== openAiSurfaces.has(surface)) {
+        context.addIssue({
+          code: "custom",
+          message: `${kind} is not valid for ${surface}.`,
+          path: [surface, "encoding", "kind"],
+        });
+      }
+    }
+  }
+  if (!hasAny) {
+    context.addIssue({ code: "custom", message: "reasoningConfig cannot be empty." });
+  }
+}
+
+export const perSurfaceReasoningConfigSchema = z
+  .object({
+    openaiChatCompletions: reasoningConfigSchema.optional(),
+    openaiResponses: reasoningConfigSchema.optional(),
+    anthropicMessages: reasoningConfigSchema.optional(),
+  })
+  .strict()
+  .superRefine(validatePerSurfaceMap);
+
+export const perSurfaceReasoningConfigInputSchema = z
+  .object({
+    openaiChatCompletions: reasoningConfigSchema.nullable().optional(),
+    openaiResponses: reasoningConfigSchema.nullable().optional(),
+    anthropicMessages: reasoningConfigSchema.nullable().optional(),
+  })
+  .strict()
+  .superRefine(validatePerSurfaceMap);
+
+/** Stored reasoning config override: either one config for all surfaces, or per protocol surface. */
+export const reasoningConfigOverrideValueSchema = z.union([
+  allSurfacesReasoningConfigSchema,
+  perSurfaceReasoningConfigSchema,
+]);
+export type ReasoningConfigOverride = z.infer<typeof reasoningConfigOverrideValueSchema>;
+
+/** Mutation input for reasoningConfig: all surfaces, per surface (null clears a surface), or null to clear all. */
+export const reasoningConfigOverrideInputSchema = z.union([
+  allSurfacesReasoningConfigSchema,
+  perSurfaceReasoningConfigInputSchema,
+]);
+export type ReasoningConfigOverrideInput = z.infer<typeof reasoningConfigOverrideInputSchema>;
+
+export function isPerSurfaceReasoningConfig(
+  value: ReasoningConfigOverride | ReasoningConfigOverrideInput,
+): value is Partial<Record<ReasoningContractSurface, ReasoningConfig | null>> {
+  return (
+    "openaiChatCompletions" in value || "openaiResponses" in value || "anthropicMessages" in value
+  );
+}
+
+/** True when a reasoningConfig input sets at least one non-null surface (or all-surfaces) config. */
+export function reasoningConfigInputSetsAnyConfig(
+  input: ReasoningConfigOverrideInput | null | undefined,
+): boolean {
+  if (!input) return false;
+  if (!isPerSurfaceReasoningConfig(input)) return true;
+  return reasoningContractSurfaces.some((surface) => {
+    const entry = input[surface];
+    return entry !== undefined && entry !== null;
+  });
+}
+
+/** Validate reasoningConfig against reasoning flag when reasoning is explicitly provided on input. */
+export function validateSetCapabilitiesReasoning(
+  input: {
+    reasoning?: boolean | null;
+    reasoningConfig?: ReasoningConfigOverrideInput | null;
+  },
+  context: z.RefinementCtx,
+) {
+  if (
+    reasoningConfigInputSetsAnyConfig(input.reasoningConfig) &&
+    input.reasoning !== undefined &&
+    input.reasoning !== true
+  ) {
+    context.addIssue({
+      code: "custom",
+      message: "reasoningConfig requires reasoning: true.",
+      path: ["reasoningConfig"],
+    });
+  }
+}
+
+export function parseReasoningConfigOverride(value: unknown): ReasoningConfigOverride | null {
+  if (value === null || value === undefined) return null;
+  const parsed = reasoningConfigOverrideValueSchema.safeParse(value);
+  return parsed.success ? parsed.data : null;
+}
+
+export function reasoningConfigForSurface(
+  override: ReasoningConfigOverride | null | undefined,
+  surface: ReasoningContractSurface,
+): ReasoningConfig | undefined {
+  if (!override) return undefined;
+  return isPerSurfaceReasoningConfig(override) ? override[surface] : override;
+}
+
+/** Effective reasoningConfig for one surface: override if set, else node-declared. */
+export function resolveEffectiveReasoningConfig({
+  override,
+  detected,
+  surface,
+}: {
+  override?: ReasoningConfigOverride | null;
+  detected?: ReasoningConfigOverride | null;
+  surface: ReasoningContractSurface;
+}): ReasoningConfig | undefined {
+  return (
+    reasoningConfigForSurface(override, surface) ?? reasoningConfigForSurface(detected, surface)
+  );
+}
+
+/** Effective reasoningConfig across all surfaces (for views): override per surface, else node-declared. */
+export function effectiveReasoningConfigOverride({
+  override,
+  detected,
+}: {
+  override?: ReasoningConfigOverride | null;
+  detected?: ReasoningConfigOverride | null;
+}): ReasoningConfigOverride | null {
+  if (!override) return detected ?? null;
+  if (!isPerSurfaceReasoningConfig(override)) return override;
+  if (!detected) return override;
+  const merged: Partial<Record<ReasoningContractSurface, ReasoningConfig>> = {};
+  for (const surface of reasoningContractSurfaces) {
+    const effective = resolveEffectiveReasoningConfig({ override, detected, surface });
+    if (effective) merged[surface] = effective;
+  }
+  return Object.keys(merged).length > 0 ? merged : null;
+}
+
+/** Apply an admin reasoningConfig patch onto an existing stored override. */
+export function mergeReasoningConfigOverride(
+  existing: ReasoningConfigOverride | null | undefined,
+  input: ReasoningConfigOverrideInput | null,
+): ReasoningConfigOverride | null {
+  if (input === null) return null;
+  if (!isPerSurfaceReasoningConfig(input)) return input;
+  const base: Partial<Record<ReasoningContractSurface, ReasoningConfig>> = {};
+  if (existing) {
+    for (const surface of reasoningContractSurfaces) {
+      const cfg = reasoningConfigForSurface(existing, surface);
+      if (cfg) base[surface] = cfg;
+    }
+  }
+  for (const surface of reasoningContractSurfaces) {
+    const next = input[surface];
+    if (next === null) delete base[surface];
+    else if (next !== undefined) base[surface] = next;
+  }
+  return Object.keys(base).length > 0 ? base : null;
+}
+
+/** True when node-declared reasoningConfig already covers every surface being set by input. */
+export function hasDetectedReasoningForInput(
+  detected: ReasoningConfigOverride | null | undefined,
+  input: ReasoningConfigOverrideInput | null | undefined,
+): boolean {
+  if (!detected || !input) return false;
+  if (!isPerSurfaceReasoningConfig(input)) {
+    return reasoningContractSurfaces.every(
+      (surface) => reasoningConfigForSurface(detected, surface) !== undefined,
+    );
+  }
+  const setSurfaces = reasoningContractSurfaces.filter((surface) => {
+    const entry = input[surface];
+    return entry !== undefined && entry !== null;
+  });
+  return (
+    setSurfaces.length > 0 &&
+    setSurfaces.every((surface) => reasoningConfigForSurface(detected, surface) !== undefined)
+  );
+}
+
 export type ChatTestReasoningSurface =
   | "OPENAI_CHAT_COMPLETIONS"
   | "OPENAI_RESPONSES"
@@ -128,6 +337,37 @@ const defaultBudgets: Record<Exclude<ReasoningLevel, "none">, number> = {
   xhigh: 32768,
   max: 65536,
 };
+
+const budgetLevels = reasoningLevels.filter(
+  (level): level is Exclude<ReasoningLevel, "none"> => level !== "none",
+);
+
+export function anthropicBudgetToReasoningLevel(
+  budget: number,
+  config?: ReasoningConfig,
+): ReasoningLevel | undefined {
+  const custom =
+    config?.encoding?.kind === "anthropic_thinking" ? config.encoding.budgetByLevel : undefined;
+  const supported = config?.supportedLevels;
+  const orderedLevels: Array<Exclude<ReasoningLevel, "none">> = supported
+    ? [
+        ...budgetLevels.filter((level) => supported.includes(level)),
+        ...budgetLevels.filter((level) => !supported.includes(level)),
+      ]
+    : [...budgetLevels];
+  // Check explicit custom budgets first so an explicit mapping always wins over defaults.
+  if (custom) {
+    for (const level of orderedLevels) {
+      if (custom[level] === budget) return level;
+    }
+  }
+  // Fall back to default budgets only for levels not overridden in custom budgetByLevel.
+  for (const level of orderedLevels) {
+    if (custom?.[level] !== undefined) continue;
+    if (defaultBudgets[level] === budget) return level;
+  }
+  return undefined;
+}
 
 function defaultKind(surface: ChatTestReasoningSurface): ReasoningEncoding["kind"] {
   if (surface === "OPENAI_CHAT_COMPLETIONS") return "openai_reasoning_effort";

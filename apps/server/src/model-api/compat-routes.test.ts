@@ -34,6 +34,7 @@ const resolve = vi.hoisted(() => ({
   authenticateApiKey: vi.fn(),
   listCallableTargetsForUser: vi.fn(),
   listCallableTargetsForApiKey: vi.fn(),
+  poolActiveLocalModels: vi.fn(async (): Promise<unknown[] | null> => null),
   poolRoutes: vi.fn(async (): Promise<PoolRoute[]> => []),
   testRoutes: vi.fn(async (): Promise<unknown[]> => []),
 }));
@@ -530,6 +531,95 @@ describe("model-name aliases", () => {
       (entry) => entry.id,
     );
     expect(ids).toEqual(["owner/chat"]);
+  });
+
+  it("advertises reasoning_levels and shared default_reasoning_level on pools and aliases in /v1/models", async () => {
+    resolve.listCallableTargetsForApiKey.mockResolvedValue({
+      pools: [POOL],
+      tests: [],
+      aliases: [{ name: "reasoning-alias", poolId: "pool-1" }],
+      shadowed: new Set(),
+    });
+    const base = route();
+    resolve.poolRoutes.mockResolvedValue([
+      {
+        ...base,
+        member: { ...base.member, id: "m-1" },
+        model: {
+          ...base.model,
+          id: "rm-1",
+          reasoning: true,
+          reasoningConfig: { supportedLevels: ["high", "low"], defaultLevel: "high" },
+        },
+      },
+      {
+        ...base,
+        member: { ...base.member, id: "m-2" },
+        model: {
+          ...base.model,
+          id: "rm-2",
+          reasoning: true,
+          reasoningConfig: { supportedLevels: ["medium", "high"], defaultLevel: "high" },
+        },
+      },
+    ]);
+    const models = await app().request("/models", {
+      headers: { authorization: "Bearer wsmp_key_test" },
+    });
+    expect(models.status).toBe(200);
+    const body = (await models.json()) as {
+      data: Array<{
+        id: string;
+        supports_reasoning?: boolean;
+        reasoning_levels?: string[];
+        default_reasoning_level?: string;
+      }>;
+    };
+    for (const id of ["owner/chat", "reasoning-alias"]) {
+      const entry = body.data.find((item) => item.id === id);
+      expect(entry).toMatchObject({
+        id,
+        supports_reasoning: true,
+        reasoning_levels: ["low", "medium", "high"],
+        default_reasoning_level: "high",
+      });
+    }
+
+    // Active unstarted member (no live route, returned by poolActiveLocalModels) contributes
+    // its levels and prevents advertising a non-shared default.
+    resolve.poolActiveLocalModels.mockResolvedValueOnce([
+      {
+        active: true,
+        model: {
+          ...base.model,
+          id: "rm-1",
+          reasoning: true,
+          reasoningConfig: { supportedLevels: ["low", "high"], defaultLevel: "high" },
+        },
+      },
+      {
+        active: true,
+        model: {
+          ...base.model,
+          id: "rm-unstarted",
+          reasoning: true,
+          reasoningConfig: { supportedLevels: ["xhigh"], defaultLevel: "xhigh" },
+        },
+      },
+    ]);
+    const unstartedModels = await app().request("/models", {
+      headers: { authorization: "Bearer wsmp_key_test" },
+    });
+    const unstartedBody = (await unstartedModels.json()) as {
+      data: Array<{
+        id: string;
+        reasoning_levels?: string[];
+        default_reasoning_level?: string;
+      }>;
+    };
+    const poolEntry = unstartedBody.data.find((item) => item.id === "owner/chat");
+    expect(poolEntry?.reasoning_levels).toEqual(["low", "high", "xhigh"]);
+    expect(poolEntry).not.toHaveProperty("default_reasoning_level");
   });
 });
 

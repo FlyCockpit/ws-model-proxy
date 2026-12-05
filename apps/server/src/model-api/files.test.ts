@@ -17,6 +17,7 @@ vi.mock("./resolve.js", () => ({
   listCallableTargetsForUser: vi.fn(),
   listCallableTargetsForApiKey: vi.fn(),
   poolRoutes: vi.fn(),
+  poolActiveLocalModels: vi.fn(async () => null),
   testRoutes: vi.fn(),
 }));
 

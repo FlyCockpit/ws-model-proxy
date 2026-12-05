@@ -7,6 +7,15 @@ style. See [release notes](docs/release-notes/) for the 0.4.x history.
 
 ### Added
 
+- Served-model reasoning level overrides, model-list advertisement, and pool level routing:
+  `runtimes.models.setCapabilities`, MCP `runtime_update`'s `modelCapabilities`, and the runtime
+  Capabilities sheet accept a `reasoningConfig` override for all surfaces or per protocol surface
+  (`openaiChatCompletions`, `openaiResponses`, `anthropicMessages`; requires `reasoning: true`;
+  `null` clears back to node-declared). `/v1/models` advertises `reasoning_levels` (in canonical
+  order) and `default_reasoning_level` (plus under `capabilities`) for single models, pools (union
+  of active members' levels; default only when every active member shares it), and aliases. Pool
+  routing filters out members that cannot serve a requested reasoning level before normal affinity,
+  metrics, and limits ordering, returning `400 unsupported_capability` when none can serve it.
 - Older nodes stay updatable from the dashboard after a server relay upgrade.
   Nodes shows **Needs update**; choose **Update** to restore full access.
 - `wsmp status` explains update-only access and how to update the node.

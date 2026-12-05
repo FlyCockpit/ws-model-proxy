@@ -482,6 +482,12 @@ export type RouteServedModel = {
   tools?: boolean | null;
   /** The owner's reasoning declaration; null or absent is unknown. */
   reasoning?: boolean | null;
+  /** Node-declared reasoning config (per surface or all surfaces). */
+  detectedReasoningConfig?: Prisma.JsonValue | null;
+  /** Owner reasoning config override (per surface or all surfaces). */
+  reasoningConfig?: Prisma.JsonValue | null;
+  /** RuntimeVersion.api: OPENAI or ANTHROPIC (defaults to OPENAI when absent). */
+  api?: "OPENAI" | "ANTHROPIC" | null;
   /** LLM, EMBEDDINGS or TRANSCRIPTION (the runtime's modelType). */
   type: string;
   transcriptionProfile: Prisma.JsonValue | null;
@@ -638,6 +644,7 @@ const TARGET_SELECT = {
       observedKvBudgetTokens: true,
       Version: {
         select: {
+          api: true,
           engine: true,
           concurrencyLimit: true,
           contextLimit: true,
@@ -670,6 +677,8 @@ const TARGET_SELECT = {
       capabilitiesOverridden: true,
       declaredTools: true,
       declaredReasoning: true,
+      detectedReasoningConfig: true,
+      declaredReasoningConfig: true,
       type: true,
       transcriptionProfile: true,
       embeddingContract: true,
@@ -755,6 +764,9 @@ function routeParts(row: TargetSelected, now: Date): TestRoute | null {
       capabilities: effectiveModelCapabilities(model),
       tools: model.declaredTools,
       reasoning: model.declaredReasoning,
+      detectedReasoningConfig: model.detectedReasoningConfig,
+      reasoningConfig: model.declaredReasoningConfig,
+      api: version.api,
       type: model.type,
       transcriptionProfile: model.transcriptionProfile,
       embeddingContract: model.embeddingContract,
@@ -826,6 +838,87 @@ export async function poolRoutes(poolId: string, now = new Date()): Promise<Pool
     }
   }
   return routes;
+}
+
+/**
+ * Every ACTIVE local member model of a pool, including members whose runtime has no live
+ * ExecutionTarget yet. Used by `/v1/models` so pool capability/level advertisement reflects
+ * every active local member rather than only started instances. Returns `null` if the pool
+ * row does not exist (or in unit tests mocking `poolRoutes` without `prisma.pool`).
+ */
+export async function poolActiveLocalModels(
+  poolId: string,
+  now = new Date(),
+): Promise<Array<{ active: true; model: RouteServedModel }> | null> {
+  const pool = await prisma.pool.findUnique({
+    where: { id: poolId },
+    select: {
+      userId: true,
+      Routing: { select: { ownHardwareOnly: true } },
+      Members: {
+        where: { kind: "LOCAL", state: "ACTIVE", runtimeModelId: { not: null } },
+        orderBy: { id: "asc" },
+        select: {
+          shareId: true,
+          Share: { select: { canContribute: true, granteeUserId: true } },
+          RuntimeModel: {
+            select: {
+              id: true,
+              userId: true,
+              upstreamModelId: true,
+              detectedCapabilities: true,
+              capabilities: true,
+              capabilitiesOverridden: true,
+              declaredTools: true,
+              declaredReasoning: true,
+              detectedReasoningConfig: true,
+              declaredReasoningConfig: true,
+              type: true,
+              retired: true,
+              transcriptionProfile: true,
+              embeddingContract: true,
+              Runtime: {
+                select: {
+                  CurrentVersion: { select: { api: true } },
+                  User: { select: { banned: true, banExpires: true, deletionRequestedAt: true } },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  });
+  if (!pool) return null;
+  const ownHardwareOnly = pool.Routing?.ownHardwareOnly === true;
+  const models: Array<{ active: true; model: RouteServedModel }> = [];
+  for (const member of pool.Members) {
+    if (ownHardwareOnly && member.shareId !== null) continue;
+    if (member.shareId && (!member.Share?.canContribute || !member.Share.granteeUserId)) continue;
+    const model = member.RuntimeModel;
+    if (!model || model.retired) continue;
+    const expectedOwner = member.shareId ? member.Share?.granteeUserId : pool.userId;
+    if (model.userId !== expectedOwner) continue;
+    if (userCredentialAccessBlocked(model.Runtime.User, now)) continue;
+    models.push({
+      active: true,
+      model: {
+        id: model.id,
+        userId: model.userId,
+        upstreamModelId: model.upstreamModelId,
+        capabilities: effectiveModelCapabilities(model),
+        tools: model.declaredTools,
+        reasoning: model.declaredReasoning,
+        detectedReasoningConfig: model.detectedReasoningConfig,
+        reasoningConfig: model.declaredReasoningConfig,
+        api: model.Runtime.CurrentVersion?.api ?? null,
+        type: model.type,
+        transcriptionProfile: model.transcriptionProfile,
+        embeddingContract: model.embeddingContract,
+      },
+    });
+  }
+  return models;
 }
 
 /** The TEST routes of one of the caller's own served models (every instance serving it). */

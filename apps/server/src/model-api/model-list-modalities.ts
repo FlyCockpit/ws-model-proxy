@@ -13,6 +13,12 @@
  */
 
 import { audioOperationSupported } from "@ws-model-proxy/api/lib/openai-compatible-capabilities";
+import {
+  orderReasoningLevels,
+  type ReasoningConfig,
+  type ReasoningContractSurface,
+  type ReasoningLevel,
+} from "@ws-model-proxy/api/lib/reasoning-contract";
 import type { OpenAiCompatibleCapabilities } from "../relay/protocol.js";
 import { realtimeTranscriptionCapability } from "../relay/stt-relay.js";
 import { servedModelCapabilities } from "./served-model-capabilities.js";
@@ -34,6 +40,10 @@ export type ModelListCapabilitiesAdvertisement = {
   tools?: boolean;
   /** Reasoning (thinking) controls, when the owner declared them; absent is unknown. */
   reasoning?: boolean;
+  /** Supported reasoning levels in canonical order; absent when unsupported or unknown. */
+  reasoning_levels?: ReasoningLevel[];
+  /** Default reasoning level when known (pools: only when every member shares one). */
+  default_reasoning_level?: ReasoningLevel;
 };
 
 export type ModelListArchitectureAdvertisement = {
@@ -70,6 +80,17 @@ export type MultimodalFlags = {
   tools?: boolean;
   /** Reasoning controls, decided like `tools`. */
   reasoning?: boolean;
+  /** Effective supported reasoning levels in canonical order; absent when unknown/unsupported. */
+  reasoningLevels?: ReasoningLevel[];
+  /** Effective default reasoning level; absent when unknown/unsupported or unshared in a pool. */
+  defaultReasoningLevel?: ReasoningLevel;
+};
+
+export type ModelListSurfaceOptions = {
+  /** Inspect strictly this surface's effective reasoning config (no fallback to other surfaces). */
+  surface?: ReasoningContractSurface;
+  /** Preferred surface when the model enables multiple (falls back to Chat → Responses → Messages). */
+  preferredSurface?: ReasoningContractSurface;
 };
 
 /** True when any is true, false when all are known and false, otherwise unknown. */
@@ -90,6 +111,62 @@ function declaredFlags(
   };
 }
 
+function enabledSurfaceFeature(
+  capabilities: OpenAiCompatibleCapabilities,
+  surface: ReasoningContractSurface,
+): { reasoning?: boolean; reasoningConfig?: ReasoningConfig } | undefined {
+  if (capabilities.version === 3 || capabilities.version === 4) {
+    const feature = capabilities.surfaces[surface];
+    if (!feature) return undefined;
+    const enabled =
+      "operations" in feature ? feature.operations.includes("create") : feature.supported === true;
+    return enabled ? feature : undefined;
+  }
+  if (surface === "openaiChatCompletions") {
+    return capabilities.chatCompletions?.supported === true
+      ? capabilities.chatCompletions
+      : undefined;
+  }
+  if (surface === "openaiResponses") {
+    return capabilities.responses?.supported === true ? capabilities.responses : undefined;
+  }
+  return undefined;
+}
+
+function reasoningLevelsAdvertisement(
+  capabilities: OpenAiCompatibleCapabilities,
+  options?: ModelListSurfaceOptions,
+): Pick<MultimodalFlags, "reasoningLevels" | "defaultReasoningLevel"> {
+  const candidates: ReasoningContractSurface[] = options?.surface
+    ? [options.surface]
+    : [
+        ...(options?.preferredSurface ? [options.preferredSurface] : []),
+        "openaiChatCompletions",
+        "openaiResponses",
+        "anthropicMessages",
+      ];
+  let selected: { reasoning?: boolean; reasoningConfig?: ReasoningConfig } | undefined;
+  for (const surface of candidates) {
+    const feature = enabledSurfaceFeature(capabilities, surface);
+    if (feature) {
+      selected = feature;
+      break;
+    }
+  }
+  if (selected?.reasoning !== true) return {};
+  const supported = selected.reasoningConfig?.supportedLevels;
+  if (!supported || supported.length === 0) return {};
+  const ordered = orderReasoningLevels(supported);
+  if (ordered.length === 0) return {};
+  const defaultLevel = selected.reasoningConfig?.defaultLevel;
+  return {
+    reasoningLevels: ordered,
+    ...(defaultLevel && ordered.includes(defaultLevel)
+      ? { defaultReasoningLevel: defaultLevel }
+      : {}),
+  };
+}
+
 function realtimeFlag(capabilities: OpenAiCompatibleCapabilities): {
   realtimeTranscription?: true;
 } {
@@ -98,6 +175,7 @@ function realtimeFlag(capabilities: OpenAiCompatibleCapabilities): {
 
 export function multimodalFlagsFromCapabilities(
   capabilities: OpenAiCompatibleCapabilities | null | undefined,
+  options?: ModelListSurfaceOptions,
 ): MultimodalFlags {
   if (!capabilities) {
     return {
@@ -134,6 +212,7 @@ export function multimodalFlagsFromCapabilities(
       audioTranslation,
       ...realtimeFlag(capabilities),
       ...declaredFlags(enabledSurfaces),
+      ...reasoningLevelsAdvertisement(capabilities, options),
     };
   }
 
@@ -172,6 +251,7 @@ export function multimodalFlagsFromCapabilities(
         (surface): surface is NonNullable<typeof surface> => surface?.supported === true,
       ),
     ),
+    ...reasoningLevelsAdvertisement(capabilities, options),
   };
 }
 
@@ -203,8 +283,24 @@ export function unionMultimodalFlags(flags: MultimodalFlags[]): MultimodalFlags 
       audioTranslation: false,
     },
   );
+  const levelUnion = orderReasoningLevels(flags.flatMap((entry) => entry.reasoningLevels ?? []));
+  const firstDefault = flags[0]?.defaultReasoningLevel;
+  const sharedDefault =
+    firstDefault !== undefined &&
+    flags.every(
+      (entry) =>
+        entry.defaultReasoningLevel === firstDefault &&
+        entry.reasoningLevels?.includes(firstDefault) === true,
+    )
+      ? firstDefault
+      : undefined;
   // A pool takes tools when any member does; it is known not to only when every member is.
-  return { ...union, ...declaredFlags(flags) };
+  return {
+    ...union,
+    ...declaredFlags(flags),
+    ...(levelUnion.length > 0 ? { reasoningLevels: levelUnion } : {}),
+    ...(sharedDefault ? { defaultReasoningLevel: sharedDefault } : {}),
+  };
 }
 
 /**
@@ -219,28 +315,56 @@ export function poolModelListFlags(
     model: {
       id: string;
       capabilities: readonly string[];
+      api?: "OPENAI" | "ANTHROPIC" | null;
       type?: string;
       embeddingContract?: unknown;
       transcriptionProfile?: unknown;
       tools?: boolean | null;
       reasoning?: boolean | null;
+      detectedReasoningConfig?: unknown;
+      reasoningConfig?: unknown;
+      baseCapabilities?: OpenAiCompatibleCapabilities | null;
     };
   }>,
+  options?: ModelListSurfaceOptions,
 ): MultimodalFlags {
   const byModel = new Map(
     rows.filter((row) => row.active !== false).map((row) => [row.model.id, row.model] as const),
   );
+  const memberCaps = [...byModel.values()].map((model) => servedModelCapabilities(model));
+  // Resolve ONE advertisement surface for the pool so we never mix reasoning levels across
+  // incompatible surfaces (e.g. a Responses-only member and a Chat-only member).
+  const candidateSurfaces: ReasoningContractSurface[] = options?.surface
+    ? [options.surface]
+    : [
+        ...(options?.preferredSurface ? [options.preferredSurface] : []),
+        "openaiChatCompletions",
+        "openaiResponses",
+        "anthropicMessages",
+      ];
+  const resolvedSurface =
+    options?.surface ??
+    candidateSurfaces.find((surface) =>
+      memberCaps.some((caps) => enabledSurfaceFeature(caps, surface) !== undefined),
+    );
+  const memberOptions: ModelListSurfaceOptions | undefined = resolvedSurface
+    ? { surface: resolvedSurface }
+    : options;
   return unionMultimodalFlags(
-    [...byModel.values()].map((model) =>
-      multimodalFlagsFromCapabilities(servedModelCapabilities(model)),
-    ),
+    memberCaps.map((caps) => multimodalFlagsFromCapabilities(caps, memberOptions)),
   );
 }
 
 /** The flags of a pool's `owner/pool:external` entry: live sessions never take `:external`. */
 export function externalModelListFlags(flags: MultimodalFlags): MultimodalFlags {
   // A cloud member's tool and reasoning support is the provider's, not the local members'.
-  const { tools: _tools, reasoning: _reasoning, ...rest } = flags;
+  const {
+    tools: _tools,
+    reasoning: _reasoning,
+    reasoningLevels: _reasoningLevels,
+    defaultReasoningLevel: _defaultReasoningLevel,
+    ...rest
+  } = flags;
   return { ...rest, realtimeTranscription: false };
 }
 
@@ -282,6 +406,8 @@ export function openAiModelListExtensions(flags: MultimodalFlags): {
   supports_realtime_transcription: boolean;
   supports_tools?: boolean;
   supports_reasoning?: boolean;
+  reasoning_levels?: ReasoningLevel[];
+  default_reasoning_level?: ReasoningLevel;
   capabilities: ModelListCapabilitiesAdvertisement;
   architecture: ModelListArchitectureAdvertisement;
 } {
@@ -297,6 +423,10 @@ export function openAiModelListExtensions(flags: MultimodalFlags): {
     supports_realtime_transcription: flags.realtimeTranscription === true,
     ...(flags.tools === undefined ? {} : { supports_tools: flags.tools }),
     ...(flags.reasoning === undefined ? {} : { supports_reasoning: flags.reasoning }),
+    ...(flags.reasoningLevels ? { reasoning_levels: flags.reasoningLevels } : {}),
+    ...(flags.defaultReasoningLevel
+      ? { default_reasoning_level: flags.defaultReasoningLevel }
+      : {}),
     capabilities: {
       embeddings: flags.embeddings === true,
       vision: flags.vision,
@@ -308,6 +438,10 @@ export function openAiModelListExtensions(flags: MultimodalFlags): {
       realtime_transcription: flags.realtimeTranscription === true,
       ...(flags.tools === undefined ? {} : { tools: flags.tools }),
       ...(flags.reasoning === undefined ? {} : { reasoning: flags.reasoning }),
+      ...(flags.reasoningLevels ? { reasoning_levels: flags.reasoningLevels } : {}),
+      ...(flags.defaultReasoningLevel
+        ? { default_reasoning_level: flags.defaultReasoningLevel }
+        : {}),
     },
     architecture: {
       input_modalities,
@@ -319,6 +453,7 @@ export function openAiModelListExtensions(flags: MultimodalFlags): {
 
 export function openAiModelListExtensionsFromCapabilities(
   capabilities: OpenAiCompatibleCapabilities | null | undefined,
+  options?: ModelListSurfaceOptions,
 ) {
-  return openAiModelListExtensions(multimodalFlagsFromCapabilities(capabilities));
+  return openAiModelListExtensions(multimodalFlagsFromCapabilities(capabilities, options));
 }
