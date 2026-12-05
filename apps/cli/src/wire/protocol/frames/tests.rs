@@ -39,7 +39,11 @@ fn fixtures() -> PathBuf {
 }
 
 fn load(dir: &str) -> Vec<(String, Value)> {
-    let mut entries: Vec<(String, Value)> = std::fs::read_dir(fixtures().join(dir))
+    load_from(&fixtures().join(dir))
+}
+
+fn load_from(dir: &Path) -> Vec<(String, Value)> {
+    let mut entries: Vec<(String, Value)> = std::fs::read_dir(dir)
         .expect("fixture dir exists")
         .map(|entry| entry.expect("dir entry").path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
@@ -52,7 +56,7 @@ fn load(dir: &str) -> Vec<(String, Value)> {
         })
         .collect();
     entries.sort_by(|a, b| a.0.cmp(&b.0));
-    assert!(!entries.is_empty(), "no fixtures in {dir}");
+    assert!(!entries.is_empty(), "no fixtures in {}", dir.display());
     entries
 }
 
@@ -105,7 +109,14 @@ fn valid<T: Validated>(frame: &T) -> bool {
 }
 
 fn round_trip<T: DeserializeOwned + Serialize + Validated>(dir: &str) -> Vec<(String, T)> {
-    load(dir)
+    round_trip_values(dir, load(dir))
+}
+
+fn round_trip_values<T: DeserializeOwned + Serialize + Validated>(
+    dir: &str,
+    values: Vec<(String, Value)>,
+) -> Vec<(String, T)> {
+    values
         .into_iter()
         .map(|(name, json)| {
             let frame: T = serde_json::from_value(json.clone())
@@ -184,6 +195,85 @@ fn node_frames_round_trip() {
 #[test]
 fn server_frames_round_trip() {
     round_trip::<ServerFrame>("frames/server-to-node");
+}
+
+/// The update channel stays readable independently of the current relay version.
+#[test]
+fn frozen_update_channel_frames_parse_and_round_trip() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/update-channel-v1");
+    let node = round_trip_values::<NodeFrame>(
+        "update-channel-v1/node-to-server",
+        load_from(&root.join("node-to-server")),
+    );
+    let server = round_trip_values::<ServerFrame>(
+        "update-channel-v1/server-to-node",
+        load_from(&root.join("server-to-node")),
+    );
+    for name in [
+        "hello.json",
+        "heartbeat.json",
+        "agent.update.progress.json",
+        "node.state.json",
+    ] {
+        assert!(node.iter().any(|(file, _)| file == name), "missing {name}");
+    }
+    for name in [
+        "agent.update.json",
+        "agent.update.ack.json",
+        "hello.challenge.json",
+        "hello.ok.json",
+        "hello.ok-update-only.json",
+        "heartbeat.pong.json",
+        "protocol.error.json",
+        "trust.lower.json",
+    ] {
+        assert!(
+            server.iter().any(|(file, _)| file == name),
+            "missing {name}"
+        );
+    }
+    assert!(server.iter().any(|(_, frame)| matches!(frame,
+        ServerFrame::HelloOk { access: Some(HelloAccess::UpdateOnly),
+            server_protocol_version: Some(version), definition_sync: DefinitionSync::None, .. }
+        if version == "5.0")));
+}
+
+#[test]
+fn update_only_hello_fields_fail_closed_and_tolerate_unknown_fields() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/update-channel-v1/server-to-node");
+    let original: Value = serde_json::from_str(
+        &std::fs::read_to_string(root.join("hello.ok-update-only.json")).expect("fixture"),
+    )
+    .expect("json");
+    let parse = |value: &Value| crate::wire::protocol::parse_server_control(&value.to_string());
+    let mut extra = original.clone();
+    extra["futureOptionalField"] = serde_json::json!({ "enabled": true });
+    assert!(parse(&extra).is_ok());
+    let mut future = original.clone();
+    future["access"] = "future_access".into();
+    assert!(matches!(
+        parse(&future).expect("unknown access stays restricted"),
+        ServerFrame::HelloOk {
+            access: Some(HelloAccess::UpdateOnly),
+            ..
+        }
+    ));
+    assert_eq!(
+        serde_json::to_value(parse(&original).expect("update-only hello")).expect("serialize"),
+        original,
+        "known access round-trips exactly"
+    );
+    for key in ["access", "serverProtocolVersion"] {
+        let mut missing = original.clone();
+        missing.as_object_mut().expect("object").remove(key);
+        assert!(parse(&missing).is_err(), "missing {key}");
+    }
+    for (key, value) in [("serverProtocolVersion", ""), ("definitionSync", "expect")] {
+        let mut bad = original.clone();
+        bad[key] = value.into();
+        assert!(parse(&bad).is_err(), "invalid {key}");
+    }
 }
 
 #[test]

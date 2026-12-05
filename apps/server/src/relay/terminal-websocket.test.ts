@@ -1,5 +1,9 @@
 import { once } from "node:events";
 import type { WebSocketLike } from "@hono/node-server";
+import {
+  NODE_NEEDS_UPDATE_MESSAGE,
+  NODE_UPDATE_ACCESS_SELECT,
+} from "@ws-model-proxy/api/lib/node-update-access";
 import type { Session } from "@ws-model-proxy/auth";
 import {
   TERMINAL_BROWSER_JSON_BUDGET,
@@ -93,6 +97,7 @@ const { env } = await import("@ws-model-proxy/env/server");
 const { relaySessionManager } = await import("./session-manager.js");
 const {
   admitBrowserConnection,
+  classifyTerminalAvailability,
   createTerminalWebsocketMiddleware,
   terminalBrowserHub,
   TERMINAL_PING_INTERVAL_MS,
@@ -326,6 +331,10 @@ function device(id: string, overrides: Record<string, unknown> = {}) {
     trust: "FULL",
     trustLowerRequestedAt: null,
     rejectedProtocolVersion: null,
+    rejectedAt: null,
+    protocolVersion: "4.0",
+    connection: "OFFLINE",
+    lastHeartbeatAt: null,
     ...overrides,
   };
 }
@@ -869,7 +878,8 @@ describe("terminal browser hub", () => {
     const relayOnly = await connectCli("relay-only", "current", { fullControl: false });
     const disabled = await connectCli("disabled", "current", { terminalSupported: false });
     db.node.findFirst.mockImplementation(async (args: { where: { id?: string } }) => {
-      if (args.where.id === "old") return device("old", { rejectedProtocolVersion: "2.9" });
+      if (args.where.id === "old")
+        return device("old", { rejectedProtocolVersion: "2.9", rejectedAt: new Date() });
       if (args.where.id === "ungranted") return device("ungranted", { trust: "RELAY" });
       if (args.where.id === "relay-only") return device("relay-only");
       if (args.where.id === "disabled") return device("disabled");
@@ -886,12 +896,72 @@ describe("terminal browser hub", () => {
         .filter((message) => message.type === "error")
         .map((message) => message.code),
     ).toEqual(["cli_too_old", "not_granted", "not_granted", "unsupported"]);
+    expect(browser.jsonSends().find((message) => message.code === "cli_too_old")?.message).toBe(
+      "Upgrade wsmp on this node to use browser terminals.",
+    );
     for (const socket of [old, ungranted, relayOnly, disabled]) {
       expect(socket.jsonSends().some((message) => String(message.type).startsWith("term."))).toBe(
         false,
       );
     }
   });
+
+  it.each([
+    [
+      "live update-only marker",
+      { connection: "ONLINE", rejectedProtocolVersion: "4.0" },
+      "cli_too_old",
+      NODE_NEEDS_UPDATE_MESSAGE,
+    ],
+    ["offline marker", { rejectedProtocolVersion: "4.0" }, "offline", "The node is offline."],
+    [
+      "stale marker",
+      { connection: "ONLINE", lastHeartbeatAt: new Date(0), rejectedProtocolVersion: "4.0" },
+      "offline",
+      "The node is offline.",
+    ],
+    ["different protocol", { rejectedProtocolVersion: "3.0" }, "offline", "The node is offline."],
+    [
+      "historical refusal",
+      { rejectedProtocolVersion: "3.0", rejectedAt: new Date() },
+      "cli_too_old",
+      "Upgrade wsmp on this node to use browser terminals.",
+    ],
+  ] as const)("terminal open with %s", async (_label, fields, code, message) => {
+    db.node.findFirst.mockResolvedValue(device("remote", fields));
+    const browser = attachBrowser();
+    await open(browser, "remote");
+    expect(browser.jsonSends().at(-1)).toMatchObject({ type: "error", code, message });
+    expect(db.node.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        select: expect.objectContaining(NODE_UPDATE_ACCESS_SELECT),
+      }),
+    );
+  });
+
+  it.each(["full", "update_only"] as const)(
+    "terminal access follows the local %s session",
+    async (relayAccess) => {
+      await connectCli("local");
+      const live = relaySessionManager.getLiveNodeState("local");
+      if (!live) throw new Error("Expected the connected local session.");
+      expect(
+        classifyTerminalAvailability({
+          trust: "FULL",
+          trustLowerPending: false,
+          connection: "ONLINE",
+          protocolVersion: "4.0",
+          rejectedProtocolVersion: "4.0",
+          rejectedAt: null,
+          live: { ...live, relayAccess },
+        }),
+      ).toMatchObject(
+        relayAccess === "full"
+          ? { available: true, reason: "ok" }
+          : { available: false, reason: "cli_too_old", needsUpdate: true },
+      );
+    },
+  );
 
   it("enforces the default per-CLI (4) and per-user (8) terminal limits", async () => {
     const first = await connectCli("one");

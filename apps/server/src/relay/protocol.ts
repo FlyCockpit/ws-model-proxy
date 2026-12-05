@@ -8,6 +8,9 @@
  * logged goes through {@link redactFrameForLog} (a `secret.set` value never reaches a log).
  */
 import { z } from "zod";
+import { compareProtocolVersions, selectRelaySubprotocol } from "./update-channel/access.js";
+import { currentRelayProtocolVersion } from "./update-channel/current-protocol.js";
+import { helloAccess } from "./update-channel/session-codec.js";
 
 export { type OpenAiCompatibleCapabilities } from "@ws-model-proxy/api/lib/openai-compatible-capabilities";
 
@@ -95,7 +98,7 @@ export function parseRelaySubprotocolHeader(header: string | undefined): {
     .map((part) => Number.parseInt(part, 10));
   return {
     ok: requested.length > 0,
-    supported: requested.includes(RELAY_SUBPROTOCOL),
+    supported: selectRelaySubprotocol(requested) !== false,
     requestedMajorVersions,
   };
 }
@@ -110,7 +113,7 @@ export function protocolErrorMessage(input: {
     failure: "protocol_error",
     code: input.code,
     message: input.message,
-    supportedVersions: [...RELAY_PROTOCOL_VERSIONS],
+    supportedVersions: [currentRelayProtocolVersion()],
     ...(input.requestId !== undefined ? { requestId: input.requestId } : {}),
   };
 }
@@ -164,7 +167,9 @@ export function helloNeedsUpgrade(frame: string): boolean {
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
   const record = parsed as Record<string, unknown>;
-  return record.type === "hello" && record.protocolVersion !== RELAY_PROTOCOL_VERSION;
+  return (
+    record.type === "hello" && ["upgrade_cli", "upgrade_server"].includes(helloAccess(frame) ?? "")
+  );
 }
 
 /** A `hello` frame that claims this server's relay protocol (whether or not it parses). */
@@ -178,7 +183,7 @@ export function isCurrentProtocolHello(frame: string): boolean {
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
   const record = parsed as Record<string, unknown>;
-  return record.type === "hello" && record.protocolVersion === RELAY_PROTOCOL_VERSION;
+  return record.type === "hello" && record.protocolVersion === currentRelayProtocolVersion();
 }
 
 /** `major.minor`, the only shape stored for a refused hello. */
@@ -223,13 +228,9 @@ export function rejectedHelloFacts(frame: string): {
 export function refusedRelayProtocolReason(
   protocolVersion: string | null | undefined,
 ): "cli_too_old" | "cli_too_new" {
-  const match = /^(\d{1,4})\.(\d{1,4})$/.exec(protocolVersion ?? "");
-  const ours = /^(\d{1,4})\.(\d{1,4})$/.exec(RELAY_PROTOCOL_VERSION);
-  if (!match || !ours) return "cli_too_old";
-  const [major, minor] = [Number(match[1]), Number(match[2])];
-  const [ourMajor, ourMinor] = [Number(ours[1]), Number(ours[2])];
-  const newer = major !== ourMajor ? major > ourMajor : minor > ourMinor;
-  return newer ? "cli_too_new" : "cli_too_old";
+  return (compareProtocolVersions(protocolVersion, currentRelayProtocolVersion()) ?? -1) > 0
+    ? "cli_too_new"
+    : "cli_too_old";
 }
 
 const RELAY_CONTROL_PARSE_ISSUE_LIMIT = 20;

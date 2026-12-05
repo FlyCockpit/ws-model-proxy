@@ -12,6 +12,7 @@ import { physicalLaunchIntents } from "./instance-run";
 import { launchCapabilities } from "./launch-capabilities";
 import { requiredDefinitionsByNode } from "./node-definitions";
 import { nodeIsLive } from "./node-liveness";
+import { NODE_UPDATE_ACCESS_SELECT, nodeUpdateOnly } from "./node-update-access";
 import type {
   PlacementContext,
   PlacementFabric,
@@ -26,10 +27,9 @@ import type { Tx } from "./runtime-store";
 import { stepIntentSchema } from "./step-intent";
 
 export const PLACEMENT_NODE_SELECT = {
+  ...NODE_UPDATE_ACCESS_SELECT,
   id: true,
   slug: true,
-  connection: true,
-  lastHeartbeatAt: true,
   trust: true,
   trustChangedAt: true,
   trustLowerRequestedAt: true,
@@ -52,6 +52,9 @@ export type PlacementNodeRow = {
   id: string;
   slug: string;
   connection: "ONLINE" | "OFFLINE";
+  protocolVersion: string | null;
+  rejectedProtocolVersion: string | null;
+  rejectedAt: Date | null;
   /** Absent: none recorded (the hello's row is live). */
   lastHeartbeatAt?: Date | null;
   trust: "RELAY" | "FULL" | null;
@@ -106,6 +109,7 @@ export function placementNodeOf(
   row: PlacementNodeRow,
   now: Date,
   requiredVersionIds: ReadonlySet<string>,
+  relayAccess?: "full" | "update_only" | null,
 ): PlacementNode {
   const hardware = effectiveHardware({
     declaredResources: row.declaredResources,
@@ -115,14 +119,16 @@ export function placementNodeOf(
     heldClaims: [],
     now,
   });
+  const needsUpdate = nodeUpdateOnly(row, relayAccess, now);
   return {
     id: row.id,
     slug: row.slug,
-    // A row left ONLINE with a stale heartbeat has no session anywhere: nothing is placed there.
-    online: nodeIsLive(
-      { connection: row.connection, lastHeartbeatAt: row.lastHeartbeatAt ?? null },
-      now,
-    ),
+    ...(needsUpdate ? { needsUpdate: true } : {}),
+    online:
+      nodeIsLive(
+        { connection: row.connection, lastHeartbeatAt: row.lastHeartbeatAt ?? null },
+        now,
+      ) && !needsUpdate,
     trust: effectiveTrust(row),
     held: row.holdAt !== null,
     labels: row.labels,
@@ -345,7 +351,13 @@ export async function loadPlacementFabrics(db: Tx, userId: string): Promise<Plac
 /** Everything the planner needs for a start by `userId` on any of their nodes. */
 export async function loadPlacementContext(
   db: Tx,
-  input: { userId: string; agent: boolean; nodeIds?: readonly string[] | null; now?: Date },
+  input: {
+    userId: string;
+    agent: boolean;
+    nodeIds?: readonly string[] | null;
+    now?: Date;
+    relayAccess?: (nodeId: string) => "full" | "update_only" | null;
+  },
 ): Promise<PlacementContext> {
   const now = input.now ?? new Date();
   const nodes = await db.node.findMany({
@@ -375,7 +387,9 @@ export async function loadPlacementContext(
   return {
     callerId: input.userId,
     agent: input.agent,
-    nodes: nodes.map((row) => placementNodeOf(row, now, required.get(row.id) ?? new Set())),
+    nodes: nodes.map((row) =>
+      placementNodeOf(row, now, required.get(row.id) ?? new Set(), input.relayAccess?.(row.id)),
+    ),
     instances,
     fabrics,
   };

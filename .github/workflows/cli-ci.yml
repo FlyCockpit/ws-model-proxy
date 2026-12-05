@@ -27,6 +27,74 @@ env:
   RUSTFLAGS: "-D warnings"
 
 jobs:
+  update-channel-compat:
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    if: github.event_name != 'schedule'
+    # Root in this disposable build container installs compiler tools directly; no host
+    # systemd or privileged service manager is used by the harness.
+    container: node:26.13.1-bookworm
+    defaults:
+      run:
+        working-directory: .
+        shell: bash
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: wsmp_update_channel_compat
+        options: >-
+          --health-cmd "pg_isready -U postgres -d wsmp_update_channel_compat"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      # Isolated service, trust auth, no committed credential.
+      DATABASE_URL: postgresql://postgres@postgres:5432/wsmp_update_channel_compat
+      WSMP_E2E_DATABASE_URL: postgresql://postgres@postgres:5432/wsmp_update_channel_compat
+      WSMP_DISABLE_DOTENV: "1"
+      BACKUP_ENABLED: "false"
+      WSMP_COMPAT_CACHE: ${{ github.workspace }}/.cache/released-cli
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26.13.1
+      - name: Install musl compiler tools
+        run: |
+          apt-get update
+          apt-get install --yes --no-install-recommends musl-tools xz-utils
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1 (2026-10-16)
+        with:
+          toolchain: stable
+          targets: x86_64-unknown-linux-musl
+      - name: Install pinned workspace dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Prepare the isolated database through the migration runner
+        run: node scripts/db/migrate-runtime.mjs apply
+      - name: Check every published CLI is in the compatibility list
+        run: node scripts/e2e/update-channel/check-releases.mjs
+      - name: Check release list completeness helpers
+        run: nice -n 10 node --test scripts/e2e/update-channel/check-releases.test.mjs
+      - name: Check run-wide database secrets
+        run: nice -n 10 node --test scripts/e2e/update-channel/env.test.mjs
+      - name: Check protocol-specific bootstrap builds
+        run: nice -n 10 node --test scripts/e2e/update-channel/build.test.mjs
+      - name: Check update-only work refusals
+        run: nice -n 10 node --test scripts/e2e/update-channel/probes.test.mjs
+      - name: Check release verification helpers
+        run: nice -n 10 node --test scripts/e2e/update-channel/releases.test.mjs
+      - name: Check scratch patch helpers
+        run: nice -n 10 node --test scripts/e2e/update-channel/patch.test.mjs
+      - name: Check fake service manager helpers
+        run: nice -n 10 node --test scripts/e2e/update-channel/systemd.test.mjs
+      - name: Check the transparent relay observer
+        run: nice -n 10 node --test scripts/e2e/update-channel/observer.test.mjs
+      - name: Test every released CLI against current and bumped relay servers
+        run: pnpm test:e2e:update-channel
+
   test:
     name: test (${{ matrix.os }})
     if: github.event_name != 'schedule'

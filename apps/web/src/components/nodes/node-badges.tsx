@@ -53,7 +53,10 @@ export function TrustBadge({ trust }: { trust: NodeSummary["trust"] }) {
 export function NodeFlags({
   node,
 }: {
-  node: Pick<NodeSummary, "hold" | "rejectedProtocolVersion" | "removeAfterOfflineMs">;
+  node: Pick<
+    NodeSummary,
+    "hold" | "rejectedProtocolVersion" | "removeAfterOfflineMs" | "relayAccess" | "connection"
+  >;
 }) {
   const { t } = useTranslation(["dashboard"]);
   return (
@@ -68,8 +71,15 @@ export function NodeFlags({
       {node.removeAfterOfflineMs !== null ? (
         <StatusPill tone="muted">{t("dashboard:nodes.temporary.badge")}</StatusPill>
       ) : null}
-      {node.rejectedProtocolVersion ? (
-        <StatusPill tone="destructive">{t("dashboard:nodes.status.upgrade")}</StatusPill>
+      {node.relayAccess === "update_only" ||
+      (node.connection === "OFFLINE" && node.rejectedProtocolVersion) ? (
+        <StatusPill tone="destructive">
+          {t(
+            node.relayAccess === "update_only"
+              ? "dashboard:nodes.status.needsUpdate"
+              : "dashboard:nodes.status.upgrade",
+          )}
+        </StatusPill>
       ) : null}
     </>
   );
@@ -114,4 +124,17 @@ export function CommandBlock({
       </Button>
     </div>
   );
+}
+
+/** The update action lives in the existing update card on the node page. */
+export function NodeUpdateNotice({ node }: { node: Pick<NodeSummary, "relayAccess"> }) {
+  const { t } = useTranslation(["dashboard"]);
+  return node.relayAccess === "update_only" ? (
+    <p
+      className="rounded-md border border-state-warning/40 bg-state-warning/10 p-3 text-sm"
+      role="status"
+    >
+      {t("dashboard:nodes.status.updateOnly")}
+    </p>
+  ) : null;
 }

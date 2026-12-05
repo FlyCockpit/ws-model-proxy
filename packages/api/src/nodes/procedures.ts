@@ -27,6 +27,11 @@ import { launchCapabilities } from "../lib/launch-capabilities";
 import { publishNodeEvent } from "../lib/node-events";
 import { liveNodeWhere, nodeIsLive } from "../lib/node-liveness";
 import {
+  NODE_UPDATE_ACCESS_SELECT,
+  nodeUpdateOnly,
+  refuseNodeNeedsUpdate,
+} from "../lib/node-update-access";
+import {
   isForeignKeyViolation,
   isUniqueViolation,
   notFound,
@@ -44,7 +49,7 @@ import {
 } from "./fabrics";
 import { loadNodeDetail, loadNodeSummary, visibleRankWhere, visibleReservationWhere } from "./load";
 import { isFullControl, nodeTrustView } from "./trust";
-import { nodeListSelect, parseHeldDefinitions, toNodeListRow } from "./views";
+import { nodeListSelect, parseHeldDefinitions, toNodeListRow, withLiveRelayAccess } from "./views";
 
 function relayOnly(nodeId: string) {
   return refuseAbout(
@@ -106,13 +111,23 @@ export const nodeProcedures = {
     return {
       nodes: rows
         .filter((row) => nodeVisibleToAgent(context.auth, row.id))
-        .map((row) => toNodeListRow(row, now)),
+        .map((row) => {
+          const node = toNodeListRow(row, now);
+          const access = relay(context)?.relayAccess?.(row.id);
+          return withLiveRelayAccess(node, access);
+        }),
     };
   }),
 
   get: contractProcedure(c.get).handler(async ({ context, input }) => {
     assertAgentNode(context.auth, input.nodeId);
-    return loadNodeDetail(context.session.user.id, input.nodeId, new Date(), context.auth);
+    const node = await loadNodeDetail(
+      context.session.user.id,
+      input.nodeId,
+      new Date(),
+      context.auth,
+    );
+    return withLiveRelayAccess(node, relay(context)?.relayAccess?.(node.id));
   }),
 
   update: contractProcedure(c.update).handler(async ({ context, input }) => {
@@ -126,6 +141,7 @@ export const nodeProcedures = {
         trust: true,
         trustChangedAt: true,
         trustLowerRequestedAt: true,
+        ...NODE_UPDATE_ACCESS_SELECT,
         heldMetricCommandsHash: true,
         slug: true,
         features: true,
@@ -133,6 +149,9 @@ export const nodeProcedures = {
       },
     });
     if (!node) throw notFound("That node does not exist.");
+    if (nodeUpdateOnly(node, relay(context)?.relayAccess?.(node.id))) {
+      throw refuseNodeNeedsUpdate(node.id);
+    }
     if (!isFullControl(node)) throw relayOnly(node.id);
     if (input.metricCommands) {
       nodeMetricCommandsSchema.parse(input.metricCommands);

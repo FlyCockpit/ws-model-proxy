@@ -34,6 +34,8 @@ function nodeRow() {
     lastHeartbeatAt: new Date("2026-10-07T10:00:00.000Z"),
     cliVersion: "0.4.0",
     rejectedProtocolVersion: null,
+    rejectedAt: null,
+    protocolVersion: "4.0",
     trust: "FULL",
     trustChangedAt: null,
     trustLowerRequestedAt: null,
@@ -108,6 +110,78 @@ describe("nodes_get list rows", () => {
     });
     expect(text).not.toContain("null");
     // Measured 2026-10-07: 426 bytes before (nulls, no fabrics/GPUs/secrets), 472 after.
+    expect(text).not.toContain("relayAccess");
     expect(text.length).toBeLessThanOrEqual(520);
   });
 });
+
+it("returns needs-update guidance from the bound MCP node_update procedure", async () => {
+  const update = MCP_TOOLS.find((tool) => tool.name === "node_update");
+  if (!update) throw new Error("no node_update");
+  db.node.findFirst.mockResolvedValue({
+    ...nodeRow(),
+    features: {
+      ...TEST_NODE_FEATURES,
+      selfUpdate: { strategies: ["self-replace"], instancesSurvive: false, remote: "allowed" },
+    },
+  } as never);
+  const dispatch = testDispatch(["nodes:manage"]);
+  const result = await runMcpTool(update, {
+    dispatch: {
+      ...dispatch,
+      orpcContext: {
+        ...dispatch.orpcContext,
+        services: { nodes: { relayAccess: () => "update_only" } },
+      },
+    },
+    args: { nodeId: "node-1", labels: ["test"] },
+  });
+  expect(result.isError).toBe(true);
+  const text = result.content[0]?.type === "text" ? result.content[0].text : "";
+  expect(text).toContain("This node needs an update.");
+  expect(text).not.toContain("without force");
+  expect(text).toContain("wsmp update");
+  expect(db.node.updateMany).not.toHaveBeenCalled();
+});
+
+afterEach(() => vi.useRealTimers());
+
+it.each([
+  ["ONLINE", null, "4.0", true, null],
+  ["ONLINE", null, "4.0", false, null, new Date(0)],
+  ["ONLINE", null, "4.0", false, new Date()],
+  ["ONLINE", null, null, false, null],
+  ["ONLINE", "full", "4.0", false],
+  ["ONLINE", "full", "3.0", false],
+  ["OFFLINE", null, "4.0", false],
+  ["ONLINE", null, "3.0", false],
+  ["ONLINE", "update_only", null, true],
+] as const)(
+  "MCP needs_update follows %s live %s marker %s",
+  async (connection, access, marker, needsUpdate, rejectedAt = null, lastHeartbeatAt = new Date(
+    "2026-10-07T10:00:00.000Z",
+  )) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-10-07T10:00:00.000Z"));
+    db.node.findMany.mockResolvedValue([
+      { ...nodeRow(), connection, rejectedProtocolVersion: marker, rejectedAt, lastHeartbeatAt },
+    ] as never);
+    const tool = MCP_TOOLS.find((tool) => tool.name === "nodes_get");
+    if (!tool) throw new Error("no nodes_get");
+    const dispatch = testDispatch(["read"]);
+    const result = await runMcpTool(tool, {
+      dispatch: {
+        ...dispatch,
+        orpcContext: {
+          ...dispatch.orpcContext,
+          services: { nodes: { relayAccess: () => access } },
+        },
+      },
+      args: {},
+    });
+    const text = result.content[0]?.type === "text" ? result.content[0].text : "";
+    expect(result.isError).not.toBe(true);
+    expect(text.includes('"needs_update"')).toBe(needsUpdate);
+    expect(text.includes("wsmp update")).toBe(needsUpdate);
+  },
+);

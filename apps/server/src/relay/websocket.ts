@@ -126,6 +126,9 @@ function relaySocketFor(ws: RelayWsContext): RelaySocket {
   if (existing) return existing;
 
   const socket: RelaySocket = {
+    get protocol() {
+      return ws.protocol ?? "";
+    },
     get readyState() {
       return ws.readyState;
     },

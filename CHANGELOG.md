@@ -7,6 +7,11 @@ style. See [release notes](docs/release-notes/) for the 0.4.x history.
 
 ### Added
 
+- Older nodes stay updatable from the dashboard after a server relay upgrade.
+  Nodes shows **Needs update**; choose **Update** to restore full access.
+- `wsmp status` explains update-only access and how to update the node.
+- A released-CLI compatibility test checks dashboard updates, rollback and checksum
+  refusal against current and simulated newer servers.
 - Cockpit Code model-API login: browser and device approval with pool and expiry
   choices, Connected apps with confirmed revocation, and an admin Device login
   switch. Approval identifies the self-reported machine and model-only access.

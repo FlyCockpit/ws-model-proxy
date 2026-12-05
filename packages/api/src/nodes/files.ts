@@ -38,6 +38,11 @@ import {
   type nodeFileWriteInputSchema,
 } from "../contracts/nodes";
 import { assertAgentNode, assertAgentScope } from "../lib/caller-actor";
+import {
+  NODE_UPDATE_ACCESS_SELECT,
+  nodeUpdateOnly,
+  refuseNodeNeedsUpdate,
+} from "../lib/node-update-access";
 import { notFound, refuseAbout } from "../lib/refuse";
 
 /** A write's content, decoded (the relay carries at most one 1 MiB `file.body`). */
@@ -86,12 +91,24 @@ type OwnedNode = { id: string; slug: string; fullControl: boolean };
  * The caller's node, looked up under the caller only, and whether it is at Full control as
  * stored (a pending lowering counts as Relay; the server checks the live session too).
  */
-async function ownedNode(userId: string, nodeId: string): Promise<OwnedNode> {
+async function ownedNode(
+  context: SignedInContext,
+  userId: string,
+  nodeId: string,
+): Promise<OwnedNode> {
   const node = await prisma.node.findFirst({
     where: { id: nodeId, userId },
-    select: { id: true, slug: true, trust: true, trustLowerRequestedAt: true },
+    select: {
+      ...NODE_UPDATE_ACCESS_SELECT,
+      id: true,
+      slug: true,
+      trust: true,
+      trustLowerRequestedAt: true,
+    },
   });
   if (!node) throw notFound("That node does not exist.");
+  if (nodeUpdateOnly(node, context.services?.nodes?.relayAccess?.(node.id)))
+    throw refuseNodeNeedsUpdate(node.id);
   return {
     id: node.id,
     slug: node.slug,
@@ -427,7 +444,7 @@ async function runOne(
   const credential = fileCredential(context.auth);
   const userId = context.session.user.id;
   assertAgentNode(context.auth, nodeId);
-  const node = await ownedNode(userId, nodeId);
+  const node = await ownedNode(context, userId, nodeId);
   const files = services(context);
   let mapped: Mapped;
   try {

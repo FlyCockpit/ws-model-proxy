@@ -186,8 +186,10 @@ function rankClaim(resources: Record<string, unknown>, overrides: Record<string,
   };
 }
 
-function client(auth = CALLERS.person()) {
-  return createRouterClient(runtimesRouter, { context: contextFor(auth) });
+function client(auth = CALLERS.person(), relayAccess?: () => "full" | "update_only" | null) {
+  return createRouterClient(runtimesRouter, {
+    context: contextFor(auth, { nodes: { relayAccess } }),
+  });
 }
 
 async function reasonOf(promise: Promise<unknown>): Promise<string | undefined> {
@@ -2912,4 +2914,70 @@ describe("always-on runtime bound-node visibility", () => {
       }
     }
   }
+});
+
+describe("update-only runtime refusals", () => {
+  it.each(["update_only", null] as const)(
+    "refuses an update-only stop with local access %s",
+    async (access) => {
+      db.runtimeInstance.findMany.mockResolvedValue([
+        {
+          id: "inst-1",
+          Ranks: [
+            {
+              rank: 0,
+              nodeId: "node-1",
+              claim: "HELD",
+              Node: {
+                id: "node-1",
+                userId: OWNER,
+                trust: "FULL",
+                trustLowerRequestedAt: null,
+                rejectedProtocolVersion: "4.0",
+                rejectedAt: null,
+                protocolVersion: "4.0",
+                lastHeartbeatAt: null,
+                connection: "ONLINE",
+              },
+            },
+          ],
+          Reservations: [],
+        },
+      ] as never);
+      await expect(
+        client(CALLERS.person(), () => access).stop({ instanceId: "inst-1" }),
+      ).rejects.toMatchObject({
+        data: { reason: "upgrade_wsmp" },
+        message: expect.stringContaining("wsmp update"),
+      });
+      expect(db.runtimeOperation.create).not.toHaveBeenCalled();
+    },
+  );
+  it.each(["update_only", null] as const)(
+    "refuses changes to an update-only runtime with local access %s",
+    async (access) => {
+      db.runtime.findFirst.mockResolvedValue(
+        runtimeRow({
+          Node: {
+            id: "node-1",
+            userId: OWNER,
+            trust: "FULL",
+            trustLowerRequestedAt: null,
+            rejectedProtocolVersion: "4.0",
+            protocolVersion: "4.0",
+            rejectedAt: null,
+            connection: "ONLINE",
+            lastHeartbeatAt: null,
+          },
+        }) as never,
+      );
+      await expect(
+        client(CALLERS.person(), () => access).update({
+          runtimeId: "rt-1",
+          limits: { concurrencyLimit: 2 },
+        }),
+      ).rejects.toMatchObject({ data: { reason: "upgrade_wsmp" } });
+      expect(db.runtimeVersion.create).not.toHaveBeenCalled();
+    },
+  );
 });

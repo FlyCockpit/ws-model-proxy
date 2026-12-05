@@ -126,11 +126,18 @@ describe("createRelayWebsocketMiddleware", () => {
     const rejectedAt = write?.data.rejectedAt;
     expect(rejectedAt).toBeInstanceOf(Date);
     if (!(rejectedAt instanceof Date)) throw new Error("missing refusal timestamp");
-    expect(write?.where).toEqual({
+    expect(write?.where).toMatchObject({
       id: "node-id",
       userId: "user-id",
       OR: [{ rejectedAt: null }, { rejectedAt: { lt: new Date(rejectedAt.getTime() - 60_000) } }],
     });
+    // The refusal never replaces a live update-only session's marker (registration-build.test.ts
+    // covers the guard's rows).
+    expect(write?.where?.AND).toEqual([
+      {
+        OR: expect.arrayContaining([{ connection: "OFFLINE" }, { rejectedAt: { not: null } }]),
+      },
+    ]);
   });
 
   it("uses the same per-node budget for v3 refusals and current upgrades", async () => {
@@ -335,6 +342,20 @@ describe("relay upgrade during shutdown", () => {
     return { ws: new WSContext<WebSocketLike>(raw), closes };
   }
 
+  it("passes the accepted WebSocket subprotocol to hello admission", () => {
+    const { ws } = fakeWs();
+    ws.protocol = "ws-model-proxy.relay.v4";
+    const accept = vi
+      .spyOn(relaySessionManager, "acceptAuthenticatedSocket")
+      .mockReturnValue(false);
+    try {
+      relaySocketEvents(identity).onOpen?.(new Event("open"), ws);
+      expect(accept.mock.calls[0]?.[0].socket.protocol).toBe("ws-model-proxy.relay.v4");
+    } finally {
+      accept.mockRestore();
+    }
+  });
+
   beforeEach(async () => {
     vi.clearAllMocks();
     await resetLimiters();
@@ -391,7 +412,10 @@ describe("relay upgrade during shutdown", () => {
       expect(closes).toEqual([]);
       expect(sessionCount()).toBe(1);
     } finally {
-      relaySocketEvents(identity).onClose?.(new CloseEvent("close"), ws);
+      relaySocketEvents(identity).onClose?.(
+        Object.assign(new Event("close"), { code: 1000, reason: "", wasClean: true }),
+        ws,
+      );
       await vi.waitFor(() => expect(sessionCount()).toBe(0));
     }
   });

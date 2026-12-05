@@ -37,6 +37,7 @@ export type RegisteredNode = {
    */
   connectionGeneration: number;
   readonly protocolVersion: string;
+  readonly relayAccess: "full" | "update_only";
   readonly nodeVersion: string | null;
   /** As the node last reported them (hello, then `node.state`). */
   features: NodeFeatures;

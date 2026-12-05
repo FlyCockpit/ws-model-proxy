@@ -48,9 +48,9 @@ vi.mock("@/utils/orpc", () => {
 
 import enDashboard from "@/locales/en-US/dashboard.json";
 import esDashboard from "@/locales/es-MX/dashboard.json";
-
 import { AgentUpdateAllPanel } from "./agent-update-all-card";
 import { AgentUpdatePanel } from "./agent-update-card";
+import { NodeUpdateNotice } from "./node-badges";
 import type { AgentUpdateOverview, NodeAgentUpdateView } from "./node-types";
 
 afterEach(() => {
@@ -108,6 +108,22 @@ describe("AgentUpdatePanel", () => {
     expect(screen.getByText("2222222")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: `${K}.update` }));
     return vi.waitFor(() => expect(startFn).toHaveBeenCalledWith({ nodeId: "node-1" }));
+  });
+
+  it("explains the local stop needed by an update-only node and keeps normal Update", () => {
+    wrap(
+      <AgentUpdatePanel
+        server={server}
+        view={nodeView({
+          relayAccess: "update_only",
+          selfUpdate: { strategies: ["self-replace"], instancesSurvive: false, remote: "allowed" },
+          runningInstances: [{ id: "i", name: "Model" }],
+        })}
+      />,
+    );
+    expect(screen.getByText(`${K}.updateOnlyForceHelp`)).toBeTruthy();
+    expect(screen.getByRole("button", { name: `${K}.update` })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: `${K}.stopAndUpdate` })).toBeNull();
   });
 
   it("offers Force only when instances would stop, and lists exactly them", async () => {
@@ -607,6 +623,34 @@ describe("AgentUpdateAllPanel", () => {
     await vi.waitFor(() => expect(startAllFn).toHaveBeenCalledWith({}));
   });
 
+  it("shows local-stop guidance in Update all for update-only nodes", async () => {
+    wrap(
+      <AgentUpdateAllPanel
+        overview={{
+          server,
+          nodes: [
+            nodeView({
+              relayAccess: "update_only",
+              selfUpdate: {
+                strategies: ["self-replace"],
+                instancesSurvive: false,
+                remote: "allowed",
+              },
+              runningInstances: [{ id: "i", name: "Model" }],
+            }),
+          ],
+          defaultCanaryNodeId: "node-1",
+          batch: null,
+        }}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: `${K}.all.start({"count":1})` }));
+    expect(await screen.findByText(`${K}.updateOnlyForceHelp`)).toBeTruthy();
+    expect(screen.getByText(`${K}.all.waitsForIdle({"count":1,"slugs":"spark-1"})`)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: `${K}.all.confirm` }));
+    await vi.waitFor(() => expect(startAllFn).toHaveBeenCalledWith({}));
+  });
+
   it("offers Stop while a batch runs", () => {
     wrap(
       <AgentUpdateAllPanel
@@ -629,4 +673,20 @@ describe("AgentUpdateAllPanel", () => {
     expect(screen.getByRole("button", { name: `${K}.all.stop` })).toBeTruthy();
     expect(screen.getByText(`${K}.all.canaryRunning({"slug":"t420"})`)).toBeTruthy();
   });
+});
+
+it("keeps Update available beside the update-only notice", async () => {
+  wrap(
+    <>
+      <NodeUpdateNotice node={{ relayAccess: "update_only" }} />
+      <AgentUpdatePanel server={server} view={nodeView()} />
+    </>,
+  );
+  expect(screen.getByRole("status").textContent).toBe("dashboard:nodes.status.updateOnly");
+  fireEvent.click(screen.getByRole("button", { name: `${K}.update` }));
+  await vi.waitFor(() => expect(startFn).toHaveBeenCalledWith({ nodeId: "node-1" }));
+  for (const locale of [enDashboard, esDashboard]) {
+    expect(locale.nodes.status.needsUpdate.length).toBeGreaterThan(0);
+    expect(locale.nodes.status.updateOnly).toContain("wsmp update");
+  }
 });

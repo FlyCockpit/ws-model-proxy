@@ -41,6 +41,7 @@ type RelayPort = {
     userId: string;
     connectionGeneration: number;
     trust: NodeTrustWire;
+    relayAccess?: "full" | "update_only";
     selfUpdate: NodeSelfUpdate | null;
   } | null;
 };
@@ -112,6 +113,7 @@ export function createAgentUpdates(relay: RelayPort, deps: AgentUpdateDeps = {})
             userId: session.userId,
             connectionGeneration: session.connectionGeneration,
             trust: session.trust,
+            relayAccess: session.relayAccess,
             selfUpdate: session.selfUpdate,
           }
         : null;

@@ -19,6 +19,7 @@
     "test:e2e:file-tools": "pnpm --filter server build && cargo build --quiet --manifest-path apps/cli/Cargo.toml && node scripts/e2e/file-tools-relay.mjs",
     "test:e2e:cloudflare-limits": "pnpm --filter server build && cargo build --quiet --manifest-path apps/cli/Cargo.toml && node scripts/e2e/cloudflare-limits.mjs",
     "test:e2e:node-presence": "pnpm --filter server build && cargo build --quiet --manifest-path apps/cli/Cargo.toml && node scripts/e2e/node-presence.mjs",
+    "test:e2e:update-channel": "node scripts/e2e/update-channel-compat.mjs",
     "check-types": "turbo check-types",
     "lint": "biome lint .",
     "policy:auth-session": "tsx scripts/check-auth-session-contract.ts",

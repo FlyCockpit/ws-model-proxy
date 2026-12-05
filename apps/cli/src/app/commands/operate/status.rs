@@ -158,7 +158,16 @@ fn format_status(response: &serde_json::Value) -> Vec<String> {
         }
     )];
     if let Some(connection) = field(response, "connection") {
-        lines.push(format!("connection: {connection}"));
+        if field(response, "access") == Some("update_only") {
+            let server = field(response, "serverProtocolVersion").unwrap_or("unknown");
+            let node = field(response, "protocolVersion").unwrap_or("unknown");
+            lines.push(format!(
+                "connection: {connection}, update only (the server speaks relay {}; this wsmp speaks {}). Update this node from the dashboard (Nodes > Update) or run `wsmp update`.",
+                escape_single_line(server), escape_single_line(node)
+            ));
+        } else {
+            lines.push(format!("connection: {connection}"));
+        }
     }
     if let Some(node) = field(response, "node") {
         lines.push(format!("node: `{node}`"));
@@ -260,6 +269,28 @@ mod tests {
                 "node: `spark-1`",
                 "trust: full",
             ]
+        );
+    }
+
+    #[test]
+    fn update_only_status_explains_the_mode_and_next_step() {
+        let response = serde_json::json!({
+            "ok": true, "state": "running", "connection": "connected",
+            "access": "update_only", "serverProtocolVersion": "5.0", "protocolVersion": "4.0",
+        });
+        assert_eq!(
+            format_status(&response),
+            [
+                "relay: running",
+                "connection: connected, update only (the server speaks relay 5.0; this wsmp speaks 4.0). Update this node from the dashboard (Nodes > Update) or run `wsmp update`.",
+            ]
+        );
+        let mut injected = response;
+        injected["serverProtocolVersion"] = "5.0\nforged line".into();
+        assert!(
+            format_status(&injected)
+                .iter()
+                .all(|line| !line.contains('\n'))
         );
     }
 

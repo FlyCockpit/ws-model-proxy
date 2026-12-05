@@ -230,7 +230,9 @@ function StartAllDialog({
   const suggested = isEligible(defaultCanaryNodeId) ? defaultCanaryNodeId : null;
   // The server's pick unless the owner picked another; with no pick, the server decides.
   const chosen = (isEligible(picked) ? picked : null) ?? suggested ?? AUTO;
-  const waiting = eligible.filter(forceOffered).map((node) => node.slug);
+  const waiting = eligible
+    .filter((node) => forceOffered({ ...node, relayAccess: "full" }))
+    .map((node) => node.slug);
   const wsl = eligible.some((node) => node.wsl);
   const slugOf = (value: string) => eligible.find((node) => node.nodeId === value)?.slug ?? value;
   const labelOf = (value: string) =>
@@ -278,6 +280,14 @@ function StartAllDialog({
           {waiting.length > 0 ? (
             <p className="text-muted-foreground">
               {t(`${K}.waitsForIdle`, { count: waiting.length, slugs: waiting.join(", ") })}
+            </p>
+          ) : null}
+          {eligible.some(
+            (node) =>
+              node.relayAccess === "update_only" && node.selfUpdate?.instancesSurvive === false,
+          ) ? (
+            <p className="text-muted-foreground">
+              {t("dashboard:nodes.agentUpdate.updateOnlyForceHelp")}
             </p>
           ) : null}
           {wsl ? (

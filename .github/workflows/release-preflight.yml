@@ -33,6 +33,8 @@ jobs:
         with:
           workspaces: apps/cli -> target
           save-if: ${{ inputs.save-cache }}
+      - name: Check every published CLI is in the compatibility list
+        run: node ../../scripts/e2e/update-channel/check-releases.mjs
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --all-features --locked
       - run: cargo test --workspace --all-targets --locked

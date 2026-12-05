@@ -1,8 +1,10 @@
 # Relay protocol 4.0
 
-Server and wsmp 1.0 use only relay **4.0**, with WebSocket subprotocol
-`ws-model-proxy.relay.v4`. Upgrade the server and every node together when changing
-release lines; see [UPGRADING.md](../../../UPGRADING.md).
+Server and wsmp 1.0 use relay **4.0**, with WebSocket subprotocol
+`ws-model-proxy.relay.v4`. A newer server keeps older, already-enrolled nodes
+updatable through [update channel v1](../../../docs/update-channel.md). Nodes
+speaking an older relay (at least 4.0) get update-only access: use **Nodes → Update**
+or run `wsmp update` on the node. Newer nodes still require a server upgrade.
 
 ## Discovery and handshake
 
@@ -60,6 +62,8 @@ The code and current cross-language vectors define the complete frame and binary
 - [Server frames](../../server/src/relay/frames.ts) — TypeScript schemas.
 - [CLI frames](../src/wire/protocol/frames.rs) — Rust frame types.
 - [Relay 4.0 fixtures](../tests/fixtures/relay-4.0/) — shared vectors.
+- [Update channel v1](../../../docs/update-channel.md) and its
+  [frozen fixtures](../tests/fixtures/update-channel-v1/) — permanent update subset.
 
 
 ## Host access trust

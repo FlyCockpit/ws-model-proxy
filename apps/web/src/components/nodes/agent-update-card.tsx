@@ -127,6 +127,9 @@ export function AgentUpdatePanel({
       </CardHeader>
       <CardContent className="min-w-0 space-y-4 text-sm">
         <VersionDetails server={server} view={view} />
+        {view.relayAccess === "update_only" && view.selfUpdate?.instancesSurvive === false ? (
+          <Notice tone="warning">{t(`${K}.updateOnlyForceHelp`)}</Notice>
+        ) : null}
 
         {view.wsl ? <Notice tone="warning">{t(`${K}.wslWarning`)}</Notice> : null}
 

@@ -1,5 +1,5 @@
 import { REALTIME_PATH, REALTIME_SUBPROTOCOL } from "./model-api/realtime/constants.js";
-import { RELAY_SUBPROTOCOL } from "./relay/protocol.js";
+import { selectRelaySubprotocol } from "./relay/update-channel/access.js";
 
 /**
  * The shared upgrade server's subprotocol choice, by path (design §2):
@@ -14,7 +14,7 @@ export function selectWebSocketSubprotocol(
   requestUrl: string | undefined,
 ): string | false {
   const path = (requestUrl ?? "").split("?")[0];
-  if (path === "/api/cli/ws") return protocols.has(RELAY_SUBPROTOCOL) ? RELAY_SUBPROTOCOL : false;
+  if (path === "/api/cli/ws") return selectRelaySubprotocol(protocols);
   if (path === REALTIME_PATH)
     return protocols.has(REALTIME_SUBPROTOCOL) ? REALTIME_SUBPROTOCOL : false;
   return false;

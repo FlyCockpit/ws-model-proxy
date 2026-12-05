@@ -27,6 +27,9 @@
     "./lib/runtime-model-capabilities": {
       "default": "./src/lib/runtime-model-capabilities.ts"
     },
+    "./lib/node-update-access": {
+      "default": "./src/lib/node-update-access.ts"
+    },
     "./lib/node-relay-services": {
       "default": "./src/lib/node-relay-services.ts"
     },

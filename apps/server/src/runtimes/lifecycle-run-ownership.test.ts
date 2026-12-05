@@ -412,6 +412,10 @@ vi.mock("@ws-model-proxy/api/lib/graph-write", () => ({
   instanceCapacityFences: async () => [],
 }));
 
+// Collect the router before timed tests: its cold module transform belongs to setup,
+// not the ownership regression's lifecycle and needs-you assertions.
+const { activityRouter } = await import("../../../../packages/api/src/routers/activity");
+const { createRouterClient } = await import("@orpc/server");
 const { RuntimeLifecycle } = await import("./lifecycle.js");
 const { writePlannedStarts } = await import("@ws-model-proxy/api/lib/runtime-store");
 const { DbNull } = await import("@ws-model-proxy/db/json-null");
@@ -462,6 +466,8 @@ function setNow(date: Date) {
 function engine() {
   return new RuntimeLifecycle(
     {
+      relayAccess: (nodeId: string) =>
+        store.nodes.find((node) => node.id === nodeId)?.online ? "full" : null,
       onlineNodeIds: () => store.nodes.filter((node) => node.online).map((node) => node.id),
       nodeSession: (nodeId: string) =>
         store.nodes.find((node) => node.id === nodeId)?.online
@@ -1206,6 +1212,7 @@ describe("stop proofs are of the current run, after its launches (F5, R3-B-1, C3
     const fenced = () =>
       new RuntimeLifecycle(
         {
+          relayAccess: () => "full",
           onlineNodeIds: () => ["head"],
           nodeSession: () => ({
             userId: "u1",
@@ -1648,8 +1655,6 @@ describe("operator screens of an earlier run (DC3, T10, T11)", () => {
     // Its person is asked (any run), and Needs-you lists the step to attach to.
     expect(main().needsOperator).toBe("STEP");
     Object.assign(main(), { Runtime: { name: "Runtime", nodeId: null }, createdAt: now });
-    const { activityRouter } = await import("../../../../packages/api/src/routers/activity");
-    const { createRouterClient } = await import("@orpc/server");
     const client = createRouterClient(activityRouter, {
       context: {
         session: {

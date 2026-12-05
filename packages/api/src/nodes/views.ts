@@ -14,6 +14,7 @@ import type {
   queuedCommandViewSchema,
 } from "../contracts/nodes";
 import { liveConnection } from "../lib/node-liveness";
+import { nodeUpdateOnly } from "../lib/node-update-access";
 import {
   CURRENT_RESERVATION_WHERE,
   HOLDING_RESERVATION_WHERE,
@@ -43,6 +44,8 @@ export const nodeSummarySelect = {
   lastHeartbeatAt: true,
   cliVersion: true,
   rejectedProtocolVersion: true,
+  rejectedAt: true,
+  protocolVersion: true,
   trust: true,
   trustChangedAt: true,
   trustLowerRequestedAt: true,
@@ -138,6 +141,7 @@ export function toNodeSummary(row: NodeSummaryRow, now: Date): NodeSummary {
     lastHeartbeatAt: row.lastHeartbeatAt?.toISOString() ?? null,
     version: row.cliVersion,
     rejectedProtocolVersion: row.rejectedProtocolVersion,
+    relayAccess: nodeUpdateOnly(row, null, now) ? "update_only" : "full",
     trust: nodeTrustView(row),
     labels: row.labels,
     hardwareKind: hardware.kind.value,
@@ -153,6 +157,19 @@ export function toNodeSummary(row: NodeSummaryRow, now: Date): NodeSummary {
     removeAfterOfflineMs:
       row.removeAfterOfflineMs === null ? null : Number(row.removeAfterOfflineMs),
   };
+}
+
+/** A local authenticated session wins over a refused duplicate's stored display marker. */
+export function withLiveRelayAccess<
+  T extends Pick<NodeSummary, "relayAccess" | "rejectedProtocolVersion">,
+>(node: T, access: "full" | "update_only" | null | undefined): T {
+  return access
+    ? {
+        ...node,
+        relayAccess: access,
+        ...(access === "full" ? { rejectedProtocolVersion: null } : {}),
+      }
+    : node;
 }
 
 export const nodeListSelect = {

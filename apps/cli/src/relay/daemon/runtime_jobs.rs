@@ -340,6 +340,10 @@ where
         .as_ref()
         .and_then(|runner| runner.try_update())
     {
+        if session.access.is_update_only() {
+            // Drained without starting operator terminals or reporting work.
+            continue;
+        }
         match update {
             Update::Operator(request) => {
                 let frames = match request {

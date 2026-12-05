@@ -11,6 +11,7 @@ import type { runtimeAdvancedPatchSchema, runtimeLimitsPatchSchema } from "../co
 import { type CallerActor } from "./caller-actor";
 import { instancePhaseData } from "./instance-phase";
 import { resolveRun } from "./instance-run";
+import { NODE_UPDATE_ACCESS_SELECT } from "./node-update-access";
 import { notFound } from "./refuse";
 import { applyJsonPatch } from "./registry-view";
 import type { RequestCompat } from "./request-compat";
@@ -224,7 +225,13 @@ export async function syncRuntimeModels(
 export async function ownedNode(userId: string, nodeId: string, db: Tx = prisma) {
   const node = await db.node.findFirst({
     where: { id: nodeId, userId },
-    select: { id: true, slug: true, trust: true, trustLowerRequestedAt: true },
+    select: {
+      ...NODE_UPDATE_ACCESS_SELECT,
+      id: true,
+      slug: true,
+      trust: true,
+      trustLowerRequestedAt: true,
+    },
   });
   if (!node) throw notFound("That node does not exist.");
   return node;

@@ -39,6 +39,7 @@ export async function planRetake(
   instance: RetakeInstance,
   launch: RuntimeLaunch,
   now: Date,
+  relayAccess?: (nodeId: string) => "full" | "update_only" | null,
 ): Promise<RetakePlan> {
   if (instance.startedBy === "AGENT") {
     const occupancy = await tx.runtimeInstance.findFirst({
@@ -65,6 +66,7 @@ export async function planRetake(
       userId: instance.userId,
       agent: instance.startedBy === "AGENT",
       now,
+      relayAccess,
     }),
   );
   // A node-origin runtime's version takes no definition slot on its node.

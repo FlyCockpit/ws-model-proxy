@@ -27,6 +27,11 @@ import {
   OCCUPANCY_SELECT,
 } from "../lib/instance-occupancy";
 import { readLiveLoad } from "../lib/live-load";
+import {
+  NODE_UPDATE_ACCESS_SELECT,
+  nodeUpdateOnly,
+  refuseNodeNeedsUpdate,
+} from "../lib/node-update-access";
 import { endSteps } from "../lib/operator-need";
 import { PlacementPlanner } from "../lib/placement";
 import { loadPlacementContext } from "../lib/placement-load";
@@ -201,7 +206,10 @@ async function createRuntime(context: SignedInContext, input: CreateInput, sourc
       // for it, so the node is not lowered between this check and the write.
       if (input.nodeId) {
         assertAgentNode(context.auth, input.nodeId);
-        assertAgentMayUseNode(context, await ownedNode(userId, input.nodeId, tx));
+        const node = await ownedNode(userId, input.nodeId, tx);
+        if (nodeUpdateOnly(node, context.services?.nodes?.relayAccess?.(node.id)))
+          throw refuseNodeNeedsUpdate(node.id);
+        assertAgentMayUseNode(context, node);
       }
       const runtime = await tx.runtime.create({
         data: {
@@ -628,7 +636,15 @@ export const runtimesRouter = {
         id: true,
         kind: true,
         origin: true,
-        Node: { select: { id: true, userId: true, trust: true, trustLowerRequestedAt: true } },
+        Node: {
+          select: {
+            ...NODE_UPDATE_ACCESS_SELECT,
+            id: true,
+            userId: true,
+            trust: true,
+            trustLowerRequestedAt: true,
+          },
+        },
         CurrentVersion: { select: VERSION_SELECT },
         Instances: {
           where: {
@@ -647,6 +663,11 @@ export const runtimesRouter = {
       )
         throw notFound("That runtime does not exist.");
     }
+    if (
+      runtime.Node &&
+      nodeUpdateOnly(runtime.Node, context.services?.nodes?.relayAccess?.(runtime.Node.id))
+    )
+      throw refuseNodeNeedsUpdate(runtime.Node.id);
     for (const instance of runtime.Instances ?? [])
       await assertAgentInstanceNodes(
         prisma,
@@ -859,6 +880,7 @@ export const runtimesRouter = {
         if (candidates.length > 0 && spec.launch) {
           const planner = new PlacementPlanner(
             await loadPlacementContext(tx, {
+              relayAccess: context.services?.nodes?.relayAccess,
               userId,
               agent,
               nodeIds:
@@ -1186,6 +1208,8 @@ export const runtimesRouter = {
     add: contractProcedure(c.detected.add).handler(async ({ input, context }) => {
       const userId = userIdOf(context);
       const node = await ownedNode(userId, input.nodeId);
+      if (nodeUpdateOnly(node, context.services?.nodes?.relayAccess?.(node.id)))
+        throw refuseNodeNeedsUpdate(node.id);
       const detected = await prisma.node.findUniqueOrThrow({
         where: { id: node.id },
         select: { detectedServers: true },

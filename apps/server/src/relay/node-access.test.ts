@@ -1,5 +1,10 @@
+import { NODE_UPDATE_ACCESS_SELECT } from "@ws-model-proxy/api/lib/node-update-access";
 import type { MockInstance } from "vitest";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import {
+  UPDATE_ACCESS_CASES,
+  UPDATE_ACCESS_NOW,
+} from "../../../../packages/api/src/lib/node-update-access-test-fixture";
 
 vi.mock("@ws-model-proxy/db", async () => {
   const { mockDeep } = await import("vitest-mock-extended");
@@ -53,6 +58,7 @@ describe("node agent access", () => {
       trust: "FULL",
       trustLowerRequestedAt: null,
       rejectedProtocolVersion: null,
+      rejectedAt: null,
     });
     db.agentToken.findFirst.mockResolvedValue({
       name: "agent",
@@ -75,6 +81,20 @@ describe("node agent access", () => {
   async function verdict(capability: "command" | "file_read" | "file_write" = "file_read") {
     return judgeNodeAgentAccess(await readNodeAgentAccess(input, capability), capability);
   }
+
+  it.each(["command", "file_read", "file_write"] as const)(
+    "refuses update-only %s with upgrade_wsmp",
+    async (capability) => {
+      live.getLiveNodeState.mockReturnValue(
+        liveState({ relayAccess: "update_only", protocolVersion: "4.0" }),
+      );
+      await expect(verdict(capability)).resolves.toMatchObject({
+        ok: false,
+        error: "upgrade_wsmp",
+        rejectedProtocolVersion: "4.0",
+      });
+    },
+  );
 
   it("admits a scoped token on a Full-control node with file roots", async () => {
     await expect(verdict()).resolves.toMatchObject({ ok: true, fileRoots: ["/home/me"] });
@@ -224,6 +244,7 @@ describe("node agent access", () => {
       trust: "FULL",
       trustLowerRequestedAt: null,
       rejectedProtocolVersion: "2.9",
+      rejectedAt: new Date(),
     });
     await expect(verdict()).resolves.toEqual({
       ok: false,
@@ -231,6 +252,40 @@ describe("node agent access", () => {
       rejectedProtocolVersion: "2.9",
     });
   });
+
+  it.each(UPDATE_ACCESS_CASES)(
+    "durable command/file access: $label",
+    async ({ row, access, updateOnly }) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(UPDATE_ACCESS_NOW);
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      db.node.findUnique.mockResolvedValue({
+        id: "node-1",
+        userId: "user-1",
+        slug: "box",
+        trust: "FULL",
+        trustLowerRequestedAt: null,
+        ...row,
+      });
+      live.getLiveNodeState.mockReturnValue(
+        access === null ? null : liveState({ relayAccess: access, protocolVersion: "4.0" }),
+      );
+      for (const capability of ["command", "file_read", "file_write"] as const) {
+        const result = await verdict(capability);
+        if (access === "full") expect(result.ok).toBe(true);
+        else if (updateOnly || row.rejectedAt !== null)
+          expect(result).toMatchObject({ ok: false, error: "upgrade_wsmp" });
+        else expect(result).toEqual({ ok: false, error: "node_offline" });
+      }
+      expect(db.node.findUnique).toHaveBeenCalledWith(
+        expect.objectContaining({
+          select: expect.objectContaining(NODE_UPDATE_ACCESS_SELECT),
+        }),
+      );
+    },
+  );
 
   it("refuses file ops without roots but admits commands", async () => {
     live.getLiveNodeState.mockReturnValue(liveState({ features: { files: { roots: null } } }));

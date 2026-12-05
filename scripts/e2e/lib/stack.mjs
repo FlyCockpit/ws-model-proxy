@@ -95,6 +95,41 @@ export async function startServer({ databaseUrl, extraEnv = {} }) {
   throw new Error(`WSMP server did not answer /health within 30s:\n${log.text}`);
 }
 
+/** Compatibility harness only: start a scratch build at a stable origin across upgrades.
+ * Keeping this separate leaves the prebuilt-server behavior of all other e2e suites intact.
+ */
+export async function startCompatServer({ databaseUrl, checkout, entry, port, extraEnv, onSpawn }) {
+  await access(entry);
+  const url = `http://127.0.0.1:${port}`;
+  const child = spawn(process.execPath, [entry], {
+    cwd: checkout,
+    env: {
+      ...childBaseEnv,
+      WSMP_DISABLE_DOTENV: "1",
+      NODE_ENV: "test",
+      DATABASE_URL: databaseUrl,
+      SERVER_PORT: String(port),
+      BETTER_AUTH_SECRET: randomBytes(48).toString("base64url"),
+      BETTER_AUTH_URL: url,
+      SIGNUP_ENABLED: "true",
+      WMP_RATE_LIMIT_SCALE: "100",
+      ...extraEnv,
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  onSpawn(child);
+  const log = captured(child);
+  await eventually("scratch server did not answer /health", async () => {
+    if (child.exitCode !== null || child.signalCode !== null)
+      throw new Error(`scratch server exited early:\n${log.text}`);
+    return fetch(`${url}/health`, { signal: AbortSignal.timeout(1_000) }).then(
+      (response) => response.ok,
+      () => false,
+    );
+  });
+  return { child, url, log };
+}
+
 /** Sign a fresh person up (no SMTP: no verification) and return the session cookie. */
 export async function signUp(serverUrl, label) {
   const email = `${label}-${randomUUID()}@invalid.test`;

@@ -247,7 +247,14 @@ fn wait_for_reconnect(
         // Trust and features changed while disconnected reach the next hello;
         // only the commands outlive the connection, so a lowering here ends
         // them (the next session starts with no terminal or file op).
-        let _ = local_changes(control, startup, node_slug, "reconnecting", &mut watch)?;
+        let _ = local_changes(
+            control,
+            startup,
+            node_slug,
+            "reconnecting",
+            None,
+            &mut watch,
+        )?;
         if take_lowering(&mut link.lowerings_applied, startup) {
             let interrupted = link.execs.interrupt_all();
             link.deferred.extend(interrupted);

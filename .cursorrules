@@ -70,11 +70,15 @@ unless the owner explicitly asks for it in the current task. That covers:
 - The release switches in `apps/server/src/node-http.ts`
   (`CLI_RELEASE_BINARIES_BY_DEFAULT`, `CLI_PREVIEW_BRANCH`).
 
-Each release line uses one relay protocol. Server and wsmp 1.0 speak only relay
-4.0 with WebSocket subprotocol `ws-model-proxy.relay.v4`; upgrade the server and
-every node together when the protocol changes.
+Each release line uses one full relay protocol. Server and wsmp 1.0 use relay
+4.0 with WebSocket subprotocol `ws-model-proxy.relay.v4`. Every relay protocol
+change must keep [update channel v1](docs/update-channel.md) frozen and pass
+`pnpm test:e2e:update-channel` against every pinned released CLI. Older nodes
+speaking relay 4.0 or later get update-only access so the dashboard can update
+them; newer nodes remain refused until the server is upgraded.
 
-- Refuse other subprotocols with HTTP 426 and `code: "upgrade_cli"`. Preserve
+- Accept the current and update-channel subprotocols; echo the accepted offered
+  token. Refuse unsupported subprotocols with HTTP 426 and `code: "upgrade_cli"`. Preserve
   the refusal body keys and types: `type`, `failure`, `code`, `message`,
   `supportedVersions`, `supportedSubprotocol`.
 - Preserve all five `/.well-known/wsmp` fields and their types: `serverVersion`,

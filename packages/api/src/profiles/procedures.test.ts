@@ -1,8 +1,9 @@
 import { createRouterClient } from "@orpc/server";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { mockDeep, mockReset } from "vitest-mock-extended";
 import type { PrismaClient } from "../../../db/prisma/generated/client";
 import { TEST_NODE_FEATURES } from "../lib/node-features-test-fixture";
+import { UPDATE_ACCESS_CASES, UPDATE_ACCESS_NOW } from "../lib/node-update-access-test-fixture";
 import { type RuntimeResource, runtimeSpecSchema } from "../lib/runtime-spec";
 
 vi.mock("@ws-model-proxy/db", () => ({
@@ -48,7 +49,9 @@ const CSRF_LESS: CallerAuth = {
 };
 
 const client = (auth: CallerAuth = PERSON, services?: Parameters<typeof contextFor>[1]) =>
-  createRouterClient(profilesRouter, { context: contextFor(auth, services) });
+  createRouterClient(profilesRouter, {
+    context: contextFor(auth, services),
+  });
 
 const fullNode = (id: string, trust: "RELAY" | "FULL" = "FULL") => ({
   userId: "owner-1",
@@ -67,6 +70,8 @@ function planState(
     running?: boolean;
     /** The running instance's head runs outside the profile, on a node of this trust, and reserves "a". */
     reservingFrom?: "RELAY" | "FULL";
+    accessRow?: Record<string, unknown>;
+    outsideAccessRow?: Record<string, unknown>;
   } = {},
 ) {
   db.profileNode.findMany.mockResolvedValueOnce([{ nodeId: "a", hold: false, holdNote: null }]);
@@ -96,6 +101,11 @@ function planState(
       nodeInfo: options.nodeInfo ?? null,
       nodeMetrics: null,
       nodeMetricsAt: null,
+      lastHeartbeatAt: null,
+      protocolVersion: "4.0",
+      rejectedProtocolVersion: null,
+      rejectedAt: null,
+      ...options.accessRow,
     },
   ] as never);
   db.runtimeVersion.findMany.mockResolvedValueOnce(
@@ -134,7 +144,10 @@ function planState(
                     rank: 0,
                     nodeId: "outside",
                     claim: "HELD",
-                    Node: fullNode("outside", options.reservingFrom),
+                    Node: {
+                      ...fullNode("outside", options.reservingFrom),
+                      ...options.outsideAccessRow,
+                    },
                   },
                 ]
               : [{ rank: 0, nodeId: "a", claim: "HELD", Node: fullNode("a") }],
@@ -313,6 +326,95 @@ describe("profiles.apply", () => {
     });
     expect(db.runtimeInstance.updateMany).not.toHaveBeenCalled();
   });
+
+  it.each(UPDATE_ACCESS_CASES)(
+    "external stop node access: $label",
+    async ({ row, access, updateOnly }) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(UPDATE_ACCESS_NOW);
+      onTestFinished(() => vi.useRealTimers());
+      planState({ running: true, reservingFrom: "FULL", outsideAccessRow: row });
+      const result = client(PERSON, {
+        relayAccess: (id) => (id === "outside" ? access : "full"),
+      }).apply({ profileId: "p-1", preview: true });
+      if (updateOnly)
+        await expect(result).rejects.toMatchObject({
+          data: { reason: "upgrade_wsmp", subjectId: "outside" },
+        });
+      else
+        await expect(result).resolves.toMatchObject({
+          mode: "preview",
+          preview: { stops: [{ instanceId: "i-1" }] },
+        });
+      expect(db.runtimeOperation.create).not.toHaveBeenCalled();
+      expect(db.runtimeInstance.updateMany).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([true, false])(
+    "refuses an external update-only head before a stop (preview %s)",
+    async (preview) => {
+      planState({
+        running: true,
+        reservingFrom: "FULL",
+        outsideAccessRow: {
+          connection: "ONLINE",
+          protocolVersion: "4.0",
+          rejectedProtocolVersion: "4.0",
+          rejectedAt: null,
+        },
+      });
+      await expect(client(FULL_AGENT).apply({ profileId: "p-1", preview })).rejects.toMatchObject({
+        data: { reason: "upgrade_wsmp", subjectId: "outside" },
+      });
+      expect(db.runtimeOperation.create).not.toHaveBeenCalled();
+      expect(db.runtimeInstance.updateMany).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([true, false])(
+    "refuses update-only retained launch cleanup nodes (preview %s)",
+    async (preview) => {
+      planState({ running: true });
+      db.instanceStep.findFirst.mockResolvedValue({
+        intent: {
+          operationId: null,
+          runtimeId: "r-1",
+          launchVersionId: "v-1",
+          launchHash: "hash",
+          rank: 0,
+          nnodes: 1,
+          handle: "h",
+          unitName: "u",
+          port: 30000,
+          distPort: null,
+          fabricId: null,
+          placeholders: {},
+          timeoutMs: 1000,
+          interactive: false,
+          reservations: [{ index: 0, nodeId: "cleanup", node: "cleanup" }],
+        },
+      } as never);
+      db.node.findMany.mockResolvedValue([
+        {
+          ...fullNode("cleanup"),
+          connection: "ONLINE",
+          protocolVersion: "4.0",
+          rejectedProtocolVersion: "4.0",
+          rejectedAt: null,
+        },
+      ] as never);
+      await expect(
+        client(PERSON).apply({
+          profileId: "p-1",
+          preview,
+          ...(preview ? {} : { fingerprint: "a".repeat(64) }),
+        }),
+      ).rejects.toMatchObject({ data: { reason: "upgrade_wsmp", subjectId: "cleanup" } });
+      expect(db.runtimeOperation.create).not.toHaveBeenCalled();
+      expect(db.runtimeInstance.updateMany).not.toHaveBeenCalled();
+    },
+  );
 
   it("refuses as stale when an instance it stops changed meanwhile", async () => {
     planState({ running: true });
@@ -944,4 +1046,30 @@ describe("profile live counts with a node allowlist", () => {
       });
     }
   }
+});
+
+it("refuses profile work on a live update-only node before any write", async () => {
+  planState();
+  await expect(
+    client(PERSON, { relayAccess: () => "update_only" }).apply({ profileId: "p-1", preview: true }),
+  ).rejects.toMatchObject({ data: { reason: "upgrade_wsmp" } });
+  expect(db.runtimeOperation.create).not.toHaveBeenCalled();
+  expect(db.node.updateMany).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["another process", {}, null, false],
+  ["durable update-only", { rejectedProtocolVersion: "4.0" }, null, true],
+  ["stale ONLINE", { rejectedProtocolVersion: "4.0", lastHeartbeatAt: new Date(0) }, null, false],
+  ["refused duplicate", { rejectedProtocolVersion: "4.0", rejectedAt: new Date() }, null, false],
+  ["local FULL", { rejectedProtocolVersion: "4.0" }, "full", false],
+] as const)("profile apply/preview: %s", async (_label, accessRow, access, refused) => {
+  planState({ running: true, accessRow });
+  const result = client(PERSON, { relayAccess: () => access }).apply({
+    profileId: "p-1",
+    preview: true,
+  });
+  if (refused) await expect(result).rejects.toMatchObject({ data: { reason: "upgrade_wsmp" } });
+  else await expect(result).resolves.toBeDefined();
+  expect(db.runtimeOperation.create).not.toHaveBeenCalled();
 });

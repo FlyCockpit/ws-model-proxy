@@ -13,6 +13,8 @@ export type NodeSecretWriteResult = {
 };
 
 export type NodeRelayServices = {
+  /** Installed authenticated access, including before hello.ok; null means no session here. */
+  relayAccess?: (nodeId: string) => "full" | "update_only" | null;
   /**
    * The node part of a definition changed (labels, port range, metric commands, fabrics,
    * command lifetime): push `runtime.define` (node part) to each node that is online. Nodes that

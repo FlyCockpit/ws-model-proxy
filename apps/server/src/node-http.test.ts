@@ -1,3 +1,9 @@
+const protocol = vi.hoisted(() => ({ version: "4.0" }));
+vi.mock("./relay/update-channel/current-protocol.js", () => ({
+  currentRelayProtocolVersion: () => protocol.version,
+  currentRelaySubprotocol: () => `ws-model-proxy.relay.v${protocol.version.split(".")[0]}`,
+}));
+
 import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -237,4 +243,23 @@ describe("node bootstrap HTTP", () => {
     expect(await res.json()).toEqual({ ok: false, error: "expired" });
     expect(exchange).not.toHaveBeenCalled();
   });
+});
+
+it("keeps all five discovery fields when the relay version advances", async () => {
+  protocol.version = "5.0";
+  try {
+    const res = await app().hono.request("/.well-known/wsmp");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as Record<string, unknown>;
+    expect(Object.keys(body).sort()).toEqual(
+      ["serverVersion", "protocolVersion", "origin", "installScript", "enrollPath"].sort(),
+    );
+    expect(body).toMatchObject({
+      protocolVersion: "5.0",
+      installScript: "/install.sh",
+      enrollPath: "/api/node/enroll",
+    });
+  } finally {
+    protocol.version = "4.0";
+  }
 });

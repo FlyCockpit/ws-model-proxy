@@ -25,6 +25,7 @@ import {
   nodeEnvironmentSchema,
 } from "./agent-update-wire";
 import { publishNodeEvent } from "./node-events";
+import { UPDATE_ONLY_FORCE_MESSAGE } from "./node-update-messages";
 import { isUniqueViolation } from "./refuse";
 import {
   AGENT_UPDATE_STRATEGIES,
@@ -74,6 +75,7 @@ export type AgentUpdateServerInfo = {
 };
 
 export type AgentUpdateLiveNode = {
+  relayAccess?: "full" | "update_only";
   userId: string;
   connectionGeneration: number;
   trust: "full" | "relay";
@@ -239,7 +241,7 @@ export function parseWsl(value: unknown): boolean {
 
 function storedSelfUpdate(features: unknown): NodeSelfUpdate | null {
   // Retired top-level fields in a stored report do not invalidate its update evidence.
-  const parsed = nodeFeaturesSchema.strip().safeParse(features);
+  const parsed = nodeFeaturesSchema.pick({ selfUpdate: true }).strip().safeParse(features);
   return parsed.success ? parsed.data.selfUpdate : null;
 }
 
@@ -676,8 +678,13 @@ export async function startAgentUpdate(
   const refused = (reason: RefusalReason): StartOutcome => ({
     kind: "refused",
     reason,
-    message: agentUpdateRefusalMessage(reason, row.slug),
+    message:
+      input.force && forceNeedsLocalStop(port.liveNode(row.id))
+        ? UPDATE_ONLY_FORCE_MESSAGE
+        : agentUpdateRefusalMessage(reason, row.slug),
   });
+
+  if (input.force && forceNeedsLocalStop(live)) return refused("agent_update_unavailable");
 
   if (active && input.force && !input.batch && phaseFromDb(active.phase) === "waiting_idle")
     return forceWaitingUpdate(port, { ...input, now }, row, active, live, refused);
@@ -997,12 +1004,16 @@ async function sendUnderAuthority(
         updateId: target.claim.updateId,
       });
       const lost =
+        (frame.force && forceNeedsLocalStop(port.liveNode(target.nodeId))
+          ? "agent_update_unavailable"
+          : null) ??
         agentUpdateAuthorityRefusal(
           locked,
           target.userId,
           port.liveNode(target.nodeId),
           target.generation,
-        ) ?? (claimPermitsSend(claimed, target.claim) ? null : "agent_update_in_progress");
+        ) ??
+        (claimPermitsSend(claimed, target.claim) ? null : "agent_update_in_progress");
       sent =
         lost === null &&
         port.send(target.nodeId, frame, {
@@ -1132,6 +1143,7 @@ export async function agentUpdateStopAllowed(
   // The live session again, after the read (an await): the decision is this turn's.
   return (
     running &&
+    port.liveNode(update.nodeId)?.relayAccess === "full" &&
     liveAgentUpdateGate(
       { ...locked, userId: update.userId },
       port.liveNode(update.nodeId),
@@ -1460,4 +1472,8 @@ export function untouchedNodeIds(batch: {
       if (!untouched.includes(id)) untouched.push(id);
   }
   return untouched;
+}
+
+function forceNeedsLocalStop(live: AgentUpdateLiveNode | null): boolean {
+  return live?.relayAccess === "update_only" && live.selfUpdate?.instancesSurvive === false;
 }

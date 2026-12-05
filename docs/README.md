@@ -11,6 +11,7 @@
 - [Web UI edge lines](ui.md)
 - [wsmp CLI](../apps/cli/README.md)
 - [Relay protocol 4.0](../apps/cli/docs/relay-protocol.md)
+- [Stable update channel and released-CLI compatibility](update-channel.md)
 - [File recovery](../apps/cli/docs/file-recovery.md)
 - [Terminal images](../apps/cli/docs/terminal-images.md)
 - [Error handling](../apps/cli/docs/error-handling.md)

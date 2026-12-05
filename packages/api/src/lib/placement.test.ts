@@ -1467,6 +1467,9 @@ function nodeRow(overrides: Partial<PlacementNodeRow> = {}): PlacementNodeRow {
     id: "b",
     slug: "b",
     connection: "ONLINE",
+    protocolVersion: "4.0",
+    rejectedProtocolVersion: null,
+    rejectedAt: null,
     trust: "FULL",
     trustChangedAt: null,
     trustLowerRequestedAt: null,
@@ -1563,6 +1566,7 @@ describe("Relay-only nodes and their frozen fabrics", () => {
         nodeRow({ trustLowerRequestedAt: new Date(0), fabricsHash: "h1", heldFabricsHash: held }),
         now,
         new Set(),
+        "full",
       );
     expect(pending("h1").trust).toBe("RELAY");
     expect(pending("h1").frozenFabrics).toBe("current");
@@ -1913,6 +1917,7 @@ describe("unified GPUs (GB10, APUs)", () => {
       }),
       new Date(),
       new Set(),
+      "full",
     );
     // 128 GiB − 10 reserved − 2 headroom.
     expect(placement.memoryGb).toBe(116);
@@ -1951,6 +1956,7 @@ describe("unified GPUs (GB10, APUs)", () => {
       }),
       new Date(),
       new Set(),
+      "full",
     );
     expect(strix.memoryGb).toBe(126);
     expect(strix.gpus).toEqual([{ key: "amd:0", vendor: "amd", vramGb: 0, unified: true }]);
@@ -2016,6 +2022,7 @@ describe("unified GPUs (GB10, APUs)", () => {
       }),
       new Date(),
       new Set(),
+      "full",
     );
     // 128 GiB − 6 reserved on the GPU − 2 headroom.
     expect(placement.memoryGb).toBe(120);
@@ -2190,6 +2197,7 @@ describe("unified accelerator capacity independent of physical RAM", () => {
       }),
       new Date(),
       new Set(),
+      "full",
     );
   }
   const gpu = (vramGb: number, ramGb = 0): RuntimeResource => ({
@@ -2362,6 +2370,7 @@ describe("unified accelerator capacity independent of physical RAM", () => {
       }),
       new Date(),
       new Set(),
+      "full",
     );
   }
 
@@ -2639,5 +2648,59 @@ describe("unified accelerator capacity independent of physical RAM", () => {
     const gb10 = { ...strix(), memoryGb: 117.49, unifiedAcceleratorGb: 119.49, ramOnlyGb: null };
     expect(planner([gb10]).place(req(gpu(117.49))).ok).toBe(true);
     expect(planner([gb10]).place(req(gpu(118))).ok).toBe(false);
+  });
+});
+
+describe("update-only placement", () => {
+  it("uses durable update-only access when no local session exists", () => {
+    const row: PlacementNodeRow & { rejectedProtocolVersion: string } = {
+      id: "old",
+      slug: "old",
+      connection: "ONLINE",
+      trust: "FULL",
+      trustChangedAt: null,
+      trustLowerRequestedAt: null,
+      protocolVersion: "4.0",
+      rejectedProtocolVersion: "4.0",
+      rejectedAt: null,
+      labels: [],
+      holdAt: null,
+      portStart: 30000,
+      portEnd: 30999,
+      heldDefinitions: [],
+      frozenFabrics: [],
+      fabricsHash: null,
+      heldFabricsHash: null,
+      declaredResources: null,
+      nodeInfo: null,
+      features: TEST_NODE_FEATURES,
+      nodeMetrics: null,
+      nodeMetricsAt: null,
+    };
+    expect(placementNodeOf(row, new Date(), new Set(), "full").needsUpdate).toBeUndefined();
+    expect(placementNodeOf(row, new Date(), new Set(), null).online).toBe(false);
+    expect(placementNodeOf(row, new Date(), new Set()).online).toBe(false);
+    expect(placementNodeOf(row, new Date(), new Set(), "full").online).toBe(true);
+    const loaded = placementNodeOf(row, new Date(), new Set(), "update_only");
+    const planner = new PlacementPlanner(context({ nodes: [loaded] }));
+    expect(planner.place(request({ nodeIds: ["old"] }))).toMatchObject({
+      ok: false,
+      refusal: { reason: "upgrade_wsmp" },
+    });
+  });
+
+  it("never selects an update-only node, even for a person at Full control", () => {
+    const planner = new PlacementPlanner(
+      context({ nodes: [node("old", { needsUpdate: true }), node("current")] }),
+    );
+    expect(nodesOf(planner.place(request()))).toEqual(["current"]);
+  });
+  it("explains how to update when an update-only node is pinned", () => {
+    const planner = new PlacementPlanner(context({ nodes: [node("old", { needsUpdate: true })] }));
+    const result = planner.place(request({ nodeIds: ["old"] }));
+    expect(result).toMatchObject({
+      ok: false,
+      refusal: { reason: "upgrade_wsmp", message: expect.stringContaining("wsmp update") },
+    });
   });
 });

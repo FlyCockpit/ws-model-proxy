@@ -1,5 +1,5 @@
 import { createRouterClient } from "@orpc/server";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockDeep, mockReset } from "vitest-mock-extended";
 import type { PrismaClient } from "../../../db/prisma/generated/client";
 import { TEST_NODE_FEATURES } from "../lib/node-features-test-fixture";
@@ -20,6 +20,7 @@ vi.mock("@ws-model-proxy/auth/force-two-factor-policy", () => ({
 import prisma from "@ws-model-proxy/db";
 import type { CallerAuth } from "../contracts/auth-context";
 import type { NodeRelayServices } from "../lib/node-relay-services";
+import { UPDATE_ACCESS_CASES, UPDATE_ACCESS_NOW } from "../lib/node-update-access-test-fixture";
 import { nodesRouter } from "../routers/nodes";
 import { contextFor, FULL_AGENT, OWNER, PERSON, READ_AGENT } from "./lane-b-test-helpers";
 
@@ -43,12 +44,28 @@ const client = (auth: CallerAuth, services?: NodeRelayServices) =>
 beforeEach(() => mockReset(db));
 
 describe("nodes.secrets", () => {
+  it("refuses update-only secret writes before passing the value to the relay", async () => {
+    const writeSecrets = vi.fn();
+    db.node.findFirst.mockResolvedValueOnce(node({ rejectedProtocolVersion: "4.0" }) as never);
+    await expect(
+      client(FULL_AGENT, { writeSecrets, relayAccess: () => "update_only" }).secrets.set({
+        nodeId: "node-1",
+        name: "WSMP_SECRET_TOKEN",
+        value: SECRET,
+      }),
+    ).rejects.toMatchObject({
+      data: { reason: "upgrade_wsmp" },
+      message: expect.stringContaining("Nodes page"),
+    });
+    expect(writeSecrets).not.toHaveBeenCalled();
+  });
+
   it("sends the value to the node and audits the name only", async () => {
     const writeSecrets = vi.fn<NonNullable<NodeRelayServices["writeSecrets"]>>(async () => [
       { name: "WSMP_SECRET_HF", status: "set", updatedAt: "2026-10-06T10:00:00.000Z" },
     ]);
-    db.node.findFirst.mockResolvedValueOnce(node() as never);
-    const out = await client(FULL_AGENT, { writeSecrets }).secrets.set({
+    db.node.findFirst.mockResolvedValueOnce(node({ rejectedProtocolVersion: "4.0" }) as never);
+    const out = await client(FULL_AGENT, { writeSecrets, relayAccess: () => "full" }).secrets.set({
       nodeId: "node-1",
       name: "WSMP_SECRET_HF",
       value: SECRET,
@@ -238,4 +255,29 @@ describe("nodes.secrets", () => {
     ).rejects.toMatchObject({ code: "CONFLICT" });
     expect(db.nodeAuditEvent.create).not.toHaveBeenCalled();
   });
+});
+
+afterEach(() => vi.useRealTimers());
+
+it.each(UPDATE_ACCESS_CASES)("secret access: $label", async ({ row, access, updateOnly, live }) => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(UPDATE_ACCESS_NOW);
+  db.node.findFirst.mockResolvedValueOnce(node(row) as never);
+  db.node.findFirst.mockResolvedValueOnce({ features: TEST_NODE_FEATURES } as never);
+  const writeSecrets = vi.fn<NonNullable<NodeRelayServices["writeSecrets"]>>(async () => [
+    { name: "WSMP_SECRET_TOKEN", status: "deleted" },
+  ]);
+  const result = client(FULL_AGENT, { writeSecrets, relayAccess: () => access }).secrets.delete({
+    nodeId: "node-1",
+    name: "WSMP_SECRET_TOKEN",
+  });
+  if (updateOnly || !live) {
+    await expect(result).rejects.toMatchObject({
+      data: { reason: updateOnly ? "upgrade_wsmp" : "node_offline" },
+    });
+    expect(writeSecrets).not.toHaveBeenCalled();
+  } else {
+    await expect(result).resolves.toEqual({ ok: true });
+    expect(writeSecrets).toHaveBeenCalledOnce();
+  }
 });

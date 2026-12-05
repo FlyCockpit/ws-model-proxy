@@ -15,12 +15,14 @@ import { assertAgentNode, assertAgentScope, callerActor } from "../lib/caller-ac
 import { graphDelete, graphWrite, instanceCapacityFences } from "../lib/graph-write";
 import {
   agentBlockedNodeWithCleanup,
+  launchCleanupNodes,
   OCCUPANCY_SELECT,
   occupiedNodeIds,
   occupiedNodes,
   occupiesNodesWhere,
 } from "../lib/instance-occupancy";
 import { requiredDefinitionsByNode } from "../lib/node-definitions";
+import { nodeUpdateOnly, refuseNodeNeedsUpdate } from "../lib/node-update-access";
 import {
   loadPlacementFabrics,
   loadPlacementInstances,
@@ -292,8 +294,9 @@ async function loadPlanInput(
   });
   if (!profile) throw notFound("That profile does not exist.");
   const ownedIds = profile.Nodes.map((node) => node.nodeId);
-  for (const nodeId of ownedIds)
+  for (const nodeId of ownedIds) {
     assertAgentNode(context.auth, nodeId, "That profile does not exist.");
+  }
   const now = new Date();
   const [nodes, versions, instances, claimants, fabrics, required] = await Promise.all([
     db.node.findMany({
@@ -329,7 +332,9 @@ async function loadPlanInput(
     );
   const planNodes = new Map<string, PlanNode>();
   for (const node of nodes) {
-    const placement = placementNodeOf(node, now, required.get(node.id) ?? new Set());
+    const access = context.services?.nodes?.relayAccess?.(node.id);
+    if (nodeUpdateOnly(node, access, now)) throw refuseNodeNeedsUpdate(node.id);
+    const placement = placementNodeOf(node, now, required.get(node.id) ?? new Set(), access);
     planNodes.set(node.id, {
       id: node.id,
       slug: node.slug,
@@ -376,7 +381,7 @@ async function loadPlanInput(
       agentBlockedNodeId: agentRules ? await agentBlockedNodeId(db, userId, instance) : null,
     });
   const items: PlanItem[] = profile.Items;
-  return {
+  const planned = {
     profile,
     input: {
       profileId: profile.id,
@@ -391,6 +396,21 @@ async function loadPlanInput(
       agentRules,
     },
   };
+  // A stop reaches all its ranks, held reservations and retained launch cleanup nodes,
+  // including nodes outside this profile. Check the exact stops for people and agents.
+  const stops = new Set(profilePlan(planned.input).preview.stops.map((stop) => stop.instanceId));
+  for (const instance of instances.filter((instance) => stops.has(instance.id))) {
+    const nodes = [
+      ...instance.Ranks.map((rank) => rank.Node),
+      ...occupiedNodes(instance, "holding").map((entry) => entry.node),
+      ...(await launchCleanupNodes(db, userId, instance)).map((entry) => entry.node),
+    ];
+    for (const node of nodes) {
+      if (node && nodeUpdateOnly(node, context.services?.nodes?.relayAccess?.(node.id), now))
+        throw refuseNodeNeedsUpdate(node.id);
+    }
+  }
+  return planned;
 }
 
 export const profileProcedures = {

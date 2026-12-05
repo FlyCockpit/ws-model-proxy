@@ -1,5 +1,11 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { upgradeWebSocket, type WebSocketLike } from "@hono/node-server";
+import {
+  NODE_NEEDS_UPDATE_MESSAGE,
+  NODE_UPDATE_ACCESS_SELECT,
+  type NodeUpdateAccessRow,
+  nodeUpdateOnly,
+} from "@ws-model-proxy/api/lib/node-update-access";
 import type { Session } from "@ws-model-proxy/auth";
 import { isForceTwoFactorRequired } from "@ws-model-proxy/auth/force-two-factor-policy";
 import type { SessionEndCause } from "@ws-model-proxy/auth/session-ended-listeners";
@@ -43,6 +49,7 @@ import {
 } from "./terminal-tickets.js";
 
 const BROWSER_BUFFER_DETACH_BYTES = 4 * 1024 * 1024;
+
 /**
  * A browser socket whose outbound buffer is past this when the relay sends it
  * a JSON frame is closed with {@link BROWSER_BACKPRESSURE_CLOSE}: the browser
@@ -265,7 +272,7 @@ function admissionGate(): BrowserConn["admission"] {
  * A node as the terminal list shows it. The browser wire still names it `cliDeviceId` (the
  * web client's field); the value is the node id.
  */
-type NodeListRow = {
+type NodeListRow = NodeUpdateAccessRow & {
   id: string;
   slug: string;
   trust: "RELAY" | "FULL" | null;
@@ -278,7 +285,7 @@ const nodeListSelect = {
   slug: true,
   trust: true,
   trustLowerRequestedAt: true,
-  rejectedProtocolVersion: true,
+  ...NODE_UPDATE_ACCESS_SELECT,
 } as const;
 
 function originOf(value: string | undefined): string | null {
@@ -316,24 +323,38 @@ function identityFields(
  * (spec), so the stored trust (a pending lowering counts as Relay) and the live session's
  * trust must both be Full control.
  */
-export function classifyTerminalAvailability(input: {
-  trust: "RELAY" | "FULL" | null;
-  trustLowerPending: boolean;
-  rejectedProtocolVersion: string | null;
-  live: LiveNodeState | null;
-}): { available: boolean; reason: TerminalAvailabilityReason; publicKey: string | null } {
+export function classifyTerminalAvailability(
+  input: NodeUpdateAccessRow & {
+    trust: "RELAY" | "FULL" | null;
+    trustLowerPending: boolean;
+    rejectedProtocolVersion: string | null;
+    live: LiveNodeState | null;
+  },
+): {
+  available: boolean;
+  reason: TerminalAvailabilityReason;
+  publicKey: string | null;
+  needsUpdate?: true;
+} {
   const live = input.live;
   const publicKey = live?.terminalPublicKey ?? null;
   if (input.trust !== "FULL" || input.trustLowerPending) {
     return { available: false, reason: "not_granted", publicKey };
   }
   if (!live) {
+    if (nodeUpdateOnly(input, null))
+      return { available: false, reason: "cli_too_old", publicKey, needsUpdate: true };
     return {
       available: false,
-      reason: input.rejectedProtocolVersion !== null ? "cli_too_old" : "offline",
+      reason:
+        input.rejectedAt != null && input.rejectedProtocolVersion !== null
+          ? "cli_too_old"
+          : "offline",
       publicKey,
     };
   }
+  if (live.relayAccess === "update_only")
+    return { available: false, reason: "cli_too_old", publicKey, needsUpdate: true };
   if (live.trust !== "full") return { available: false, reason: "not_granted", publicKey };
   if (!live.features.terminals.supported) {
     return { available: false, reason: "unsupported", publicKey };
@@ -361,6 +382,7 @@ function errorMessage(code: TerminalErrorCode): string {
 
 function availabilityFor(row: NodeListRow, live: LiveNodeState | null) {
   return classifyTerminalAvailability({
+    ...row,
     trust: row.trust,
     trustLowerPending: row.trustLowerRequestedAt !== null,
     rejectedProtocolVersion: row.rejectedProtocolVersion,
@@ -1082,7 +1104,12 @@ export class TerminalBrowserHub {
     const live = nodeOwnerMatches(state, conn.userId, "terminal_open") ? state : null;
     const availability = availabilityFor(row, live);
     if (!availability.available) {
-      this.sendError(conn, availability.reason, ref);
+      this.sendError(
+        conn,
+        availability.reason,
+        ref,
+        availability.needsUpdate ? NODE_NEEDS_UPDATE_MESSAGE : undefined,
+      );
       return;
     }
     // The node may have reconnected with other shells since the ticket was minted.
@@ -1281,12 +1308,17 @@ export class TerminalBrowserHub {
     this.forgetConn(conn);
   }
 
-  private sendError(conn: BrowserConn, code: TerminalErrorCode, target?: string | FrameRef) {
+  private sendError(
+    conn: BrowserConn,
+    code: TerminalErrorCode,
+    target?: string | FrameRef,
+    message = errorMessage(code),
+  ) {
     const ref = typeof target === "string" ? { terminalId: target } : (target ?? {});
     this.send(conn, {
       type: "error",
       code,
-      message: errorMessage(code),
+      message,
       ...(ref.terminalId ? { terminalId: ref.terminalId } : {}),
       ...(ref.requestId ? { requestId: ref.requestId } : {}),
     });

@@ -1,0 +1,40 @@
+{
+  "releases": [
+    {
+      "version": "1.0.0",
+      "relayProtocol": "4.0",
+      "assets": {
+        "x86_64-unknown-linux-musl": {
+          "file": "wsmp-x86_64-unknown-linux-musl.tar.xz",
+          "sha256": "ef7d4fae57f068e1d5eda40f91f2b2599c46e8cb758af6b4d3ea088028c41ec9"
+        },
+        "x86_64-unknown-linux-gnu": {
+          "file": "wsmp-x86_64-unknown-linux-gnu.tar.xz",
+          "sha256": "eb72c13abeb0b3f489bd5e313580496b4f2a232434007be834c74e37aaa4ef84"
+        },
+        "aarch64-apple-darwin": {
+          "file": "wsmp-aarch64-apple-darwin.tar.xz",
+          "sha256": "1b35f209431bc2e4305854f8211d93d3fc08d41f38cdec22efd6a0838f2d82bb"
+        }
+      }
+    },
+    {
+      "version": "1.0.1",
+      "relayProtocol": "4.0",
+      "assets": {
+        "x86_64-unknown-linux-musl": {
+          "file": "wsmp-x86_64-unknown-linux-musl.tar.xz",
+          "sha256": "921897e1875923eae85ff83ab28229148dbe06d257a952fe8f63641fda1c9381"
+        },
+        "x86_64-unknown-linux-gnu": {
+          "file": "wsmp-x86_64-unknown-linux-gnu.tar.xz",
+          "sha256": "0ffdd6c051473df3f3cbe484f8a18203d346e99923e8f15ccad819be50edd7ec"
+        },
+        "aarch64-apple-darwin": {
+          "file": "wsmp-aarch64-apple-darwin.tar.xz",
+          "sha256": "2addc2c8741b3e1949aacc29378c32d3fd5f93432363ba006bc71ba0c036803d"
+        }
+      }
+    }
+  ]
+}

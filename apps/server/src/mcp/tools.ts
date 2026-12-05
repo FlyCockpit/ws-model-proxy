@@ -54,6 +54,7 @@ import {
   SENSITIVE_INPUT_PROCEDURES,
 } from "@ws-model-proxy/api/contracts";
 import { canonicalJson } from "@ws-model-proxy/api/lib/canonical-json";
+import { NODE_NEEDS_UPDATE_MESSAGE } from "@ws-model-proxy/api/lib/node-update-access";
 import { appRouter } from "@ws-model-proxy/api/routers/index";
 import { runWithDbAbortFence } from "@ws-model-proxy/db/shutdown-fence";
 import { RateLimiterMemory, RateLimiterRes } from "rate-limiter-flexible";
@@ -466,9 +467,20 @@ function withCompactMemberLive(pool: unknown): unknown {
 /** Combines the outputs of a tool's procedure calls into its result. */
 function combineOutputs(name: string, calls: ProcedureCall[], outputs: unknown[]): unknown {
   switch (name) {
-    case "nodes_get":
-      // The list is read for every node at once: rows leave out nulls and empty lists.
-      return calls[0]?.path === "nodes.list" ? withoutEmpty(outputs[0]) : outputs[0];
+    case "nodes_get": {
+      const describe = (value: unknown) => {
+        const node = record(value);
+        return node.relayAccess === "update_only"
+          ? { ...node, status: "needs_update", nextStep: NODE_NEEDS_UPDATE_MESSAGE }
+          : Object.fromEntries(Object.entries(node).filter(([key]) => key !== "relayAccess"));
+      };
+      if (calls[0]?.path !== "nodes.list") return describe(outputs[0]);
+      const output = record(outputs[0]);
+      return withoutEmpty({
+        ...output,
+        nodes: Array.isArray(output.nodes) ? output.nodes.map(describe) : output.nodes,
+      });
+    }
     case "runtimes_get": {
       // Instance rows and list rows leave out nulls and empty lists (a held STOPPED instance
       // stays listed; a runtime on no node has no `nodes`).

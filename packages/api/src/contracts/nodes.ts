@@ -161,6 +161,7 @@ export const nodeSummarySchema = z
     lastHeartbeatAt: isoDateSchema.nullable(),
     version: z.string().nullable(),
     rejectedProtocolVersion: z.string().nullable(),
+    relayAccess: z.enum(["full", "update_only"]).optional(),
     trust: nodeTrustViewSchema,
     labels: z.array(z.string()),
     hardwareKind: z.enum(["cpu", "discrete", "unified"]).nullable(),
@@ -523,6 +524,7 @@ export const agentUpdateViewSchema = z
 
 export const nodeAgentUpdateViewSchema = z
   .object({
+    relayAccess: z.enum(["full", "update_only"]).optional(),
     nodeId: idSchema,
     slug: z.string(),
     connection: z.enum(NODE_CONNECTION),

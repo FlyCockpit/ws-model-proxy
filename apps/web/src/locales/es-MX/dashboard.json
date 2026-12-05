@@ -185,6 +185,8 @@
     "copied": "Copiado",
     "status": {
       "online": "En línea",
+      "needsUpdate": "Necesita actualizarse",
+      "updateOnly": "El servidor se actualizó. Este nodo usa una versión anterior de wsmp y solo puede actualizarse. Usa la acción Actualizar en la página del nodo o ejecuta wsmp update en la máquina.",
       "offline": "Sin conexión",
       "upgrade": "Necesita un wsmp más reciente"
     },
@@ -622,6 +624,7 @@
       "updateNow": "Detener instancias y actualizar ahora",
       "forceTitle_one": "¿Detener {{count}} instancia en {{slug}} y actualizar ahora?",
       "forceTitle_other": "¿Detener {{count}} instancias en {{slug}} y actualizar ahora?",
+      "updateOnlyForceHelp": "Este nodo solo acepta actualizaciones. Detén las instancias en esa máquina o ejecuta `wsmp update` ahí. Después, actualiza sin forzar.",
       "forceDescription": "En este nodo, las instancias no sobreviven a un reinicio de wsmp. Primero se detienen de la forma normal. Vuelve a iniciarlas después si las necesitas.",
       "forceStops_one": "Se detiene esta instancia:",
       "forceStops_other": "Se detienen estas {{count}} instancias:",

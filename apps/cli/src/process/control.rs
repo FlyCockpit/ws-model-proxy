@@ -96,6 +96,13 @@ pub struct ControlResponse<'a> {
     /// Live websocket state reported by the daemon, never inferred from a PID.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub connection: Option<&'a str>,
+    /// Absent in full mode, `update_only` for a restricted relay connection.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub access: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub server_protocol_version: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub protocol_version: Option<&'a str>,
     /// This node's slug.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub node: Option<&'a str>,
@@ -369,6 +376,9 @@ fn respond_busy(mut stream: UnixStream) -> Result<()> {
             state: "busy",
             message: Some("relay control plane is busy; retry shortly"),
             connection: None,
+            access: None,
+            server_protocol_version: None,
+            protocol_version: None,
             node: None,
             trust: None,
         },
@@ -755,6 +765,9 @@ mod windows {
             state: "busy",
             message: Some("relay control plane is busy; retry shortly"),
             connection: None,
+            access: None,
+            server_protocol_version: None,
+            protocol_version: None,
             node: None,
             trust: None,
         };
@@ -893,6 +906,9 @@ mod windows {
                         state: "running",
                         message: None,
                         connection: Some("connected"),
+                        access: None,
+                        server_protocol_version: None,
+                        protocol_version: None,
                         node: Some("node-1"),
                         trust: Some("relay"),
                     };
@@ -1099,6 +1115,9 @@ mod tests {
             state: "running",
             message: None,
             connection: Some("connected"),
+            access: None,
+            server_protocol_version: None,
+            protocol_version: None,
             node: Some("spark-1"),
             trust: Some("full"),
         };

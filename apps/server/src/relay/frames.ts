@@ -90,9 +90,9 @@ import {
 
 // ── Version and transport constants ──
 
-import { RELAY_PROTOCOL_VERSION } from "@ws-model-proxy/api/contracts";
+import { currentRelayProtocolVersion } from "./update-channel/current-protocol.js";
 
-export { RELAY_PROTOCOL_VERSION };
+export const RELAY_PROTOCOL_VERSION = "4.0";
 export const RELAY_SUBPROTOCOL = "ws-model-proxy.relay.v4";
 export const RELAY_JSON_CONTROL_MAX_BYTES = 64 * 1024;
 export const RELAY_BINARY_CHUNK_MAX_BYTES = 1024 * 1024;
@@ -912,7 +912,7 @@ export const helloFrameSchema = z
   .object({
     type: z.literal("hello"),
     id: relayIdSchema,
-    protocolVersion: z.literal(RELAY_PROTOCOL_VERSION),
+    protocolVersion: z.string().refine((version) => version === currentRelayProtocolVersion()),
     node: z
       .object({
         slug: nodeSlugSchema,
@@ -1361,13 +1361,15 @@ export const serverToNodeControlFrameSchema = z.discriminatedUnion("type", [
     .object({
       type: z.literal("hello.ok"),
       id: relayIdSchema,
-      protocolVersion: z.literal(RELAY_PROTOCOL_VERSION),
+      protocolVersion: z.string().refine((version) => version === currentRelayProtocolVersion()),
       nodeId: rowIdSchema,
       /**
        * `expect`: a `runtime.define` diff follows before any job, so the node does not report
        * missing definitions yet. `none`: the node is Relay only, or nothing differs.
        */
       definitionSync: z.enum(["expect", "none"]),
+      // Full sessions never carry `access` / `serverProtocolVersion`: an update-only `hello.ok`
+      // is encoded with the frozen update channel v1 schema (`update-channel/v1.ts`) only.
     })
     .strict(),
   z

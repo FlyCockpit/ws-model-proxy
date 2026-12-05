@@ -93,6 +93,7 @@ import {
   sumUsage,
 } from "./claim-overlap";
 import { type LaunchCapabilities, type LaunchNeeds, launchRunsOn } from "./launch-capabilities";
+import { NODE_NEEDS_UPDATE_MESSAGE } from "./node-update-messages";
 import {
   type GpuVendor,
   launchReservations,
@@ -126,6 +127,7 @@ export type PlacementNode = {
   id: string;
   slug: string;
   online: boolean;
+  needsUpdate?: boolean;
   /** Effective trust (a pending lower counts as Relay only). */
   trust: "RELAY" | "FULL";
   /** A person's or a profile's hold: nothing is placed here (`node_held`). */
@@ -905,6 +907,7 @@ const REASON_ORDER: readonly RefusalReason[] = [
   "definition_slots_full",
   "port_in_use",
   "no_free_ports",
+  "upgrade_wsmp",
   "node_offline",
   "node_held",
   "definition_frozen",
@@ -918,6 +921,7 @@ const MESSAGES: Partial<Record<RefusalReason, string>> = {
   trust_relay:
     "This node is Relay only: agents cannot start or stop runtimes there. A person can do it in the browser.",
   node_offline: "This node is offline.",
+  upgrade_wsmp: NODE_NEEDS_UPDATE_MESSAGE,
   node_held:
     "A person or a profile put this node on hold; nothing is placed there until it is released.",
   label_mismatch: "This node lacks a label the runtime requires.",
@@ -2287,7 +2291,8 @@ export class PlacementPlanner {
   #reservationIneligible(
     node: PlacementNode,
     labels: readonly string[],
-  ): "label_mismatch" | "trust_relay" | "node_held" | "node_offline" | null {
+  ): "label_mismatch" | "trust_relay" | "node_held" | "node_offline" | "upgrade_wsmp" | null {
+    if (node.needsUpdate) return "upgrade_wsmp";
     if (!labels.every((label) => node.labels.includes(label))) return "label_mismatch";
     if (this.#context.agent && node.trust !== "FULL") return "trust_relay";
     if (node.held) return "node_held";
@@ -2486,6 +2491,7 @@ export class PlacementPlanner {
    * names the node that came closest (`REASON_ORDER`).
    */
   #ineligible(node: PlacementNode, request: PlacementRequest): RefusalReason | null {
+    if (node.needsUpdate) return "upgrade_wsmp";
     if (!request.launch.labels.every((label) => node.labels.includes(label)))
       return "label_mismatch";
     if (!node.launch || !launchRunsOn(request.launch, node.launch)) return "unsupported_platform";
@@ -2707,7 +2713,13 @@ export function assignReservations(
 /** Why one node cannot take a reservation (`#placeReservations`). */
 type ReservationMiss = {
   node: PlacementNode;
-  reason: "not_enough_memory" | "node_offline" | "node_held" | "trust_relay" | "runtime_node";
+  reason:
+    | "not_enough_memory"
+    | "node_offline"
+    | "node_held"
+    | "trust_relay"
+    | "runtime_node"
+    | "upgrade_wsmp";
   /** Memory free on the node (for `not_enough_memory`). */
   freeGb: number;
   memoryLimits?: string;
@@ -2758,6 +2770,7 @@ function reservationRefusal(
     });
   }
   for (const [reason, text] of [
+    ["upgrade_wsmp", `waiting for an update. ${NODE_NEEDS_UPDATE_MESSAGE}`],
     ["node_offline", "offline"],
     ["node_held", "on hold"],
     ["trust_relay", "Relay only, and agents act only at Full control"],

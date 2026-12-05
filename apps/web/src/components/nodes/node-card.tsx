@@ -8,7 +8,13 @@ import { TimeAgo } from "@/components/time-ago";
 
 import { isTerminalPhase } from "@/lib/agent-update";
 
-import { ConnectionBadge, NodeFlags, StatusPill, TrustBadge } from "./node-badges";
+import {
+  ConnectionBadge,
+  NodeFlags,
+  NodeUpdateNotice,
+  StatusPill,
+  TrustBadge,
+} from "./node-badges";
 import { formatGb } from "./node-badges-utils";
 import type { NodeAgentUpdateView, NodeSummary } from "./node-types";
 
@@ -49,6 +55,7 @@ export function NodeCard({
         </div>
       </CardHeader>
       <CardContent className="space-y-2 text-sm">
+        <NodeUpdateNotice node={node} />
         <dl className="grid grid-cols-2 gap-x-3 gap-y-1">
           <dt className="text-muted-foreground">{t("dashboard:nodes.card.hardware")}</dt>
           <dd>

@@ -21,6 +21,7 @@ import {
   type ServerBinaryMetadata,
   type ServerToNodeControlFrame,
 } from "./protocol.js";
+import { encodeUpdateOnlyFrame } from "./update-channel/session-codec.js";
 
 const FIXTURES = fileURLToPath(new URL("../../../cli/tests/fixtures/relay-4.0/", import.meta.url));
 
@@ -174,4 +175,21 @@ describe("relay 4.0 codec", () => {
     expect(binaryFrameTarget(frame)).toEqual({ type: "file.body", opId: "aI2y1_whRmuQtdr_JElukw" });
     expect(binaryFrameTarget(new ArrayBuffer(2))).toBeNull();
   });
+});
+
+it("encodes update-only hello.ok fields only through the frozen v1 codec, paired", () => {
+  const hello = {
+    type: "hello.ok" as const,
+    id: "h",
+    nodeId: "n",
+    protocolVersion: "4.0",
+    definitionSync: "none" as const,
+    access: "update_only" as const,
+    serverProtocolVersion: "5.0",
+  };
+  expect(JSON.parse(encodeUpdateOnlyFrame(hello))).toEqual(hello);
+  expect(() => encodeUpdateOnlyFrame({ ...hello, serverProtocolVersion: undefined })).toThrow();
+  expect(() => encodeUpdateOnlyFrame({ ...hello, definitionSync: "expect" })).toThrow();
+  // A full session's hello.ok never carries them.
+  expect(() => encodeRelayServerControlMessage(hello)).toThrow(RelayProtocolError);
 });

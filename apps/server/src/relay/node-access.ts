@@ -7,6 +7,12 @@
  * An agent needs the matching live scope, an allowed node it owns, and Full node trust,
  * both as stored (a pending trust lowering counts as Relay) and as the session reports it.
  */
+
+import {
+  NODE_UPDATE_ACCESS_SELECT,
+  type NodeUpdateAccessRow,
+  nodeUpdateOnly,
+} from "@ws-model-proxy/api/lib/node-update-access";
 import {
   type AgentAccess,
   agentHasScope,
@@ -101,7 +107,7 @@ export function resetNodeAgentAccessForTests(): void {
 
 export type LiveAgentToken = { name: string; expiresAt: Date | null; access: AgentAccess };
 
-type AccessNode = {
+type AccessNode = NodeUpdateAccessRow & {
   id: string;
   userId: string;
   slug: string;
@@ -189,7 +195,7 @@ export async function readNodeAgentAccess(
           slug: true,
           trust: true,
           trustLowerRequestedAt: true,
-          rejectedProtocolVersion: true,
+          ...NODE_UPDATE_ACCESS_SELECT,
         },
       }),
       readLiveCredential(input, now),
@@ -262,17 +268,20 @@ export function judgeNodeAgentAccess(
   }
   const live = relaySessionManager.getLiveNodeState(input.nodeId);
   if (!live) {
-    return node.rejectedProtocolVersion
+    return nodeUpdateOnly(node, null) ||
+      (node.rejectedAt != null && node.rejectedProtocolVersion !== null)
       ? {
           ok: false,
           error: "upgrade_wsmp",
-          rejectedProtocolVersion: node.rejectedProtocolVersion,
+          rejectedProtocolVersion: node.rejectedProtocolVersion ?? undefined,
         }
       : { ok: false, error: "node_offline" };
   }
   // The live session must be the caller's too (the stored row was checked above).
   if (!nodeOwnerMatches(live, input.userId, capability === "command" ? "command" : "file_op"))
     return { ok: false, error: "node_offline" };
+  if (live.relayAccess === "update_only")
+    return { ok: false, error: "upgrade_wsmp", rejectedProtocolVersion: live.protocolVersion };
   if (live.trust !== "full") return { ok: false, error: "trust_relay" };
   if (capability === "command") {
     return { ok: true, token: reads.token, node, fileRoots: null };

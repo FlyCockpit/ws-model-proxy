@@ -12,6 +12,7 @@
  * and arrives through the session manager's node frame handlers.
  */
 import type { NodeBuild, NodeEnvironment } from "@ws-model-proxy/api/lib/agent-update-wire";
+import { NODE_HEARTBEAT_STALE_MS } from "@ws-model-proxy/api/lib/node-liveness";
 import type { NodeFeatures } from "@ws-model-proxy/api/lib/runtime-spec";
 import prisma, { type Prisma } from "@ws-model-proxy/db";
 import {
@@ -132,6 +133,7 @@ export async function registerNodeHello(input: {
   identity: NodeIdentity;
   hello: NodeHelloFacts;
   protocolVersion: string;
+  updateOnly?: boolean;
   now?: Date;
 }): Promise<NodeRegistration> {
   const { identity, hello } = input;
@@ -188,8 +190,8 @@ export async function registerNodeHello(input: {
       cliVersion: hello.version ?? null,
       protocolVersion: input.protocolVersion,
       hostname: normalizeReportedHostname(hello.hostname),
-      // An accepted hello ends any "upgrade wsmp" state.
-      rejectedProtocolVersion: null,
+      // Full access clears the upgrade marker; update-only keeps the node flagged for an update.
+      rejectedProtocolVersion: input.updateOnly ? input.protocolVersion : null,
       rejectedCliVersion: null,
       rejectedAt: null,
       trust: reportedTrust,
@@ -199,13 +201,17 @@ export async function registerNodeHello(input: {
       featuresAt: now,
       // Each hello replaces the build and any optional environment facts.
       cliBuild: hello.build as Prisma.InputJsonValue,
-      environment:
-        hello.environment && Object.keys(hello.environment).length > 0
-          ? (hello.environment as Prisma.InputJsonValue)
-          : DbNull,
-      heldDefinitions: hello.definitions as Prisma.InputJsonValue,
-      heldMetricCommandsHash: hello.heldMetricCommandsHash,
-      heldFabricsHash: hello.heldFabricsHash,
+      ...(!input.updateOnly
+        ? {
+            environment:
+              hello.environment && Object.keys(hello.environment).length > 0
+                ? (hello.environment as Prisma.InputJsonValue)
+                : DbNull,
+            heldDefinitions: hello.definitions as Prisma.InputJsonValue,
+            heldMetricCommandsHash: hello.heldMetricCommandsHash,
+            heldFabricsHash: hello.heldFabricsHash,
+          }
+        : {}),
     });
     // Trust as read is unchanged: the row is locked only while it still is
     // (`trustUnchangedWhere`), so a change that committed since is never overwritten without the
@@ -223,9 +229,25 @@ export async function registerNodeHello(input: {
       if (fenced) node = { ...node, ...fenced };
     }
     const lowerPending = node.trustLowerRequestedAt !== null;
+    let persistedFeatures: Prisma.InputJsonValue = hello.features as Prisma.InputJsonValue;
+    if (input.updateOnly) {
+      // Lock before merging: a frozen hello knows only selfUpdate.
+      await tx.node.updateMany({ where: { id: node.id }, data: { trust: reportedTrust } });
+      const current = await tx.node.findUnique({
+        where: { id: node.id },
+        select: { features: true },
+      });
+      persistedFeatures = {
+        ...featureObject(current?.features),
+        selfUpdate: hello.features.selfUpdate,
+      };
+    }
     const updated = await tx.node.update({
       where: { id: node.id },
-      data: dataFor(node),
+      data: {
+        ...dataFor(node),
+        features: persistedFeatures,
+      },
       select: { connectionGeneration: true },
     });
     await tx.nodeCredential.update({
@@ -254,12 +276,24 @@ export async function writeNodeHeartbeat(
   nodeId: string,
   generation: number | null,
   now: Date,
+  /** An update-only session's protocol: its heartbeat re-stamps the durable update-only marker. */
+  updateOnlyProtocolVersion: string | null = null,
 ): Promise<void> {
   const fence = generationFence(generation);
   if (fence === null) return;
   await prisma.node.updateMany({
     where: { id: nodeId, connectionGeneration: fence, connection: "ONLINE" },
-    data: { lastHeartbeatAt: now },
+    // A refused hello may have overwritten the marker while this session's writes were stale;
+    // the live session (fenced by its generation) restores it, as its registration wrote it.
+    data:
+      updateOnlyProtocolVersion === null
+        ? { lastHeartbeatAt: now }
+        : {
+            lastHeartbeatAt: now,
+            rejectedProtocolVersion: updateOnlyProtocolVersion,
+            rejectedCliVersion: null,
+            rejectedAt: null,
+          },
   });
 }
 
@@ -273,6 +307,7 @@ export async function writeNodeState(input: {
   trust: NodeTrustWire;
   features: NodeFeatures;
   now: Date;
+  updateOnly?: boolean;
 }): Promise<{ trustLowerPending: boolean } | null> {
   const fence = generationFence(input.generation);
   if (fence === null) return null;
@@ -300,7 +335,19 @@ export async function writeNodeState(input: {
         trust: reportedTrust,
         ...(node.trust !== reportedTrust ? { trustChangedAt: input.now } : {}),
         ...trustLowerColumns(node.trust, reportedTrust, lowerPending),
-        features: input.features as Prisma.InputJsonValue,
+        features: input.updateOnly
+          ? {
+              ...featureObject(
+                (
+                  await tx.node.findUnique({
+                    where: { id: input.nodeId },
+                    select: { features: true },
+                  })
+                )?.features,
+              ),
+              selfUpdate: input.features.selfUpdate,
+            }
+          : (input.features as Prisma.InputJsonValue),
         featuresAt: input.now,
       },
     });
@@ -308,6 +355,17 @@ export async function writeNodeState(input: {
       ? null
       : { trustLowerPending: lowerPending && reportedTrust === "FULL" };
   };
+  if (input.updateOnly) {
+    return runCapacityOrderedTransaction(prisma, async (tx) => {
+      const node = await trustChangeFence(tx, read.userId, input.nodeId);
+      if (!node) return null;
+      const locked = await tx.node.updateMany({
+        where: { id: input.nodeId, connectionGeneration: fence, connection: "ONLINE" },
+        data: { connectionGeneration: fence },
+      });
+      return locked.count === 1 ? write(tx, node, false) : null;
+    });
+  }
   // Unchanged as read and still so when written: no fence. Otherwise (it changed, or a change
   // committed since the read) under the owner's fence, from the columns read again there.
   const fast = read.trust === reportedTrust ? await write(prisma, read, true) : null;
@@ -357,6 +415,20 @@ export async function recordRejectedNodeHello(
       id: identity.nodeId,
       userId: identity.userId,
       OR: [{ rejectedAt: null }, { rejectedAt: { lt: new Date(now.getTime() - 60_000) } }],
+      // A bearer credential alone cannot replace a live session's access marker.
+      // Spell out nullable columns: SQL NOT-equals alone excludes NULL rows too.
+      AND: [
+        {
+          OR: [
+            { connection: "OFFLINE" },
+            { lastHeartbeatAt: { lt: new Date(now.getTime() - NODE_HEARTBEAT_STALE_MS) } },
+            { rejectedAt: { not: null } },
+            { rejectedProtocolVersion: null },
+            { protocolVersion: null },
+            { NOT: { rejectedProtocolVersion: { equals: prisma.node.fields.protocolVersion } } },
+          ],
+        },
+      ],
     },
     data: {
       rejectedProtocolVersion: rejected.protocolVersion,
@@ -375,4 +447,9 @@ export async function writeNodeTelemetry(
   condition: Prisma.NodeWhereInput = {},
 ): Promise<void> {
   await prisma.node.updateMany({ where: { ...condition, id: nodeId }, data });
+}
+
+/** Preserve declarations outside the frozen core. Live access gates ignore them. */
+function featureObject(value: Prisma.JsonValue | undefined): Prisma.InputJsonObject {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value : {};
 }

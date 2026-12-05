@@ -1,4 +1,3 @@
-import { assertAgentInstanceNodes, assertAgentOwnedNodes } from "../lib/agent-node-access";
 /**
  * `runtimes.start` / `runtimes.stop`: placement preview, the people-echo-the-fingerprint rule
  * (D13) and the agent trust rule (agents act only on Full-control nodes, `trust_relay`).
@@ -21,15 +20,18 @@ import {
   type previewWarningSchema,
   type startPreviewSchema,
 } from "../contracts/runtimes";
+import { assertAgentInstanceNodes, assertAgentOwnedNodes } from "../lib/agent-node-access";
 import { assertAgentNode, assertAgentScope, callerActor } from "../lib/caller-actor";
 import { canonicalJson } from "../lib/canonical-json";
 import { graphWrite, instanceCapacityFences } from "../lib/graph-write";
 import {
   agentBlockedNodeWithCleanup,
   currentReservations,
+  launchCleanupNodes,
   OCCUPANCY_SELECT,
   placedOnNodesWhere,
 } from "../lib/instance-occupancy";
+import { nodeUpdateOnly, refuseNodeNeedsUpdate } from "../lib/node-update-access";
 import { PlacementPlanner } from "../lib/placement";
 import { loadPlacementContext } from "../lib/placement-load";
 import { previewFingerprint } from "../lib/preview-fingerprint";
@@ -106,6 +108,7 @@ async function computeStart(
 
   const planner = new PlacementPlanner(
     await loadPlacementContext(db, {
+      relayAccess: context.services?.nodes?.relayAccess,
       userId,
       agent,
       nodeIds:
@@ -454,6 +457,22 @@ async function stopInstancesWhere(
           if (blocked)
             throw refuseAbout("trust_relay", blocked.nodeId ?? instance.id, TRUST_RELAY_MESSAGE);
         }
+      // A direct stop cannot issue runtime work over the frozen update lane. The updater's
+      // own stop preparation uses `allowed` and retains its existing authorization gates.
+      if (!allowed) {
+        for (const instance of instances) {
+          const nodes = [
+            ...instance.Ranks.filter((rank) => rank.claim !== "RELEASED").map((rank) => rank.Node),
+            ...(instance.Reservations ?? []).map((reservation) => reservation.Node),
+            ...(await launchCleanupNodes(tx, userId, instance)).map((entry) => entry.node),
+          ];
+          for (const node of nodes) {
+            if (!node) continue;
+            const access = context.services?.nodes?.relayAccess?.(node.id);
+            if (nodeUpdateOnly(node, access)) throw refuseNodeNeedsUpdate(node.id);
+          }
+        }
+      }
       ids = instances.map((instance) => instance.id);
       return instanceCapacityFences(ids);
     },

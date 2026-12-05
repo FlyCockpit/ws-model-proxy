@@ -20,6 +20,7 @@ use super::local::{NodeChange, apply_lower};
 use super::request_body::{BodyRoute, deliver_body_chunk};
 use super::requests::{RelayRequest, RequestBody, RequestState, Retire, start_relay_request};
 use super::runtime_jobs::handle_runtime_job;
+use super::session::SessionAccess;
 use super::session::{
     Session, SessionPhase, apply_node_changes, node_state, send_inventory, sync_metric_commands,
 };
@@ -73,6 +74,9 @@ pub(super) fn handle_text<S>(
 where
     S: std::io::Read + std::io::Write,
 {
+    if session.access.refuse_text(text) {
+        return Ok(());
+    }
     // A `runtime.define` with one definition (or a node part) this build cannot
     // read: those parts are refused by id and the rest is handled, instead of
     // the whole frame ending the session (`runtime_store::repair`).
@@ -117,6 +121,8 @@ where
             id,
             node_id,
             definition_sync,
+            access,
+            server_protocol_version,
             ..
         } => {
             if session.phase.is_registered() {
@@ -124,10 +130,17 @@ where
                     "duplicate relay registration acknowledgement"
                 )));
             }
+            session.access = SessionAccess::from_hello(access, server_protocol_version);
             session.phase = SessionPhase::Registered {
                 since: Instant::now(),
             };
-            tracing::info!(id, node_id, ?definition_sync, "relay registration accepted");
+            tracing::info!(
+                id,
+                node_id,
+                ?definition_sync,
+                update_only = session.access.is_update_only(),
+                "relay registration accepted"
+            );
             session.update.on_hello_ok(definition_sync);
             send_inventory(session);
         }
@@ -654,6 +667,9 @@ pub(super) fn handle_binary<S>(
 where
     S: std::io::Read + std::io::Write,
 {
+    if session.access.refuse_binary() {
+        return Ok(());
+    }
     let (metadata, body) = match binary_frame_fault(bytes) {
         Ok(parsed) => parsed,
         Err(fault) => {
@@ -786,6 +802,178 @@ mod tests {
     use crate::relay::sessions::DEFAULT_COMMAND_MAX;
     use crate::services::relay_bus::FromWorker;
     use std::sync::mpsc;
+
+    #[test]
+    fn update_only_dispatch_keeps_updates_and_refuses_work_without_replies() {
+        super::super::session::test_support::with_session(|config, startup, session, _rx| {
+            let mut socket = sink_socket();
+            let hello = include_str!(
+                "../../../tests/fixtures/update-channel-v1/server-to-node/hello.ok-update-only.json"
+            );
+            assert!(handle_text(&mut socket, config, startup, session, hello).is_ok());
+            assert!(session.phase.is_registered());
+            assert!(session.access.is_update_only());
+            assert_eq!(session.access.server_protocol_version(), Some("5.0"));
+            assert!(session.telemetry.is_none());
+            // Even malformed work and unknown future types drop before the
+            // normal malformed-frame replies and work handlers can run.
+            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/relay-4.0/frames/server-to-node");
+            for entry in std::fs::read_dir(root).expect("fixtures") {
+                let text = std::fs::read_to_string(entry.expect("entry").path()).expect("fixture");
+                let value: serde_json::Value = serde_json::from_str(&text).expect("json");
+                if matches!(
+                    value["type"].as_str(),
+                    Some(
+                        "hello.challenge"
+                            | "hello.ok"
+                            | "protocol.error"
+                            | "heartbeat.pong"
+                            | "trust.lower"
+                            | "agent.update"
+                            | "agent.update.ack"
+                    )
+                ) {
+                    continue;
+                }
+                assert!(
+                    handle_text(&mut socket, config, startup, session, &text).is_ok(),
+                    "{}",
+                    value["type"]
+                );
+            }
+            for text in [
+                r#"{"type":"exec.start","commandId":"cmd"}"#,
+                r#"{"type":"future.work"}"#,
+                "{",
+            ] {
+                assert!(handle_text(&mut socket, config, startup, session, text).is_ok());
+            }
+            assert!(handle_binary(&mut socket, &[0, 1, 2], session).is_ok());
+            assert!(socket.get_ref().written.is_empty(), "no forbidden replies");
+            assert_eq!(session.execs.running(), 0);
+            assert_eq!(session.observed_generation, 0);
+            let pong = include_str!(
+                "../../../tests/fixtures/update-channel-v1/server-to-node/heartbeat.pong.json"
+            );
+            assert!(handle_text(&mut socket, config, startup, session, pong).is_ok());
+            let ack = include_str!(
+                "../../../tests/fixtures/update-channel-v1/server-to-node/agent.update.ack.json"
+            );
+            assert!(handle_text(&mut socket, config, startup, session, ack).is_ok());
+            let update = include_str!(
+                "../../../tests/fixtures/update-channel-v1/server-to-node/agent.update.json"
+            );
+            // Relay trust refuses through the normal update handler; access
+            // alone never grants update permission or starts an installer.
+            assert!(handle_text(&mut socket, config, startup, session, update).is_ok());
+            let written = &socket.get_ref().written;
+            assert!(
+                written
+                    .windows(b"agent.update.progress".len())
+                    .any(|w| w == b"agent.update.progress")
+            );
+            assert!(
+                written
+                    .windows(b"not_owner_trust".len())
+                    .any(|w| w == b"not_owner_trust")
+            );
+        });
+    }
+
+    #[test]
+    fn update_only_trust_lower_is_persisted_and_reported() {
+        const MARK: &str = "WSMP_TEST_UPDATE_ONLY_TRUST";
+        // Trust lowering writes config and frozen definitions. Give this test
+        // its own process so paths cannot affect another test or a real node.
+        if std::env::var_os(MARK).is_none() {
+            let root = tempfile::tempdir().expect("isolated node");
+            let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+                .args(["--exact", "relay::daemon::dispatch::tests::update_only_trust_lower_is_persisted_and_reported", "--nocapture"])
+                .env(MARK, root.path().join("child-completed"))
+                .env("WSMP_CONFIG", root.path().join("config.json"))
+                .env("WSMP_STATE_DIR", root.path().join("state"))
+                .output().expect("child test");
+            assert!(
+                output.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(root.path().join("child-completed").is_file(), "child ran");
+            return;
+        }
+        super::super::session::test_support::with_session(|config, startup, session, _| {
+            assert!(startup.raise_trust());
+            let mut socket = sink_socket();
+            assert!(handle_text(&mut socket, config, startup, session, include_str!(
+                "../../../tests/fixtures/update-channel-v1/server-to-node/hello.ok-update-only.json")).is_ok());
+            assert!(
+                handle_text(
+                    &mut socket,
+                    config,
+                    startup,
+                    session,
+                    include_str!(
+                        "../../../tests/fixtures/update-channel-v1/server-to-node/trust.lower.json"
+                    )
+                )
+                .is_ok()
+            );
+            assert!(!startup.full_control());
+            assert!(session.access.is_update_only());
+            assert_eq!(
+                Config::load_required()
+                    .expect("saved config")
+                    .configured_trust(),
+                crate::wire::protocol::frames::TrustValue::Relay
+            );
+            assert!(
+                crate::node::runtime_store::frozen_path()
+                    .expect("frozen path")
+                    .exists()
+            );
+            let written = &socket.get_ref().written;
+            assert!(
+                written
+                    .windows(b"node.state".len())
+                    .any(|w| w == b"node.state")
+            );
+            assert!(
+                !written
+                    .windows(b"runtime.inventory".len())
+                    .any(|w| w == b"runtime.inventory")
+            );
+        });
+        std::fs::write(std::env::var_os(MARK).expect("child marker path"), b"ok")
+            .expect("child completion marker");
+    }
+
+    #[test]
+    fn update_only_refusal_warns_once_for_text_and_binary_together() {
+        let _capture = crate::app::logging::test_capture_lock();
+        let buf = LogBuf::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(buf.clone())
+            .with_ansi(false)
+            .with_max_level(tracing::Level::WARN)
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            let mut access = SessionAccess::from_hello(
+                Some(crate::wire::protocol::frames::HelloAccess::UpdateOnly),
+                Some("5.0".into()),
+            );
+            assert!(access.refuse_text(r#"{"type":"runtime.detect"}"#));
+            assert!(access.refuse_text(r#"{"type":"exec.start"}"#));
+            assert!(access.refuse_binary());
+        });
+        let log = String::from_utf8(buf.0.lock().expect("log").clone()).expect("utf8");
+        assert_eq!(
+            log.matches("refusing relay work in an update-only session")
+                .count(),
+            1
+        );
+    }
 
     /// Collects `tracing` output for tests (an in-memory writer).
     #[derive(Clone, Default)]

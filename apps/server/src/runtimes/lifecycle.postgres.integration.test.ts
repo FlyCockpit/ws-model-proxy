@@ -293,6 +293,7 @@ integration("runtime lifecycle (PostgreSQL)", () => {
   async function engine({ scoped = false }: { scoped?: boolean } = {}) {
     await retireEngines();
     const created = new m.lifecycle.RuntimeLifecycle({
+      relayAccess: (id) => (id === nodeId && session.online ? "full" : null),
       ...(scoped ? { onlineNodeIds: () => (session.online ? [nodeId] : []) } : {}),
       sendToNode: (_nodeId, frame) => {
         if (frame.type === "runtime.job") {

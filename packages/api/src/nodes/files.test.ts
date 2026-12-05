@@ -1,5 +1,5 @@
 import { createRouterClient, ORPCError } from "@orpc/server";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockDeep, mockReset } from "vitest-mock-extended";
 import type { PrismaClient } from "../../../db/prisma/generated/client";
 
@@ -19,6 +19,7 @@ vi.mock("@ws-model-proxy/auth/force-two-factor-policy", () => ({
 import prisma from "@ws-model-proxy/db";
 import type { Context, NodeFileOutcome, NodeFileRunInput, NodeFileServices } from "../context";
 import type { AnonymousAuth, CallerAuth } from "../contracts/auth-context";
+import { UPDATE_ACCESS_CASES, UPDATE_ACCESS_NOW } from "../lib/node-update-access-test-fixture";
 import { nodesRouter } from "../routers/nodes";
 import { FULL_AGENT, OWNER, PERSON, READ_AGENT, session } from "./lane-b-test-helpers";
 
@@ -44,8 +45,16 @@ function fileServices(outcome: NodeFileOutcome = { ok: true, result: { etag: ETA
   return { run, auditRefused } satisfies NodeFileServices;
 }
 
-function client(auth: CallerAuth | AnonymousAuth, nodeFiles?: NodeFileServices) {
-  const context: Context = { session, auth, services: nodeFiles ? { nodeFiles } : undefined };
+function client(
+  auth: CallerAuth | AnonymousAuth,
+  nodeFiles?: NodeFileServices,
+  access?: "full" | "update_only" | null,
+) {
+  const context: Context = {
+    session,
+    auth,
+    services: nodeFiles ? { nodeFiles, nodes: { relayAccess: () => access ?? null } } : undefined,
+  };
   return createRouterClient(nodesRouter, { context }).files;
 }
 
@@ -61,6 +70,25 @@ beforeEach(() => {
 });
 
 describe("nodes.files: who may use them", () => {
+  it("keeps the upgrade message for a refused protocol without an update-only marker", async () => {
+    db.node.findFirst.mockResolvedValueOnce(
+      node({
+        connection: "OFFLINE",
+        protocolVersion: "4.0",
+        rejectedProtocolVersion: "3.0",
+        rejectedAt: new Date(),
+      }) as never,
+    );
+    const files = fileServices({ ok: false, code: "upgrade_wsmp", rejectedProtocolVersion: "3.0" });
+    await expect(
+      client(FULL_AGENT, files).read({ nodeId: "node-1", path: "/srv/a" }),
+    ).rejects.toMatchObject({
+      data: { reason: "upgrade_wsmp" },
+      message: "The node runs an older wsmp: upgrade it to use file tools.",
+    });
+    expect(files.run).toHaveBeenCalledOnce();
+  });
+
   it.each([
     ["a person (cookie session)", PERSON],
     ["a Read-only agent token", READ_AGENT],
@@ -368,4 +396,21 @@ describe("nodes.files outcomes", () => {
       .catch((caught: unknown) => caught);
     expect((denied as Error).message).toContain("File roots: /srv/ok.");
   });
+});
+
+afterEach(() => vi.useRealTimers());
+
+it.each(UPDATE_ACCESS_CASES)("file access: $label", async ({ row, access, updateOnly }) => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(UPDATE_ACCESS_NOW);
+  db.node.findFirst.mockResolvedValueOnce(node(row) as never);
+  const files = fileServices({ ok: true, result: { content: "ok", etag: ETAG } });
+  const result = client(FULL_AGENT, files, access).read({ nodeId: "node-1", path: "/srv/a" });
+  if (updateOnly) {
+    await expect(result).rejects.toMatchObject({ data: { reason: "upgrade_wsmp" } });
+    expect(files.run).not.toHaveBeenCalled();
+  } else {
+    await expect(result).resolves.toBeDefined();
+    expect(files.run).toHaveBeenCalledOnce();
+  }
 });

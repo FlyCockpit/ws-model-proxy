@@ -92,3 +92,34 @@ describe("NodeCard", () => {
     expect(screen.getByText("dashboard:nodes.card.needsYou:2")).toBeTruthy();
   });
 });
+
+it("shows why an update-only node needs an update and where to update it", () => {
+  render(
+    <NodeCard
+      node={node({ relayAccess: "update_only", rejectedProtocolVersion: null })}
+      lang="en-US"
+    />,
+  );
+  expect(screen.getByText("dashboard:nodes.status.needsUpdate")).toBeTruthy();
+  expect(screen.getByRole("status").textContent).toBe("dashboard:nodes.status.updateOnly");
+});
+
+it.each([
+  ["ONLINE", "full", null, "4.0"],
+  ["ONLINE", "full", null, null],
+  ["OFFLINE", "full", null, null],
+  ["OFFLINE", "full", "upgrade", "4.0"],
+  ["ONLINE", "update_only", "needsUpdate", "4.0"],
+] as const)(
+  "node flags for %s / %s show %s",
+  (connection, relayAccess, pill, rejectedProtocolVersion) => {
+    render(
+      <NodeCard node={node({ connection, relayAccess, rejectedProtocolVersion })} lang="en-US" />,
+    );
+    expect(Boolean(screen.queryByText("dashboard:nodes.status.needsUpdate"))).toBe(
+      pill === "needsUpdate",
+    );
+    expect(Boolean(screen.queryByText("dashboard:nodes.status.upgrade"))).toBe(pill === "upgrade");
+    expect(Boolean(screen.queryByRole("status"))).toBe(pill === "needsUpdate");
+  },
+);

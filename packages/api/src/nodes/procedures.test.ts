@@ -44,6 +44,7 @@ import type { CallerAuth } from "../contracts/auth-context";
 import { type NodeEvent, onNodeEvent } from "../lib/node-events";
 import { TEST_NODE_FEATURES } from "../lib/node-features-test-fixture";
 import { liveNodeWhere, NODE_HEARTBEAT_STALE_MS } from "../lib/node-liveness";
+import { UPDATE_ACCESS_CASES, UPDATE_ACCESS_NOW } from "../lib/node-update-access-test-fixture";
 import { nodesRouter } from "../routers/nodes";
 import {
   contextFor,
@@ -67,6 +68,7 @@ function nodeRow(overrides: Record<string, unknown> = {}) {
     lastHeartbeatAt: new Date("2026-10-06T10:00:00Z"),
     cliVersion: "0.4.0",
     rejectedProtocolVersion: null,
+    rejectedAt: null,
     trust: "FULL",
     trustChangedAt: null,
     trustLowerRequestedAt: null,
@@ -1012,5 +1014,98 @@ describe("allowed node counts exclude hidden instances and peers", () => {
         expect(detail.fabrics[0]?.peers).toHaveLength(filtered ? 0 : 1);
       });
     }
+  }
+});
+
+describe("update-only node state", () => {
+  it.each([null, "full"] as const)(
+    "allows DB-only edits with a rejection marker and live access %s",
+    async (access) => {
+      db.node.findFirst.mockResolvedValue(
+        nodeRow({ rejectedProtocolVersion: "4.0", connection: "OFFLINE" }) as never,
+      );
+      db.node.updateMany.mockResolvedValue({ count: 1 });
+      await client(PERSON, { relayAccess: () => access }).update({
+        nodeId: "node-1",
+        labels: ["edited"],
+      });
+      expect(db.node.updateMany).toHaveBeenCalled();
+    },
+  );
+
+  it("projects the live access in list and detail without a schema migration", async () => {
+    const row = nodeRow({
+      protocolVersion: "4.0",
+      rejectedProtocolVersion: "4.0",
+      connection: "ONLINE",
+      lastHeartbeatAt: NOW,
+    });
+    db.node.findMany.mockResolvedValue([row] as never);
+    db.node.findFirst.mockResolvedValue(row as never);
+    const nodes = client(PERSON, { relayAccess: () => "update_only" });
+    expect((await nodes.list({})).nodes[0]).toMatchObject({
+      relayAccess: "update_only",
+      connection: "ONLINE",
+    });
+    expect(await nodes.get({ nodeId: "node-1" })).toMatchObject({ relayAccess: "update_only" });
+  });
+  it.each([
+    ["ONLINE", "4.0", "4.0", null, "update_only", "4.0", null, NOW],
+    ["ONLINE", "4.0", "4.0", null, "full", "4.0", NOW, NOW],
+    ["ONLINE", "4.0", "4.0", null, "full", "4.0", null, new Date(0)],
+    ["ONLINE", "4.0", "4.0", "full", "full", null],
+    ["ONLINE", "4.0", "3.0", "full", "full", null],
+    ["ONLINE", "4.0", "3.0", null, "full", "3.0"],
+    ["OFFLINE", "4.0", "4.0", null, "full", "4.0"],
+    ["ONLINE", "4.0", null, "update_only", "update_only", null],
+  ] as const)(
+    "projects %s protocol %s marker %s live %s",
+    async (connection, protocolVersion, rejectedProtocolVersion, access, expected, marker, rejectedAt = null, lastHeartbeatAt = NOW) => {
+      const row = nodeRow({
+        connection,
+        protocolVersion,
+        rejectedProtocolVersion,
+        rejectedAt,
+        lastHeartbeatAt,
+      });
+      db.node.findMany.mockResolvedValue([row] as never);
+      db.node.findFirst.mockResolvedValue(row as never);
+      const nodes = client(PERSON, { relayAccess: () => access });
+      for (const result of [(await nodes.list({})).nodes[0], await nodes.get({ nodeId: "node-1" })])
+        expect(result).toMatchObject({ relayAccess: expected, rejectedProtocolVersion: marker });
+    },
+  );
+
+  it("refuses definition and metric changes on an update-only live session", async () => {
+    db.node.findFirst.mockResolvedValue(nodeRow() as never);
+    const definitionChanged = vi.fn();
+    await expect(
+      client(PERSON, { relayAccess: () => "update_only", definitionChanged }).update({
+        nodeId: "node-1",
+        portRange: [30000, 30999],
+      }),
+    ).rejects.toMatchObject({
+      data: { reason: "upgrade_wsmp" },
+      message: expect.stringContaining("This node needs an update."),
+    });
+    expect(definitionChanged).not.toHaveBeenCalled();
+    expect(db.node.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+it.each(UPDATE_ACCESS_CASES)("node edits: $label", async ({ row, access, updateOnly }) => {
+  vi.setSystemTime(UPDATE_ACCESS_NOW);
+  db.node.findFirst.mockResolvedValue(nodeRow(row) as never);
+  db.node.updateMany.mockResolvedValue({ count: 1 });
+  const result = client(PERSON, { relayAccess: () => access }).update({
+    nodeId: "node-1",
+    labels: ["edited"],
+  });
+  if (updateOnly) {
+    await expect(result).rejects.toMatchObject({ data: { reason: "upgrade_wsmp" } });
+    expect(db.node.updateMany).not.toHaveBeenCalled();
+  } else {
+    await expect(result).resolves.toBeDefined();
+    expect(db.node.updateMany).toHaveBeenCalled();
   }
 });

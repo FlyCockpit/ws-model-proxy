@@ -187,6 +187,20 @@ import {
   terminalConnIds,
   viewerIdForConn,
 } from "./terminal-record.js";
+import {
+  classifyRelayHello,
+  helloSubprotocolRefusal,
+  updateChannelAllowsOutbound,
+} from "./update-channel/access.js";
+import { currentRelayProtocolVersion } from "./update-channel/current-protocol.js";
+import {
+  encodeUpdateOnlyFrame,
+  helloAccess,
+  parseUpdateOnlyFrame,
+  type SessionHello,
+  type SessionNodeFrame,
+} from "./update-channel/session-codec.js";
+import { updateOnlyHelloOk } from "./update-channel/v1.js";
 
 export { NODE_INFO_MIN_INTERVAL_MS };
 
@@ -196,6 +210,8 @@ export const SHUTDOWN_CLOSE_CODE = 1001;
 export const SHUTDOWN_CLOSE_REASON = "shutdown";
 
 export type RelaySocket = {
+  /** Negotiated WebSocket subprotocol; in-process test transports may omit it. */
+  readonly protocol?: string;
   readonly readyState: number;
   readonly bufferedAmount?: number;
   send(data: string | ArrayBuffer | Uint8Array): void;
@@ -402,6 +418,7 @@ export type LiveNodeState = {
   userId: string;
   slug: string;
   protocolVersion: string;
+  relayAccess?: "full" | "update_only";
   nodeVersion: string | null;
   /** As the server applies it: `relay` while a person's lowering is unconfirmed. */
   trust: NodeTrustWire;
@@ -669,15 +686,19 @@ function closeCodeForProtocolError(code: RelayProtocolErrorCode): number {
 }
 
 function closeWithProtocolError(
-  socket: RelaySocket,
+  session: SessionState,
   code: RelayProtocolErrorCode,
   message: string,
   requestId?: string,
 ) {
+  const socket = session.socket;
   if (socket.readyState === WS_READY_STATE_OPEN) {
     try {
+      const frame = protocolErrorMessage({ code, message, requestId });
       socket.send(
-        encodeRelayServerControlMessage(protocolErrorMessage({ code, message, requestId })),
+        !liveNode(session.phase) || liveNode(session.phase)?.relayAccess === "update_only"
+          ? encodeUpdateOnlyFrame(frame)
+          : encodeRelayServerControlMessage(frame),
       );
     } catch {
       // The close below still ends the socket.
@@ -842,6 +863,8 @@ export class RelaySessionManager {
     const session = this.sessionsByNodeId.get(nodeId);
     const node = session ? this.laneNode(session) : null;
     if (!session || !node) return false;
+    if (node.relayAccess === "update_only" && !updateChannelAllowsOutbound(frame.type))
+      return false;
     if (
       guard.connectionGeneration !== undefined &&
       node.connectionGeneration !== guard.connectionGeneration
@@ -861,7 +884,10 @@ export class RelaySessionManager {
     if (frame.type === "runtime.job" && staleRunJob(session.runDeliveries, frame)) return false;
     let encoded: string;
     try {
-      encoded = encodeRelayServerControlMessage(frame);
+      encoded =
+        node.relayAccess === "update_only"
+          ? encodeUpdateOnlyFrame(frame)
+          : encodeRelayServerControlMessage(frame);
     } catch (error) {
       console.error("[relay] refused to send a frame", frame.type, errorName(error));
       return false;
@@ -881,6 +907,12 @@ export class RelaySessionManager {
     return true;
   }
 
+  /** Access is established at registration, before trust sync or hello.ok can await. */
+  relayAccess(nodeId: string): "full" | "update_only" | null {
+    const session = this.sessionsByNodeId.get(nodeId);
+    return session ? (liveNode(session.phase)?.relayAccess ?? null) : null;
+  }
+
   /**
    * The live registered session of a node: its owner (the session's user), generation and
    * trust, or null when offline.
@@ -889,6 +921,7 @@ export class RelaySessionManager {
     userId: string;
     connectionGeneration: number;
     trust: NodeTrustWire;
+    relayAccess: "full" | "update_only";
     operatorTerminals: boolean;
     /** The node offers browser terminals (its `allowHumanTerminal` switch is on). */
     browserTerminals: boolean;
@@ -903,6 +936,7 @@ export class RelaySessionManager {
       userId: session.identity.userId,
       connectionGeneration: node.connectionGeneration,
       trust: session.trust,
+      relayAccess: node.relayAccess,
       operatorTerminals: this.operatorTerminalsAllowed(session),
       browserTerminals: node.features.terminals.supported && !session.terminalsReportedOff,
       terminalShells: node.features.terminals.shells ?? [],
@@ -918,13 +952,16 @@ export class RelaySessionManager {
    * browser-shell switch.
    */
   private operatorTerminalsAllowed(session: SessionState): boolean {
-    return liveNode(session.phase)?.features.operatorTerminals === true;
+    return (
+      liveNode(session.phase)?.relayAccess !== "update_only" &&
+      liveNode(session.phase)?.features.operatorTerminals === true
+    );
   }
 
   /** Whether the node's session can track one more operator terminal. */
   operatorRoom(nodeId: string): boolean {
     const session = this.sessionsByNodeId.get(nodeId);
-    if (!session) return false;
+    if (!session || liveNode(session.phase)?.relayAccess === "update_only") return false;
     return (
       session.operatorSteps.size < OPERATOR_STEPS_PER_SESSION ||
       [...session.operatorSteps.values()].some((step) => !operatorStepLive(step))
@@ -1329,7 +1366,13 @@ export class RelaySessionManager {
         session.trustLowerSentFor = requestedAt;
     }
     const ref = this.sessionRef(session);
-    if (notifyRaised && before !== "full" && next === "full" && ref) {
+    if (
+      liveNode(session.phase)?.relayAccess !== "update_only" &&
+      notifyRaised &&
+      before !== "full" &&
+      next === "full" &&
+      ref
+    ) {
       try {
         await this.frameHandlers.trustRaised?.(ref);
       } catch (error) {
@@ -1397,7 +1440,7 @@ export class RelaySessionManager {
     const registrationDeadline = setTimeout(() => {
       const session = this.sessionsBySocket.get(socket);
       if (session && preRegistration(session.phase)) {
-        closeWithProtocolError(socket, "malformed", "Registration was not received in time.");
+        closeWithProtocolError(session, "malformed", "Registration was not received in time.");
         void this.removeSession(socket, new Date());
       }
     }, RELAY_UNREGISTERED_STALE_AFTER_MS);
@@ -1433,7 +1476,7 @@ export class RelaySessionManager {
     });
     if (socket.readyState === WS_READY_STATE_OPEN) {
       socket.send(
-        encodeRelayServerControlMessage({
+        encodeUpdateOnlyFrame({
           type: "hello.challenge",
           nonce: helloNonce,
           origin: relayHelloOrigin(),
@@ -1494,15 +1537,20 @@ export class RelaySessionManager {
     const session = this.sessionsBySocket.get(socket);
     if (!session) return;
     // Refuse a different protocol before applying the strict current hello schema.
-    if (preRegistration(session.phase) && helloNeedsUpgrade(frame)) {
+    const subprotocolRefusal =
+      preRegistration(session.phase) && helloAccess(frame) !== null && socket.protocol !== undefined
+        ? helloSubprotocolRefusal(rejectedHelloFacts(frame).protocolVersion, socket.protocol)
+        : null;
+    if (preRegistration(session.phase) && (helloNeedsUpgrade(frame) || subprotocolRefusal)) {
       const rejected = rejectedHelloFacts(frame);
       const code =
-        refusedRelayProtocolReason(rejected.protocolVersion) === "cli_too_new"
+        subprotocolRefusal ??
+        (refusedRelayProtocolReason(rejected.protocolVersion) === "cli_too_new"
           ? "upgrade_server"
-          : "upgrade_cli";
+          : "upgrade_cli");
       console.error("[relay] refused a hello this server does not speak", { ...rejected, code });
       closeWithProtocolError(
-        socket,
+        session,
         code,
         code === "upgrade_server"
           ? "This wsmp uses a newer relay protocol. Upgrade the WS Model Proxy server."
@@ -1514,9 +1562,16 @@ export class RelaySessionManager {
       await this.removeSession(socket, now);
       return;
     }
-    let message: NodeToServerControlFrame;
+    let message: SessionNodeFrame;
     try {
-      message = parseRelayClientControlFrame(frame);
+      const updateOnly =
+        liveNode(session.phase)?.relayAccess === "update_only" ||
+        (preRegistration(session.phase) && helloAccess(frame) === "update_only");
+      const parsed = updateOnly
+        ? parseUpdateOnlyFrame(frame, preRegistration(session.phase))
+        : parseRelayClientControlFrame(frame);
+      if (!parsed) return;
+      message = parsed;
     } catch (error) {
       if (this.isolateMalformedInteractiveFrame(session, frame)) return;
       const description = describeRelayControlParseError(error);
@@ -1529,7 +1584,7 @@ export class RelaySessionManager {
         // An older wsmp build of this protocol: tell it to upgrade (it prints the message and
         // stops) and show the node as needing an upgrade, instead of an opaque "malformed".
         if (preRegistration(session.phase) && isCurrentProtocolHello(frame)) {
-          closeWithProtocolError(socket, "upgrade_cli", RELAY_CLI_BUILD_UPGRADE_REQUIRED_MESSAGE);
+          closeWithProtocolError(session, "upgrade_cli", RELAY_CLI_BUILD_UPGRADE_REQUIRED_MESSAGE);
           await recordRejectedNodeHello(session.identity, rejectedHelloFacts(frame), now).catch(
             (recordError: unknown) => {
               console.error("[relay] recording a refused hello failed", errorName(recordError));
@@ -1541,7 +1596,7 @@ export class RelaySessionManager {
       } else {
         console.error("[relay] control frame parse failed", description.name);
       }
-      closeWithProtocolError(socket, "malformed", "Malformed relay protocol message.");
+      closeWithProtocolError(session, "malformed", "Malformed relay protocol message.");
       await this.removeSession(socket, now);
       return;
     }
@@ -1555,7 +1610,7 @@ export class RelaySessionManager {
     const node = liveNode(session.phase);
     if (!node) {
       closeWithProtocolError(
-        socket,
+        session,
         "malformed",
         "Registration is required before relay messages.",
       );
@@ -1573,8 +1628,13 @@ export class RelaySessionManager {
         });
         // Answer before database work so a stalled write cannot trip the node's peer timeout.
         // Same durable fence as the disconnect: only THIS session's connection is updated.
-        await writeNodeHeartbeat(node.nodeId, node.connectionGeneration, now).catch(
-          (error: unknown) => console.error("[relay] heartbeat write failed", errorName(error)),
+        await writeNodeHeartbeat(
+          node.nodeId,
+          node.connectionGeneration,
+          now,
+          node.relayAccess === "update_only" ? node.protocolVersion : null,
+        ).catch((error: unknown) =>
+          console.error("[relay] heartbeat write failed", errorName(error)),
         );
         // Reconcile with what is stored: a lowering another server process committed reaches
         // this session within a heartbeat.
@@ -1827,13 +1887,13 @@ export class RelaySessionManager {
     for (const step of session.operatorSteps.values()) endAcceptanceRetry(step);
   }
 
-  private async handleHello(session: SessionState, message: NodeFrame<"hello">, now: Date) {
+  private async handleHello(session: SessionState, message: SessionHello, now: Date) {
     const socket = session.socket;
     // The challenge nonce is consumed here, once: a second hello (also one sent while the first
     // one's registration still runs) is refused.
     const nonce = beginRegistration(session);
     if (nonce === null) {
-      closeWithProtocolError(socket, "malformed", "Hello was already received.");
+      closeWithProtocolError(session, "malformed", "Hello was already received.");
       await this.removeSession(socket, now);
       return;
     }
@@ -1846,7 +1906,7 @@ export class RelaySessionManager {
         origin: relayHelloOrigin(),
       })
     ) {
-      closeWithProtocolError(socket, "malformed", "Hello identity proof is invalid.");
+      closeWithProtocolError(session, "malformed", "Hello identity proof is invalid.");
       await this.removeSession(socket, now);
       return;
     }
@@ -1868,6 +1928,7 @@ export class RelaySessionManager {
           heldFabricsHash: message.heldFabricsHash,
         },
         protocolVersion: message.protocolVersion,
+        updateOnly: classifyRelayHello(message.protocolVersion) === "update_only",
         now,
       });
     } catch (error) {
@@ -1883,7 +1944,7 @@ export class RelaySessionManager {
         console.error("[relay] node registration failed", errorName(error));
       }
       const mapped = protocolErrorFromRegistration(error);
-      closeWithProtocolError(socket, mapped.code, mapped.message, message.id);
+      closeWithProtocolError(session, mapped.code, mapped.message, message.id);
       await this.removeSession(socket, now);
       return;
     }
@@ -1917,6 +1978,8 @@ export class RelaySessionManager {
       slug: registration.slug,
       connectionGeneration: registration.connectionGeneration,
       protocolVersion: message.protocolVersion,
+      relayAccess:
+        classifyRelayHello(message.protocolVersion) === "update_only" ? "update_only" : "full",
       nodeVersion: message.node.version ?? null,
       features: message.features,
       terminalPublicKey: message.node.terminalPublicKey,
@@ -1940,6 +2003,26 @@ export class RelaySessionManager {
       connection: "ONLINE",
       generation: registration.connectionGeneration,
     });
+
+    if (node.relayAccess === "update_only") {
+      await this.syncTrust(registration.nodeId, { raised: false });
+      if (!this.isCurrent(session)) return;
+      if (
+        !this.sendControl(
+          session,
+          updateOnlyHelloOk(
+            message.id,
+            node.nodeId,
+            message.protocolVersion,
+            currentRelayProtocolVersion(),
+          ),
+        )
+      )
+        return;
+      acknowledgeHello(session);
+      await this.syncTrust(registration.nodeId, { raised: false });
+      return;
+    }
 
     // Targets opened only by this node's disconnect are probed now, not after the cooldown.
     await markTargetsDueAfterNodeReconnect({ nodeId: registration.nodeId, now: new Date() }).catch(
@@ -1997,6 +2080,7 @@ export class RelaySessionManager {
         generation: node.connectionGeneration,
         trust: message.trust.value,
         features: message.features,
+        updateOnly: node.relayAccess === "update_only",
         now,
       }));
     } catch (error) {
@@ -2186,7 +2270,8 @@ export class RelaySessionManager {
 
   handleBinaryFrame(socket: RelaySocket, frame: ArrayBuffer) {
     const session = this.sessionsBySocket.get(socket);
-    if (!session || !liveNode(session.phase)) return;
+    const node = session ? liveNode(session.phase) : null;
+    if (!session || !node || node.relayAccess === "update_only") return;
     try {
       const parsed = parseRelayBinaryFrame(frame);
       if (parsed.metadata.type === "relay.response.body") {
@@ -2569,10 +2654,9 @@ export class RelaySessionManager {
       this.teardownInteractiveWork(session);
       if (session.socket.readyState === WS_READY_STATE_OPEN) {
         try {
-          session.socket.send(
-            encodeRelayServerControlMessage(
-              protocolErrorMessage({ code: "access_denied", message: "access_denied" }),
-            ),
+          this.sendControl(
+            session,
+            protocolErrorMessage({ code: "access_denied", message: "access_denied" }),
           );
         } catch {
           // Closed below either way.
@@ -3094,7 +3178,12 @@ export class RelaySessionManager {
     const snapshots = new Map<string, LiveNodeTelemetry>();
     for (const nodeId of nodeIds) {
       const session = this.sessionsByNodeId.get(nodeId);
-      if (!session || !liveNode(session.phase)) continue;
+      if (
+        !session ||
+        !liveNode(session.phase) ||
+        liveNode(session.phase)?.relayAccess === "update_only"
+      )
+        continue;
       snapshots.set(nodeId, {
         nodeMetrics: session.nodeMetrics?.frame ?? null,
         nodeMetricsReceivedAt: session.nodeMetrics?.receivedAt ?? null,
@@ -3118,7 +3207,8 @@ export class RelaySessionManager {
     const wanted = new Set(instanceIds);
     const readings: LiveRuntimeLoadEntry[] = [];
     for (const session of this.sessionsByNodeId.values()) {
-      if (!liveNode(session.phase)) continue;
+      if (!liveNode(session.phase) || liveNode(session.phase)?.relayAccess === "update_only")
+        continue;
       for (const entry of session.runtimeLoad.values())
         if (wanted.has(entry.instanceId)) readings.push(entry);
     }
@@ -3135,6 +3225,7 @@ export class RelaySessionManager {
       userId: session.identity.userId,
       slug: node.slug,
       protocolVersion: node.protocolVersion,
+      relayAccess: node.relayAccess,
       nodeVersion: node.nodeVersion,
       trust: session.trust,
       features: node.features,
@@ -3426,7 +3517,7 @@ export class RelaySessionManager {
     if (this.relayDrain) return false;
     const session = this.sessionsByNodeId.get(op.nodeId);
     const node = session ? this.openNode(session) : null;
-    if (!session || !node) return false;
+    if (!session || !node || node.relayAccess === "update_only") return false;
     // A path or a file's content goes only to a node of the op's owner (node-owner.ts).
     if (!nodeOwnerMatches({ userId: session.identity.userId }, op.userId, "file_op")) return false;
     const roots = node.features.files.roots ?? null;
@@ -3483,6 +3574,10 @@ export class RelaySessionManager {
     if (this.relayDrain) throw new Error("Node session is disconnected.");
     const session = this.sessionsByNodeId.get(nodeId);
     if (!session || !this.openNode(session)) throw new Error("Node session is disconnected.");
+    if (liveNode(session.phase)?.relayAccess === "update_only")
+      throw new Error(
+        "This node needs an update. Update it from the Nodes page or run `wsmp update` on the machine.",
+      );
     const totalBytes =
       bodySource?.size ?? bodyChunks.reduce((total, chunk) => total + chunk.byteLength, 0);
     const expectBody = (bodySource?.size ?? 0) > 0 || bodyChunks.length > 0;
@@ -3652,7 +3747,9 @@ export class RelaySessionManager {
 
   /** Nodes with a live, registered session in this process. */
   getOnlineNodeIds(): string[] {
-    return [...this.sessionsByNodeId.keys()];
+    return [...this.sessionsByNodeId]
+      .filter(([, session]) => liveNode(session.phase)?.relayAccess === "full")
+      .map(([id]) => id);
   }
 
   /** Installs the newly registered session for its node, retiring the one it replaces. */
@@ -3689,6 +3786,8 @@ export class RelaySessionManager {
     if (!session || !this.openNode(session)) {
       return { ok: false as const, reason: "offline" as const };
     }
+    if (liveNode(session.phase)?.relayAccess === "update_only")
+      return { ok: false as const, reason: "endpoint_unavailable" as const };
     if (!session.servedHandles.has(handle)) {
       return { ok: false as const, reason: "endpoint_unavailable" as const };
     }
@@ -3708,7 +3807,7 @@ export class RelaySessionManager {
         socket.readyState === WS_READY_STATE_OPEN && this.sessionsBySocket.get(socket) === session,
       bufferedAmount: () => socket.bufferedAmount ?? 0,
       send: (data) => {
-        if (socket.readyState !== WS_READY_STATE_OPEN) {
+        if (node.relayAccess === "update_only" || socket.readyState !== WS_READY_STATE_OPEN) {
           throw new Error("Node session is disconnected.");
         }
         socket.send(data);
@@ -3744,7 +3843,9 @@ export class RelaySessionManager {
   /** Browser shells need Full control (a Relay-only node refuses `term.open`) and terminals. */
   private terminalsAllowed(session: SessionState): boolean {
     return (
-      session.trust === "full" && liveNode(session.phase)?.features.terminals.supported === true
+      liveNode(session.phase)?.relayAccess !== "update_only" &&
+      session.trust === "full" &&
+      liveNode(session.phase)?.features.terminals.supported === true
     );
   }
 
@@ -3759,8 +3860,17 @@ export class RelaySessionManager {
   /** Sends a control frame; whether it was written to an open socket. */
   private sendControl(session: SessionState, message: ServerToNodeControlFrame): boolean {
     if (session.socket.readyState !== WS_READY_STATE_OPEN) return false;
+    if (
+      liveNode(session.phase)?.relayAccess === "update_only" &&
+      !updateChannelAllowsOutbound(message.type)
+    )
+      return false;
     try {
-      session.socket.send(encodeRelayServerControlMessage(message));
+      session.socket.send(
+        liveNode(session.phase)?.relayAccess === "update_only"
+          ? encodeUpdateOnlyFrame(message)
+          : encodeRelayServerControlMessage(message),
+      );
       return true;
     } catch (error) {
       console.error("[relay] control frame not sent", message.type, errorName(error));

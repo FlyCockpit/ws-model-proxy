@@ -897,3 +897,40 @@ describe("cancellation", () => {
     expect(structured(await call).error).toEqual({ code: "REQUEST_ABORTED" });
   });
 });
+
+describe("update-only node MCP state", () => {
+  it.each([{}, { nodeId: "node-1" }])(
+    "explains update-only access in nodes_get %j",
+    async (args) => {
+      const node = { id: "node-1", relayAccess: "update_only", rejectedProtocolVersion: "4.0" };
+      const result = await runMcpTool(tool("nodes_get"), {
+        dispatch: testDispatch(["read"]),
+        args,
+        invoke: async () => ("nodeId" in args ? node : { nodes: [node] }),
+      });
+      expect(result.isError).toBeFalsy();
+      const text = JSON.stringify(structured(result));
+      expect(text).toContain("needs_update");
+      expect(text).toContain("Nodes page");
+      expect(text).toContain("wsmp update");
+    },
+  );
+  it.each([
+    ["node_update", "nodes:manage", { nodeId: "node-1", labels: ["test"] }],
+    ["node_command_run", "commands", { nodeId: "node-1", command: "ls", confirm: "RUN" }],
+  ] as const)("keeps the needs-update action in an MCP %s refusal", async (name, scope, args) => {
+    const result = await runMcpTool(tool(name), {
+      dispatch: testDispatch([scope]),
+      args,
+      invoke: async () => {
+        throw new ORPCError("CONFLICT", {
+          message:
+            "This node needs an update. Update it from the Nodes page or run `wsmp update` on the machine.",
+          data: { reason: "upgrade_wsmp", subjectId: "node-1" },
+        });
+      },
+    });
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(structured(result))).toContain("wsmp update");
+  });
+});

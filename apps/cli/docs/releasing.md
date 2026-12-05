@@ -213,6 +213,26 @@ missing `sha256.sum`), so run the workflow right after merging, or deploy from t
 image. After the release, set the constant back to `false` (and point `CLI_PREVIEW_BRANCH` at the
 next preview branch) when work on the next version starts.
 
+After publishing, add the new version's Linux x86_64 musl and Apple aarch64 Darwin
+SHA-256 values (and GNU when published) from the release's `.sha256` files to
+`apps/cli/tests/compat/released-cli.json`. Set `relayProtocol` to that released CLI's
+relay version (`"4.0"` for 1.0.0 and 1.0.1). Keep every older entry. Release preflight
+and CLI CI's `update-channel-compat` job run
+`node scripts/e2e/update-channel/check-releases.mjs` (from the repository root).
+It queries `git ls-remote --tags https://github.com/FlyCockpit/ws-model-proxy.git`
+directly, independent of a fork's `origin` and local checkout depth, and requires
+every published stable tag at or above `v1.0.0`, including intermediate releases,
+in the list. Prereleases
+and earlier tags are excluded. Tag-query errors also fail the check. Add the
+release's version, relay protocol and verified checksums before the next CI run.
+For forks or offline work only, `WSMP_COMPAT_SKIP_RELEASE_CHECK=1` skips the
+completeness check with a loud warning. This escape hatch does not prove release
+coverage and does not skip artifact verification or the compatibility matrix.
+The matrix enrolls each CLI against a bootstrap server speaking its pinned protocol,
+then switches to the server under test at the same origin and database. Run
+`pnpm test:e2e:update-channel` against the full released-CLI matrix; see
+[the compatibility instructions](../../../docs/update-channel.md#compatibility-matrix).
+
 The workflow validates that it is running from `main`, that the requested
 `vX.Y.Z` tag matches `apps/cli/Cargo.toml` and `SERVER_VERSION`, and that
 `docs/release-notes/X.Y.Z.md` exists. It creates the GitHub Release for
@@ -226,6 +246,8 @@ If a release run fails part-way (for example the Homebrew job), finish it with
 artifacts. Do not start a new run for it: a run that failed after pushing the
 container but before the GitHub Release leaves no tag for the check to find, and a
 new run would rebuild the image under the same tags.
+
+A Release workflow re-run after `vX.Y.Z` was pushed but before `released-cli.json` lists it fails preflight's release-list check by design; add the entry with checksums from the published `.sha256` files, or use `WSMP_COMPAT_SKIP_RELEASE_CHECK=1` for that one re-run.
 
 ### Dry run
 
@@ -254,17 +276,21 @@ run would publish are kept as the workflow artifact
 
 ## Relay protocol changes
 
-Each release line uses one protocol: 1.0 speaks only relay 4.0 and WebSocket
+Each release line uses one full protocol: 1.0 speaks relay 4.0 and WebSocket
 subprotocol `ws-model-proxy.relay.v4`. The owner changes the protocol when a new
-release line needs an incompatible wire format, shipping server and wsmp together.
+release line needs an incompatible wire format.
 Optional capability extensions still use hello `features` without a protocol bump.
 
-When the protocol changes, release notes must require upgrading the server and
-every CLI together. A server refuses other subprotocols with HTTP 426 and
-`code: "upgrade_cli"`; the refusal and discovery response shapes above must never
-change. A 1.0 CLI against a 0.4.x server reports "upgrade the server". The current
-cross-language fixtures live in `apps/cli/tests/fixtures/relay-4.0`; they define
-the current protocol, without a separate released-version freeze or compatibility gate.
+Every relay protocol change must preserve the frozen
+[update channel v1](../../../docs/update-channel.md) and pass
+`pnpm test:e2e:update-channel`. A newer server keeps already-enrolled nodes speaking
+relay 4.0 or later connected in update-only mode, so their owners can choose
+**Nodes → Update**. Newer nodes remain refused until the server is upgraded.
+Unsupported subprotocols keep the HTTP 426 refusal with `code: "upgrade_cli"`;
+the refusal and discovery response shapes above must never change. A 1.0 CLI
+against a 0.4.x server reports "upgrade the server". Current relay fixtures live in
+`apps/cli/tests/fixtures/relay-4.0`; the permanent update subset is pinned separately
+in `apps/cli/tests/fixtures/update-channel-v1` and tested against released binaries.
 
 ## One-time setup
 

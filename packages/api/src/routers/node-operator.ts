@@ -39,6 +39,11 @@ import {
   settleNodeCommand,
 } from "../lib/node-command-settle";
 import { nodeIsLive } from "../lib/node-liveness";
+import {
+  NODE_UPDATE_ACCESS_SELECT,
+  nodeUpdateOnly,
+  refuseNodeNeedsUpdate,
+} from "../lib/node-update-access";
 import { notFound, refuse, refuseAbout } from "../lib/refuse";
 import { NODE_COMMAND_GET_WAIT_MAX_MS, runtimeTextIssue } from "../lib/runtime-spec";
 
@@ -87,6 +92,7 @@ type OperatorNode = {
 
 /** The caller's node, at Full control (and online unless `allowOffline`). */
 async function fullControlNode(
+  context: Context,
   userId: string,
   nodeId: string,
   { allowOffline = false }: { allowOffline?: boolean } = {},
@@ -98,14 +104,15 @@ async function fullControlNode(
       slug: true,
       trust: true,
       trustLowerRequestedAt: true,
-      connection: true,
-      lastHeartbeatAt: true,
+      ...NODE_UPDATE_ACCESS_SELECT,
       commandMaxMs: true,
       features: true,
       nodeInfo: true,
     },
   });
   if (!node) throw notFound("That node or command does not exist.");
+  if (nodeUpdateOnly(node, context.services?.nodes?.relayAccess?.(node.id)))
+    throw refuseNodeNeedsUpdate(node.id);
   if (node.trust !== "FULL" || node.trustLowerRequestedAt) {
     throw refuseAbout(
       "trust_relay",
@@ -252,7 +259,7 @@ const commands = {
     assertAgentMayWrite(context.auth);
     const userId = userIdOf(context);
     assertAgentNode(context.auth, input.nodeId, "That node or command does not exist.");
-    const node = await fullControlNode(userId, input.nodeId);
+    const node = await fullControlNode(context, userId, input.nodeId);
     const operator = services(context);
     const argv = typeof input.command === "string" ? null : input.command;
     for (const text of argv ?? [input.command as string]) {
@@ -541,7 +548,7 @@ const terminals = {
   openTicket: contractProcedure(c.terminals.openTicket).handler(async ({ context, input }) => {
     const userId = userIdOf(context);
     assertAgentNode(context.auth, input.nodeId, "That node or command does not exist.");
-    const node = await fullControlNode(userId, input.nodeId);
+    const node = await fullControlNode(context, userId, input.nodeId);
     const ticket = await services(context).openTerminalTicket({
       userId,
       sessionId: context.session.session.id,
@@ -685,7 +692,7 @@ const queued = {
       });
     }
     assertAgentNode(context.auth, input.nodeId, "That node or command does not exist.");
-    const node = await fullControlNode(userId, input.nodeId, { allowOffline: true });
+    const node = await fullControlNode(context, userId, input.nodeId, { allowOffline: true });
     for (const text of [input.command, input.note]) {
       const issue = runtimeTextIssue(text);
       if (issue) throw new ORPCError("BAD_REQUEST", { message: issue });
@@ -758,7 +765,7 @@ const queued = {
     const row = await pendingQueued(userId, input.queuedCommandId);
     let node: OperatorNode;
     try {
-      node = await fullControlNode(userId, row.nodeId);
+      node = await fullControlNode(context, userId, row.nodeId);
     } catch (error) {
       const reason =
         error instanceof ORPCError &&

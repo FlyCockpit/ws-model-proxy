@@ -23,7 +23,12 @@ const ref = (nodeId = "node-1"): NodeSessionRef => ({
 
 function relay(deliver = true) {
   const sent: ServerToNodeControlFrame[] = [];
-  const session: { userId: string; connectionGeneration: number; trust: "full" | "relay" } = {
+  const session: {
+    userId: string;
+    connectionGeneration: number;
+    trust: "full" | "relay";
+    relayAccess?: "full" | "update_only";
+  } = {
     userId: "user-1",
     connectionGeneration: 3,
     trust: "full",
@@ -32,6 +37,7 @@ function relay(deliver = true) {
     sent,
     session,
     port: {
+      relayAccess: () => session.relayAccess ?? "full",
       sendToNode: vi.fn((_nodeId: string, frame: ServerToNodeControlFrame, guard?: SendGuard) => {
         if (guard?.requireFullTrust && session.trust !== "full") return false;
         if (guard?.userId !== undefined && guard.userId !== session.userId) return false;
@@ -43,7 +49,7 @@ function relay(deliver = true) {
         sent.push(frame);
         return deliver;
       }),
-      nodeSession: vi.fn(() => ({ ...session })),
+      nodeSession: vi.fn((): typeof session | null => ({ ...session })),
       requestTrustLower: vi.fn(async () => undefined),
       closeSessionsForNodes: vi.fn(async () => undefined),
     },
@@ -56,6 +62,40 @@ function idOf(frame: ServerToNodeControlFrame | undefined): string {
 }
 
 describe("node relay services", () => {
+  it("refuses update-only secrets and runtime rescans with the next step", async () => {
+    const r = relay();
+    r.session.relayAccess = "update_only";
+    const { services } = createNodeRelayServices(r.port);
+    expect(services.relayAccess?.("node-1")).toBe("update_only");
+    await expect(
+      services.writeSecrets?.({
+        nodeId: "node-1",
+        userId: "user-1",
+        set: [{ name: "TOKEN", value: "never sent" }],
+        delete: [],
+      }),
+    ).rejects.toMatchObject({
+      data: { reason: "upgrade_wsmp" },
+      message: expect.stringContaining("wsmp update"),
+    });
+    await expect(services.rescan?.("node-1")).rejects.toMatchObject({
+      data: { reason: "upgrade_wsmp" },
+    });
+    expect(r.sent).toEqual([]);
+  });
+
+  it("exposes installed access while the ready session is still unavailable", async () => {
+    const r = relay();
+    r.session.relayAccess = "update_only";
+    r.port.nodeSession.mockReturnValue(null);
+    const { services } = createNodeRelayServices(r.port);
+    expect(services.relayAccess?.("node-1")).toBe("update_only");
+    await expect(services.rescan?.("node-1")).rejects.toMatchObject({
+      data: { reason: "upgrade_wsmp" },
+    });
+    expect(r.sent).toEqual([]);
+  });
+
   it("sends secret.set, resolves on the matching secret.result and never keeps the value", async () => {
     const r = relay();
     const { services, handlers } = createNodeRelayServices(r.port);

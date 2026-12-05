@@ -33,9 +33,9 @@ use super::local::{ConfigWatch, local_changes, reload_config};
 use super::node_runtimes::NodeRuntimes;
 use super::requests::{RelayRequests, Retire};
 use super::runtime_jobs::drain_runner;
+use super::session::SessionAccess;
 use super::session::{
     FrameClass, Gate, Session, SessionPhase, apply_node_changes, emit, gate, node_features,
-    sync_metric_commands,
 };
 use super::wire::{
     RelaySessionError, RelaySessionResult, next_id, read_poll_woke, send_control, send_file_frames,
@@ -172,6 +172,7 @@ pub(super) fn run_relay_session(
             crate::services::file_relay::FileRelay::new(runtime, startup.trust_authority(), sink)
         },
         phase: SessionPhase::PreHello,
+        access: SessionAccess::default(),
         telemetry: None,
         defines: Defines::default(),
         runtimes: NodeRuntimes::load(startup.trust_value(), &startup.runtime_hosts()),
@@ -241,8 +242,8 @@ pub(super) fn run_relay_session(
             // then this connection's frames held until `hello.ok`.
             let pending = std::mem::take(session.deferred);
             let held = std::mem::take(&mut session.held);
-            if let Err(error) = send_outbound_frames(&mut socket, pending)
-                .and_then(|()| send_outbound_frames(&mut socket, held))
+            if let Err(error) = emit(&mut socket, &mut session, FrameClass::Command, pending)
+                .and_then(|()| emit(&mut socket, &mut session, FrameClass::SessionScoped, held))
             {
                 break Err(error);
             }
@@ -296,6 +297,7 @@ pub(super) fn run_relay_session(
             startup,
             node_slug,
             session.phase.connection(),
+            session.access.server_protocol_version(),
             &mut config_watch,
         ) {
             Ok(changes) => changes,
@@ -305,17 +307,7 @@ pub(super) fn run_relay_session(
             break Err(error);
         }
         if session.phase.is_registered() && Instant::now() >= next_telemetry_sync {
-            let endpoints = session.runtimes.endpoints();
-            match session.telemetry.as_ref() {
-                Some(telemetry) => telemetry.set_endpoints(&endpoints),
-                None => {
-                    session.telemetry = Some(crate::services::telemetry::Telemetry::start(
-                        worker_tx.clone(),
-                        &endpoints,
-                    ));
-                }
-            }
-            sync_metric_commands(&mut session);
+            session.sync_telemetry();
             next_telemetry_sync = Instant::now() + TELEMETRY_SYNC_INTERVAL;
         }
         if gate(session.phase, FrameClass::Periodic) == Gate::Send
@@ -484,6 +476,16 @@ where
     S: std::io::Read + std::io::Write,
 {
     drain_bounded(worker_rx, DRAIN_MAX_MESSAGES, DRAIN_MAX_TIME, |message| {
+        // Exec output must still drain so a command admitted on an earlier
+        // full session cannot block on its pipes. Other stale work is dropped.
+        if session.access.is_update_only()
+            && !matches!(
+                message,
+                FromWorker::ExecBytes { .. } | FromWorker::ExecEof { .. }
+            )
+        {
+            return Ok(());
+        }
         match message {
             FromWorker::Send { request_id, frame } => {
                 // A cancellation removes the live handle before acknowledging
@@ -588,6 +590,74 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_only_sessions_neither_start_telemetry_nor_send_queued_inventory() {
+        super::super::session::test_support::with_session(|config, startup, session, rx| {
+            let mut socket = super::super::wire::tests::sink_socket();
+            assert!(handle_text(&mut socket, config, startup, session,
+                include_str!("../../../tests/fixtures/update-channel-v1/server-to-node/hello.ok-update-only.json")).is_ok());
+            assert!(
+                matches!(
+                    rx.recv_timeout(Duration::from_millis(50)),
+                    Err(mpsc::RecvTimeoutError::Timeout)
+                ),
+                "no inventory capture after an update-only hello"
+            );
+            session.sync_telemetry();
+            assert!(
+                session.telemetry.is_none(),
+                "no sampling thread or metric commands"
+            );
+            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/relay-4.0/frames/node-to-server");
+            for name in [
+                "runtime.inventory.json",
+                "node.info.json",
+                "node.metrics.json",
+                "runtime.load.json",
+            ] {
+                let text = std::fs::read_to_string(root.join(name)).expect("fixture");
+                session
+                    .worker_tx
+                    .send(FromWorker::Telemetry(text))
+                    .expect("queued");
+            }
+            assert!(drain_worker_output(&mut socket, rx, session).is_ok());
+            // Both sets can have accumulated before the restricted hello.
+            for target in [&mut session.held, &mut *session.deferred] {
+                target.push(crate::relay::sessions::OutboundFrame::Control(
+                    NodeFrame::ExecRejected {
+                        command_id: "old-command".into(),
+                        reason: "old-result".into(),
+                    },
+                ));
+            }
+            let held = std::mem::take(&mut session.held);
+            let pending = std::mem::take(session.deferred);
+            assert!(emit(&mut socket, session, FrameClass::SessionScoped, held).is_ok());
+            assert!(emit(&mut socket, session, FrameClass::Command, pending).is_ok());
+            assert!(socket.get_ref().written.is_empty());
+            assert!(
+                emit(
+                    &mut socket,
+                    session,
+                    FrameClass::Periodic,
+                    vec![crate::relay::sessions::OutboundFrame::Control(
+                        NodeFrame::Heartbeat {
+                            id: "heartbeat-1".into(),
+                            sent_at: None,
+                        }
+                    )]
+                )
+                .is_ok()
+            );
+            assert!(
+                !socket.get_ref().written.is_empty(),
+                "heartbeats still go out"
+            );
+        });
+    }
 
     #[test]
     fn hello_ok_deadline_expires_after_hello_and_is_disabled_when_registered() {

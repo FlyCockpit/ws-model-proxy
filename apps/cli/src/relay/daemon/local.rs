@@ -154,9 +154,16 @@ pub(super) fn local_changes(
     startup: &TerminalStartup,
     node_slug: &str,
     connection: &str,
+    update_server_version: Option<&str>,
     watch: &mut ConfigWatch,
 ) -> Result<Vec<NodeChange>> {
-    let mut changes = answer_control_requests(control, startup, node_slug, connection)?;
+    let mut changes = answer_control_requests(
+        control,
+        startup,
+        node_slug,
+        connection,
+        update_server_version,
+    )?;
     if watch.changed() {
         match reload_config(startup) {
             Ok(found) => changes.extend(found),
@@ -172,12 +179,17 @@ fn status_response<'a>(
     startup: &TerminalStartup,
     node_slug: &'a str,
     connection: &'a str,
+    update_server_version: Option<&'a str>,
 ) -> ControlResponse<'a> {
     ControlResponse {
         ok: true,
         state: "running",
         message: None,
         connection: Some(connection),
+        access: update_server_version.map(|_| "update_only"),
+        server_protocol_version: update_server_version,
+        protocol_version: update_server_version
+            .map(|_| crate::wire::protocol::RELAY_PROTOCOL_VERSION),
         node: Some(node_slug),
         trust: Some(crate::node::trust::word(startup.trust_value())),
     }
@@ -200,6 +212,9 @@ fn simple_response(ok: bool, state: &str, message: Option<&str>) -> ControlRespo
             }
         }),
         connection: None,
+        access: None,
+        server_protocol_version: None,
+        protocol_version: None,
         node: None,
         trust: None,
     }
@@ -211,12 +226,16 @@ fn answer_control_requests(
     startup: &TerminalStartup,
     node_slug: &str,
     connection: &str,
+    update_server_version: Option<&str>,
 ) -> Result<Vec<NodeChange>> {
     let mut changes = Vec::new();
     for pending in control.drain()? {
         match pending.request.command {
             ControlCommand::Status => {
-                let _ = control::respond(pending, &status_response(startup, node_slug, connection));
+                let _ = control::respond(
+                    pending,
+                    &status_response(startup, node_slug, connection, update_server_version),
+                );
             }
             ControlCommand::Reload => {
                 let response = match reload_config(startup) {
@@ -303,6 +322,25 @@ fn answer_control_requests(
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn control_status_carries_update_only_access_and_both_versions() {
+        super::super::session::test_support::with_session(|_, startup, _, _| {
+            let response = status_response(startup, "node-1", "connected", Some("5.0"));
+            let json = serde_json::to_value(response).expect("status JSON");
+            assert_eq!(json["connection"], "connected");
+            assert_eq!(json["access"], "update_only");
+            assert_eq!(json["serverProtocolVersion"], "5.0");
+            assert_eq!(
+                json["protocolVersion"],
+                crate::wire::protocol::RELAY_PROTOCOL_VERSION
+            );
+            let full = serde_json::to_value(status_response(startup, "node-1", "connected", None))
+                .expect("status JSON");
+            assert!(full.get("access").is_none());
+            assert!(full.get("serverProtocolVersion").is_none());
+        });
+    }
 
     #[test]
     fn hot_reload_turns_browser_terminals_off_but_never_on() {

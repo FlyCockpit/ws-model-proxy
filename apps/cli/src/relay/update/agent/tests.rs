@@ -1520,3 +1520,60 @@ fn the_restart_waits_for_the_progress_only_on_a_live_session() {
     );
     assert_eq!(reason_of(&refused), Some(UpdateReason::InProgress));
 }
+
+#[test]
+fn an_update_only_hello_confirms_after_thirty_seconds_without_definitions() {
+    let frame = crate::wire::protocol::parse_server_control(include_str!(
+        "../../../../tests/fixtures/update-channel-v1/server-to-node/hello.ok-update-only.json"
+    ))
+    .expect("update-only hello");
+    let crate::wire::protocol::ServerFrame::HelloOk {
+        access: Some(crate::wire::protocol::frames::HelloAccess::UpdateOnly),
+        definition_sync,
+        ..
+    } = frame
+    else {
+        panic!("update-only hello");
+    };
+    let dir = tempfile::tempdir().expect("dir");
+    let current = state::sample(dir.path(), state::Phase::Swapped);
+    let mut tracker = DaemonUpdate::disconnected_for_test();
+    tracker.tracking = Tracking::AwaitingConfirm(Box::new(current.clone()));
+    let alive = tracker.started + CONFIRM_ALIVE;
+    assert!(!tracker.ready_to_confirm(alive), "hello is required");
+    tracker.on_hello_ok(definition_sync);
+    assert!(!tracker.ready_to_confirm(alive - Duration::from_nanos(1)));
+    assert!(
+        tracker.ready_to_confirm(alive),
+        "no definition sync is required"
+    );
+    tracker.on_session_end();
+    assert!(!tracker.ready_to_confirm(alive));
+    tracker.on_hello_ok(DefinitionSync::Expect);
+    assert!(
+        !tracker.ready_to_confirm(alive),
+        "full sessions still require sync"
+    );
+    tracker.on_definitions_applied();
+    assert!(tracker.ready_to_confirm(alive));
+    // A completed confirmation is still reported on the update-only connection.
+    tracker.on_hello_ok(definition_sync);
+    let confirmed = state::sample(dir.path(), state::Phase::Confirmed);
+    let (tx, rx) = mpsc::channel();
+    tracker.tracking = Tracking::Confirming {
+        awaiting: Box::new(current),
+        rx,
+    };
+    tx.send(Ok(flow::Confirm::Confirmed(Box::new(confirmed))))
+        .expect("confirmation result");
+    let (frames, restart) = tracker.poll(true);
+    assert!(!restart);
+    assert!(matches!(tracker.tracking, Tracking::Idle));
+    assert!(frames.iter().any(|frame| matches!(
+        frame,
+        NodeFrame::AgentUpdateProgress {
+            phase: UpdatePhase::Confirmed,
+            ..
+        }
+    )));
+}

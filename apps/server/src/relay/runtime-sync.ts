@@ -310,9 +310,12 @@ export async function loadNodeDefinitionState(
 
 export type RuntimeSyncRelay = {
   sendToNode(nodeId: string, frame: ServerToNodeControlFrame, guard?: SendGuard): boolean;
-  nodeSession(
-    nodeId: string,
-  ): { userId: string; connectionGeneration: number; trust: NodeTrustWire } | null;
+  nodeSession(nodeId: string): {
+    userId: string;
+    connectionGeneration: number;
+    trust: NodeTrustWire;
+    relayAccess?: "full" | "update_only";
+  } | null;
   getOnlineNodeIds(): string[];
 };
 
@@ -468,7 +471,7 @@ export function createRuntimeSync(
       });
     }
     const session = relay.nodeSession(nodeId);
-    if (session?.trust !== "full") {
+    if (session?.trust !== "full" || session.relayAccess === "update_only") {
       resolveAll(inherited, null);
       return null;
     }

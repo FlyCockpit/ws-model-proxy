@@ -372,6 +372,8 @@ let errors: unknown[][] = [];
 function engine() {
   return new RuntimeLifecycle(
     {
+      relayAccess: (nodeId: string) =>
+        store.nodes.find((node) => node.id === nodeId)?.online ? "full" : null,
       onlineNodeIds: () => store.nodes.filter((node) => node.online).map((node) => node.id),
       nodeSession: () => ({
         userId: "u1",
@@ -1395,6 +1397,7 @@ describe("superseded reservations never outlive the run they protect", () => {
         userId: "u1",
         agent: false,
         now: clock,
+        relayAccess: (id) => (store.nodes.find((node) => node.id === id)?.online ? "full" : null),
       });
       const planned = new PlacementPlanner(context).place({
         runtimeId: "rt-inst",

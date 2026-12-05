@@ -11,12 +11,24 @@ vi.mock("@ws-model-proxy/db/capacity-lock-order", () => ({
   ),
 }));
 
+import { NODE_HEARTBEAT_STALE_MS } from "@ws-model-proxy/api/lib/node-liveness";
+import { nodeUpdateOnly } from "@ws-model-proxy/api/lib/node-update-access";
 import prisma from "@ws-model-proxy/db";
 import { DbNull } from "@ws-model-proxy/db/json-null";
-import { type NodeHelloFacts, registerNodeHello } from "./registration.js";
+import {
+  type NodeHelloFacts,
+  recordRejectedNodeHello,
+  registerNodeHello,
+  writeNodeHeartbeat,
+} from "./registration.js";
 
 const db = vi.mocked(prisma, true);
-const identity = { credentialId: "cred-1", nodeId: "node-1", userId: "owner-1" } as never;
+const identity = {
+  credentialId: "cred-1",
+  nodeId: "node-1",
+  userId: "owner-1",
+  identityPublicKey: "key",
+};
 
 function hello(extra: Partial<NodeHelloFacts> = {}): NodeHelloFacts {
   return {
@@ -80,3 +92,116 @@ describe("registerNodeHello stores the self-update facts", () => {
     });
   });
 });
+
+it.each([false, true])("registration stores durable update-only marker: %s", async (updateOnly) => {
+  await registerNodeHello({ identity, hello: hello(), protocolVersion: "4.0", updateOnly });
+  expect(db.node.update.mock.calls[0]?.[0].data).toMatchObject({
+    protocolVersion: "4.0",
+    rejectedProtocolVersion: updateOnly ? "4.0" : null,
+    rejectedAt: null,
+  });
+});
+
+it("a refused hello always stamps rejectedAt", async () => {
+  await recordRejectedNodeHello(
+    identity,
+    { protocolVersion: "4.0", cliVersion: "1.0.1" },
+    new Date(),
+  );
+  expect(db.node.updateMany.mock.calls[0]?.[0].data).toMatchObject({
+    rejectedProtocolVersion: "4.0",
+    rejectedAt: expect.any(Date),
+  });
+});
+
+it.each([
+  { label: "full", updateOnly: false, heartbeatAge: 0, protectedMarker: false },
+  { label: "live update-only", updateOnly: true, heartbeatAge: 0, protectedMarker: true },
+  {
+    label: "update-only at the stale boundary",
+    updateOnly: true,
+    heartbeatAge: NODE_HEARTBEAT_STALE_MS,
+    protectedMarker: true,
+  },
+  {
+    label: "stale ONLINE update-only",
+    updateOnly: true,
+    heartbeatAge: NODE_HEARTBEAT_STALE_MS + 1,
+    protectedMarker: false,
+  },
+  {
+    label: "update-only before the first heartbeat",
+    updateOnly: true,
+    heartbeatAge: null,
+    protectedMarker: true,
+  },
+])(
+  "a refused duplicate protects only a live access marker: $label",
+  async ({ updateOnly, heartbeatAge, protectedMarker }) => {
+    const now = new Date();
+    const row = {
+      id: identity.nodeId,
+      userId: identity.userId,
+      connection: "ONLINE" as const,
+      connectionGeneration: 4,
+      protocolVersion: "4.0",
+      rejectedProtocolVersion: null as string | null,
+      rejectedAt: null as Date | null,
+      lastHeartbeatAt: now as Date | null,
+    };
+    const matches = (where: unknown): boolean => {
+      if (!where || typeof where !== "object") return true;
+      return Object.entries(where).every(([key, filter]) => {
+        if (key === "AND") return (Array.isArray(filter) ? filter : [filter]).every(matches);
+        if (key === "OR") return (Array.isArray(filter) ? filter : [filter]).some(matches);
+        if (key === "NOT") return !(Array.isArray(filter) ? filter : [filter]).some(matches);
+        const value: unknown = Reflect.get(row, key);
+        if (filter !== null && typeof filter === "object") {
+          if ("equals" in filter)
+            return (
+              value !== null &&
+              value ===
+                (filter.equals === db.node.fields.protocolVersion
+                  ? row.protocolVersion
+                  : filter.equals)
+            );
+          if ("lt" in filter)
+            return value instanceof Date && filter.lt instanceof Date && value < filter.lt;
+          if ("not" in filter) {
+            const other =
+              filter.not === db.node.fields.protocolVersion ? row.protocolVersion : filter.not;
+            return value !== other && (other === null || value !== null);
+          }
+        }
+        return value === filter;
+      });
+    };
+    db.node.update.mockImplementation(((args: { data: object }) => {
+      Object.assign(row, args.data, { connectionGeneration: 4 });
+      return Promise.resolve({ connectionGeneration: 4 });
+    }) as never);
+    db.node.updateMany.mockImplementation(((args: { where?: unknown; data: object }) => {
+      if (!matches(args.where)) return Promise.resolve({ count: 0 });
+      Object.assign(row, args.data);
+      return Promise.resolve({ count: 1 });
+    }) as never);
+    await registerNodeHello({ identity, hello: hello(), protocolVersion: "4.0", updateOnly, now });
+    row.lastHeartbeatAt = heartbeatAge === null ? null : new Date(now.getTime() - heartbeatAge);
+    await recordRejectedNodeHello(identity, { protocolVersion: "3.0", cliVersion: "old" }, now);
+    expect(row.rejectedProtocolVersion).toBe(protectedMarker ? "4.0" : "3.0");
+    expect(row.rejectedAt).toEqual(protectedMarker ? null : now);
+    const heartbeatAt = new Date(now.getTime() + 60_000);
+    await writeNodeHeartbeat(identity.nodeId, 4, heartbeatAt);
+    expect(row.lastHeartbeatAt).toEqual(heartbeatAt);
+    expect(nodeUpdateOnly(row, null, heartbeatAt)).toBe(protectedMarker);
+    // The live update-only session's own heartbeat (fenced by its generation) restores an
+    // overwritten marker; a full session's heartbeat never creates one.
+    const resumedAt = new Date(heartbeatAt.getTime() + 60_000);
+    await writeNodeHeartbeat(identity.nodeId, 4, resumedAt, updateOnly ? "4.0" : null);
+    expect(nodeUpdateOnly(row, null, resumedAt)).toBe(updateOnly);
+    // Another session's generation changes nothing.
+    const before = { ...row };
+    await writeNodeHeartbeat(identity.nodeId, 5, new Date(resumedAt.getTime() + 1), "4.0");
+    expect(row).toEqual(before);
+  },
+);

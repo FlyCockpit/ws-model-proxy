@@ -1,0 +1,9 @@
+{
+  "type": "hello.ok",
+  "id": "h-1",
+  "protocolVersion": "4.0",
+  "nodeId": "nd5q6w7e8r9t0y1u2i3o4p5a6",
+  "definitionSync": "none",
+  "access": "update_only",
+  "serverProtocolVersion": "5.0"
+}

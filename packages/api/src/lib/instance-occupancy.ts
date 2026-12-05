@@ -12,14 +12,17 @@
  *   views): every rank, and the reservation rows of the current plan (`supersededGeneration`
  *   null).
  */
+
 import type { Prisma } from "@ws-model-proxy/db";
 import { effectiveTrust, type NodeTrustColumns } from "../nodes/trust";
 import { physicalLaunch } from "./instance-run";
+import { NODE_UPDATE_ACCESS_SELECT } from "./node-update-access";
 import { type ClaimStateValue, reservationClaim } from "./reservations";
 import { stepIntentSchema } from "./step-intent";
 
 /** What the trust and naming checks read of an occupied node. */
 export const OCCUPANCY_NODE_SELECT = {
+  ...NODE_UPDATE_ACCESS_SELECT,
   id: true,
   userId: true,
   slug: true,
@@ -194,7 +197,7 @@ export async function launchCleanupNodes(
   db: Prisma.TransactionClient,
   userId: string,
   instance: { id: string; Ranks: ReadonlyArray<{ rank: number }> },
-): Promise<OccupiedNode[]> {
+): Promise<OccupiedNode<Prisma.NodeGetPayload<{ select: typeof OCCUPANCY_NODE_SELECT }>>[]> {
   const named = new Map<string, number>();
   for (const rank of instance.Ranks) {
     const stored = await physicalLaunch(db, instance.id, rank.rank);

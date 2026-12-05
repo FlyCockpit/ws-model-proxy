@@ -48,6 +48,7 @@ let store: ReturnType<typeof createAgentUpdateDb>;
 let sent: number;
 let remote: "allowed" | "off";
 let generation: number;
+let relayAccess: "full" | "update_only" | undefined;
 /** Committed STOP writes (the operation, the instance marks). */
 let operations: Row[];
 let marks: Row[];
@@ -74,6 +75,7 @@ const port: AgentUpdatePort = {
   release: async () => RELEASE,
   liveNode: () => ({
     userId: OWNER,
+    relayAccess,
     connectionGeneration: generation,
     trust: "full",
     selfUpdate: { ...SELF_UPDATE, remote } as never,
@@ -160,6 +162,7 @@ beforeEach(() => {
   sent = 0;
   remote = "allowed";
   generation = 1;
+  relayAccess = "full";
   operations = [];
   marks = [];
   dispatched = [];
@@ -318,4 +321,41 @@ describe("a forced update's STOP, through the production stop pipeline", () => {
     expect(store.tables.nodeAgentUpdate).toEqual([]);
     expect(stopped()).toEqual({ operations: 0, marks: 0, dispatched: 0 });
   });
+});
+
+describe("update-only forced STOP safety", () => {
+  it("refuses force up front and leaves instances alone", async () => {
+    relayAccess = "update_only";
+    await expect(client().start({ nodeId: "node-1", force: true })).rejects.toMatchObject({
+      data: { reason: "agent_update_unavailable" },
+      message: expect.stringContaining("wsmp update"),
+    });
+    expect(sent).toBe(0);
+    expect(store.tables.nodeAgentUpdate).toHaveLength(0);
+    expect(stopped()).toEqual({ operations: 0, marks: 0, dispatched: 0 });
+  });
+
+  it.each(["instances", "ownerFence", "capacityFences", "operation"] as const)(
+    "records and dispatches no STOP if full access becomes unconfirmed at %s",
+    async (stage) => {
+      hooks[stage] = () => {
+        relayAccess = undefined;
+      };
+      await client().start({ nodeId: "node-1", force: true });
+      expect(sent).toBe(1);
+      expect(stopped()).toEqual({ operations: 0, marks: 0, dispatched: 0 });
+    },
+  );
+
+  it.each(["instances", "ownerFence", "capacityFences", "operation"] as const)(
+    "records and dispatches no STOP if access becomes update-only at %s",
+    async (stage) => {
+      hooks[stage] = () => {
+        relayAccess = "update_only";
+      };
+      await client().start({ nodeId: "node-1", force: true });
+      expect(sent).toBe(1);
+      expect(stopped()).toEqual({ operations: 0, marks: 0, dispatched: 0 });
+    },
+  );
 });

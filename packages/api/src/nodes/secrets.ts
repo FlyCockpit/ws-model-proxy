@@ -12,6 +12,11 @@ import { nodesContract as c } from "../contracts/nodes";
 import { assertAgentNode, assertAgentScope, callerActor } from "../lib/caller-actor";
 import { nodeIsLive } from "../lib/node-liveness";
 import type { NodeSecretWriteResult } from "../lib/node-relay-services";
+import {
+  NODE_UPDATE_ACCESS_SELECT,
+  nodeUpdateOnly,
+  refuseNodeNeedsUpdate,
+} from "../lib/node-update-access";
 import { notFound, refuseAbout } from "../lib/refuse";
 import { nodeFeaturesSchema } from "../lib/runtime-spec";
 import { isFullControl } from "./trust";
@@ -24,14 +29,15 @@ async function secretTarget(context: SignedInContext, nodeId: string) {
     where: { id: nodeId, userId },
     select: {
       id: true,
-      connection: true,
-      lastHeartbeatAt: true,
+      ...NODE_UPDATE_ACCESS_SELECT,
       trust: true,
       trustChangedAt: true,
       trustLowerRequestedAt: true,
     },
   });
   if (!node) throw notFound("That node does not exist.");
+  if (nodeUpdateOnly(node, context.services?.nodes?.relayAccess?.(node.id)))
+    throw refuseNodeNeedsUpdate(node.id);
   if (!isFullControl(node))
     throw refuseAbout(
       "secret_needs_node",

@@ -18,11 +18,7 @@
  *   owner after it.
  */
 
-import {
-  nodeEnrollRequestSchema,
-  RELAY_PROTOCOL_VERSION,
-  wellKnownWsmpSchema,
-} from "@ws-model-proxy/api/contracts";
+import { nodeEnrollRequestSchema, wellKnownWsmpSchema } from "@ws-model-proxy/api/contracts";
 import {
   exchangeEnrollmentCode,
   findEnrollmentCodeOwner,
@@ -40,6 +36,7 @@ import {
   type RateLimiter,
   refundEnrollmentExchange,
 } from "./rate-limit.js";
+import { currentRelayProtocolVersion } from "./relay/update-channel/current-protocol.js";
 import { SERVER_VERSION } from "./version.js";
 
 /** Where the CLI's source and GitHub Releases live. */
@@ -959,7 +956,7 @@ export function registerNodeHttpRoutes<E extends Env>(
     c.json(
       wellKnownWsmpSchema.parse({
         serverVersion: SERVER_VERSION,
-        protocolVersion: RELAY_PROTOCOL_VERSION,
+        protocolVersion: currentRelayProtocolVersion(),
         origin: canonicalOrigin(),
         installScript: "/install.sh",
         enrollPath: NODE_ENROLL_PATH,

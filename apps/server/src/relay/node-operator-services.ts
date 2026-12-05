@@ -23,6 +23,7 @@ import {
   settleNodeCommand,
 } from "@ws-model-proxy/api/lib/node-command-settle";
 import { liveNodeWhere } from "@ws-model-proxy/api/lib/node-liveness";
+import { refuseNodeNeedsUpdate } from "@ws-model-proxy/api/lib/node-update-access";
 import {
   NODE_COMMAND_MAX_MS,
   NODE_COMMAND_TAIL_MAX_BYTES,
@@ -67,6 +68,7 @@ export type NodeOperatorRelayPort = {
     userId: string;
     connectionGeneration: number;
     trust: NodeTrustWire;
+    relayAccess?: "full" | "update_only";
     /** The node offers browser terminals (its `allowHumanTerminal` switch is on). */
     browserTerminals: boolean;
     /** The shells the node advertised for browser terminals (Windows), default first. */
@@ -171,6 +173,10 @@ export function createNodeOperatorServices(
         reject(new NodeCommandStartError("not_delivered"));
         return;
       }
+      if (session.relayAccess === "update_only") {
+        reject(refuseNodeNeedsUpdate(args.nodeId));
+        return;
+      }
       const { connectionGeneration } = session;
       const timer = setTimeout(() => {
         if (!settleStart(args.commandId)) return;
@@ -221,7 +227,11 @@ export function createNodeOperatorServices(
     });
 
   const pollCommand: NodeOperatorServices["pollCommand"] = (args) =>
-    new Promise((resolve) => {
+    new Promise((resolve, reject) => {
+      if (relay.nodeSession(args.nodeId)?.relayAccess === "update_only") {
+        reject(refuseNodeNeedsUpdate(args.nodeId));
+        return;
+      }
       if (args.cancel) {
         // Recorded before anything else: a node offline now gets the cancel when it is back
         // (`nodeReady`); an online one gets it at once, ahead of the poll below.
@@ -318,6 +328,7 @@ export function createNodeOperatorServices(
     if (!nodeOwnerMatches(session, args.userId, "terminal_ticket")) {
       throw new ORPCError("NOT_FOUND", { message: "That node does not exist." });
     }
+    if (session.relayAccess === "update_only") throw refuseNodeNeedsUpdate(args.nodeId);
     if (session.trust !== "full") {
       throw new ORPCError("FORBIDDEN", {
         message: "Browser terminals need the node at Full control.",

@@ -185,6 +185,8 @@
     "copied": "Copied",
     "status": {
       "online": "Online",
+      "needsUpdate": "Needs update",
+      "updateOnly": "The server was updated. This node runs an older wsmp and can only be updated. Open the node page and choose Update, or run wsmp update on the machine.",
       "offline": "Offline",
       "upgrade": "Needs a newer wsmp"
     },
@@ -622,6 +624,7 @@
       "updateNow": "Stop instances and update now",
       "forceTitle_one": "Stop {{count}} instance on {{slug}} and update now?",
       "forceTitle_other": "Stop {{count}} instances on {{slug}} and update now?",
+      "updateOnlyForceHelp": "This node only accepts updates. Stop the running instances on that machine, or run `wsmp update` there. Then update without force.",
       "forceDescription": "On this node, instances do not survive a wsmp restart. They stop first, the normal way. Start them again afterwards if you need them.",
       "forceStops_one": "This instance stops:",
       "forceStops_other": "These {{count}} instances stop:",

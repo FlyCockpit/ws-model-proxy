@@ -12,7 +12,7 @@ export const RELAY_PROTOCOL_VERSION = "4.0";
 export const wellKnownWsmpSchema = z
   .object({
     serverVersion: z.string(),
-    protocolVersion: z.literal(RELAY_PROTOCOL_VERSION),
+    protocolVersion: z.string().regex(/^\d{1,4}\.\d{1,4}$/),
     /** Canonical public origin (pinned by the node). */
     origin: z.string().url(),
     installScript: z.literal("/install.sh"),

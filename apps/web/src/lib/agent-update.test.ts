@@ -76,6 +76,16 @@ describe("forceOffered", () => {
     expect(forceOffered({ selfUpdate: null, runningInstances: running })).toBe(false);
   });
 
+  it("never offers force over update-only access", () => {
+    expect(
+      forceOffered({
+        relayAccess: "update_only",
+        selfUpdate: { instancesSurvive: false, remote: "allowed" },
+        runningInstances: [{ id: "i" }],
+      }),
+    ).toBe(false);
+  });
+
   it("is never offered on a node whose operator turned remote updates off", () => {
     expect(
       forceOffered({

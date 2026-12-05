@@ -25,7 +25,7 @@ import { orpc } from "@/utils/orpc";
 
 import { AddNodeDialog } from "./add-node-dialog";
 import { FieldError } from "./field-error";
-import { ConnectionBadge, NodeFlags, TrustBadge } from "./node-badges";
+import { ConnectionBadge, NodeFlags, NodeUpdateNotice, TrustBadge } from "./node-badges";
 import type { NodeDetail } from "./node-types";
 import { refusalToastOptions } from "./refusal";
 
@@ -51,6 +51,7 @@ export function NodeDetailHeader({ node, lang }: { node: NodeDetail; lang: strin
 
   return (
     <div className="flex min-w-0 flex-col gap-3">
+      <NodeUpdateNotice node={node} />
       <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 space-y-1">
           <h1 className="flex min-w-0 items-center gap-2 text-2xl font-semibold">

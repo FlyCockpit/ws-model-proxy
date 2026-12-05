@@ -8,7 +8,7 @@ vi.mock("@ws-model-proxy/db", () => ({
 }));
 
 import type { RuntimeSpec } from "./runtime-spec";
-import { syncRuntimeModels, type Tx } from "./runtime-store";
+import { ownedNode, syncRuntimeModels, type Tx } from "./runtime-store";
 
 describe("syncRuntimeModels", () => {
   it("stores a listed model without capabilities as its type, as the node serves it", async () => {
@@ -31,4 +31,16 @@ describe("syncRuntimeModels", () => {
       ["both", ["EMBEDDING", "TEXT_GENERATION"], ["EMBEDDING", "TEXT_GENERATION"]],
     ]);
   });
+});
+
+it("ignores an offline display marker in DB-only ownership checks", async () => {
+  const tx = mockDeep<Tx>();
+  tx.node.findFirst.mockResolvedValue({
+    id: "n",
+    slug: "box",
+    trust: "FULL",
+    trustLowerRequestedAt: null,
+    rejectedProtocolVersion: "4.0",
+  } as never);
+  await expect(ownedNode("u", "n", tx)).resolves.toMatchObject({ id: "n" });
 });

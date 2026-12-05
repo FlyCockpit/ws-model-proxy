@@ -790,12 +790,7 @@ impl DaemonUpdate {
             self.tracking = next;
         }
         let confirmed = self.poll_confirm();
-        if !confirmed
-            && matches!(self.tracking, Tracking::AwaitingConfirm(_))
-            && matches!(self.connection, Connection::Registered { synced: true, .. })
-            && self.started.elapsed() >= CONFIRM_ALIVE
-            && self.confirm_retry.ready(Instant::now())
-        {
+        if !confirmed && self.ready_to_confirm(Instant::now()) {
             self.confirm_now();
         }
         let frames = match self.connection {
@@ -810,6 +805,25 @@ impl DaemonUpdate {
             matches!(self.tracking, Tracking::Restarting)
                 && (self.outbox.is_empty() || !registered),
         )
+    }
+
+    fn ready_to_confirm(&self, now: Instant) -> bool {
+        matches!(self.tracking, Tracking::AwaitingConfirm(_))
+            && matches!(self.connection, Connection::Registered { synced: true })
+            && now.saturating_duration_since(self.started) >= CONFIRM_ALIVE
+            && self.confirm_retry.ready(now)
+    }
+
+    #[cfg(test)]
+    pub(in crate::relay) fn disconnected_for_test() -> Self {
+        Self {
+            started: Instant::now(),
+            tracking: Tracking::Idle,
+            connection: Connection::Disconnected,
+            outbox: Vec::new(),
+            current_id: None,
+            confirm_retry: ConfirmRetry::default(),
+        }
     }
 
     fn apply_start_result(&mut self, result: Result<OnStart>) {

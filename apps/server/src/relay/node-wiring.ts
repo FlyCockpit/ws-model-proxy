@@ -15,19 +15,30 @@ import { relaySessionManager } from "./session-manager.js";
 import { terminalTicketStore } from "./terminal-tickets.js";
 
 const relay = {
+  relayAccess: relaySessionManager.relayAccess.bind(relaySessionManager),
   sendToNode: relaySessionManager.sendToNode.bind(relaySessionManager),
   nodeSession: relaySessionManager.nodeSession.bind(relaySessionManager),
 };
 
-const runtimeSync = createRuntimeSync({
+// Work consumers must never treat an update-only socket as an available node.
+const workRelay = {
   ...relay,
+  nodeSession: (nodeId: string) => {
+    const session = relay.nodeSession(nodeId);
+    return session?.relayAccess === "update_only" ? null : session;
+  },
+};
+
+const runtimeSync = createRuntimeSync({
+  ...workRelay,
   getOnlineNodeIds: () => relaySessionManager.getOnlineNodeIds(),
 });
 
 /** Steps, dispatch, results, restarts and health of runtime instances. */
 export const runtimeLifecycle = new RuntimeLifecycle(
   {
-    ...relay,
+    ...workRelay,
+    relayAccess: relay.relayAccess,
     onlineNodeIds: () => relaySessionManager.getOnlineNodeIds(),
     operatorRoom: (nodeId) => relaySessionManager.operatorRoom(nodeId),
     closeOperatorStep: (stepId, options) => relaySessionManager.closeOperatorStep(stepId, options),

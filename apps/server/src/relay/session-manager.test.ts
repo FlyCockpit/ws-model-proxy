@@ -1,3 +1,26 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { helloCoreSchema } from "./update-channel/v1.js";
+
+const protocol = vi.hoisted(() => ({ version: "4.0", requireFutureHello: false }));
+vi.mock("./update-channel/current-protocol.js", () => ({
+  currentRelayProtocolVersion: () => protocol.version,
+  currentRelaySubprotocol: () => `ws-model-proxy.relay.v${protocol.version.split(".")[0]}`,
+}));
+
+vi.mock("./frames.js", async (importOriginal) => {
+  const current = await importOriginal<typeof import("./frames.js")>();
+  return {
+    ...current,
+    serverToNodeControlFrameSchema: current.serverToNodeControlFrameSchema.refine(
+      (frame) =>
+        !protocol.requireFutureHello ||
+        !["hello.ok", "hello.challenge", "protocol.error"].includes(frame.type) ||
+        "futureRequired" in frame,
+      "Future current hello.ok requires a field absent from v1.",
+    ),
+  };
+});
+
 import type { MockInstance } from "vitest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { generateTestHelloIdentity } from "./hello-identity.js";
@@ -145,6 +168,7 @@ const TERMINAL_KEY = (() => {
 let generation = 0;
 
 class FakeSocket {
+  protocol = "ws-model-proxy.relay.v4";
   readyState = 1;
   bufferedAmount = 0;
   sends: Array<string | ArrayBuffer> = [];
@@ -256,6 +280,8 @@ describe("RelaySessionManager (relay 4.0)", () => {
   };
 
   beforeEach(() => {
+    protocol.version = "4.0";
+    protocol.requireFutureHello = false;
     vi.clearAllMocks();
     manager = new RelaySessionManager();
     db.$transaction.mockImplementation(async (callback: (tx: typeof db) => unknown) =>
@@ -288,6 +314,498 @@ describe("RelaySessionManager (relay 4.0)", () => {
     return socket;
   }
 
+  function fixtureHello(socket: FakeSocket, override: Record<string, unknown> = {}) {
+    const fixture = helloCoreSchema.parse(
+      JSON.parse(
+        readFileSync(
+          new URL(
+            "../../../cli/tests/fixtures/update-channel-v1/node-to-server/hello-self-update.json",
+            import.meta.url,
+          ),
+          "utf8",
+        ),
+      ),
+    );
+    return JSON.stringify({
+      ...fixture,
+      node: {
+        ...fixture.node,
+        slug: "box",
+        identityPublicKey: testIdentity.publicKey,
+        identitySignature: testIdentity.sign(challenge(socket), "box", ORIGIN),
+        terminalIdentity: undefined,
+      },
+      ...override,
+    });
+  }
+
+  it.each(["4.1", "5.0"])(
+    "keeps full access for a current %s node when the release reader advances",
+    async (version) => {
+      protocol.version = version;
+      const socket = new FakeSocket();
+      socket.protocol = `ws-model-proxy.relay.v${version.split(".")[0]}`;
+      manager.acceptAuthenticatedSocket({ socket, identity });
+      const frame = JSON.parse(hello(socket)) as Record<string, unknown>;
+      await manager.handleTextFrame(socket, JSON.stringify({ ...frame, protocolVersion: version }));
+      expect(socket.last("hello.ok")).toMatchObject({ protocolVersion: version });
+      expect(socket.last("hello.ok")).not.toHaveProperty("access");
+      expect(manager.nodeSession("node-1")?.relayAccess).toBe("full");
+      expect(manager.getOnlineNodeIds()).toEqual(["node-1"]);
+    },
+  );
+
+  it.each([
+    ["5.0", "4.0", "5.0", "upgrade_server"],
+    ["5.0", "5.0", "4.0", "upgrade_cli"],
+    ["6.0", "4.0", "5.0", "upgrade_server"],
+  ])("binds hello %s / accepted %s / claimed %s", async (server, accepted, claimed, code) => {
+    protocol.version = server;
+    const socket = new FakeSocket();
+    socket.protocol = `ws-model-proxy.relay.v${accepted.split(".")[0]}`;
+    manager.acceptAuthenticatedSocket({ socket, identity });
+    const frame = JSON.parse(hello(socket)) as Record<string, unknown>;
+    await manager.handleTextFrame(socket, JSON.stringify({ ...frame, protocolVersion: claimed }));
+    expect(socket.last("protocol.error")).toMatchObject({ code });
+    expect(socket.last("hello.ok")).toBeUndefined();
+    expect(manager.relayAccess("node-1")).toBeNull();
+    expect(db.node.update).not.toHaveBeenCalled();
+  });
+
+  it("blocks placement and STOP while an update-only registration waits for trust sync", async () => {
+    const { createNodeRelayServices } = await import("./node-services.js");
+    const { placementNodeOf } = await import("../../../../packages/api/src/lib/placement-load");
+    const { stopInstancesOnNode } = await import(
+      "../../../../packages/api/src/routers/runtime-lifecycle"
+    );
+    protocol.version = "5.0";
+    const socket = new FakeSocket();
+    manager.acceptAuthenticatedSocket({ socket, identity });
+    let resume: () => void = () => undefined;
+    let reached: () => void = () => undefined;
+    const paused = new Promise<void>((resolve) => {
+      reached = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const findUnique = stored.findUnique;
+    db.node.findUnique.mockImplementation(async (args: Parameters<typeof findUnique>[0]) => {
+      if (manager.relayAccess("node-1") !== null) {
+        reached();
+        await gate;
+      }
+      return findUnique(args);
+    });
+    const registering = manager.handleTextFrame(socket, fixtureHello(socket));
+    await paused;
+    try {
+      expect(stored.rows.get("node-1")?.connection).toBe("ONLINE");
+      expect(socket.last("hello.ok")).toBeUndefined();
+      expect(manager.nodeSession("node-1")).toBeNull();
+      const { services } = createNodeRelayServices({
+        relayAccess: manager.relayAccess.bind(manager),
+        nodeSession: manager.nodeSession.bind(manager),
+        sendToNode: manager.sendToNode.bind(manager),
+        requestTrustLower: manager.requestTrustLower.bind(manager),
+        closeSessionsForNodes: manager.closeSessionsForNodes.bind(manager),
+      });
+      expect(services.relayAccess?.("node-1")).toBe("update_only");
+      const row = {
+        id: "node-1",
+        slug: "box",
+        connection: "ONLINE" as const,
+        protocolVersion: "4.0",
+        rejectedProtocolVersion: "4.0",
+        rejectedAt: null,
+        trust: "FULL" as const,
+        trustChangedAt: null,
+        trustLowerRequestedAt: null,
+        labels: [],
+        holdAt: null,
+        portStart: 30000,
+        portEnd: 30999,
+        heldDefinitions: [],
+        frozenFabrics: [],
+        fabricsHash: null,
+        heldFabricsHash: null,
+        declaredResources: null,
+        nodeInfo: null,
+        features: STATE_FEATURES,
+        nodeMetrics: null,
+        nodeMetricsAt: null,
+      };
+      const placement = placementNodeOf(
+        row,
+        new Date(),
+        new Set(),
+        services.relayAccess?.("node-1"),
+      );
+      expect(placement.needsUpdate).toBe(true);
+      db.runtimeInstance.findMany.mockResolvedValue([
+        {
+          id: "inst-1",
+          Ranks: [{ claim: "HELD", Node: { id: "node-1", connection: "ONLINE" } }],
+          Reservations: [],
+        },
+      ]);
+      await expect(
+        stopInstancesOnNode(
+          {
+            auth: {
+              kind: "cookie_session",
+              userId: "user-1",
+              sessionId: "session",
+              csrfVerified: true,
+            },
+            session: { user: { id: "user-1" }, session: {} } as never,
+            services: { nodes: services },
+          },
+          "user-1",
+          "node-1",
+        ),
+      ).rejects.toMatchObject({ data: { reason: "upgrade_wsmp" } });
+    } finally {
+      resume();
+      await registering;
+    }
+    expect(manager.relayAccess("node-1")).toBe("update_only");
+    await manager.removeSession(socket);
+    expect(manager.relayAccess("node-1")).toBeNull();
+  });
+
+  it("encodes v1 hello and update independently of a changed current 5.0 schema", async () => {
+    protocol.version = "5.0";
+    protocol.requireFutureHello = true;
+    const socket = new FakeSocket();
+    manager.acceptAuthenticatedSocket({ socket, identity });
+    await manager.handleTextFrame(socket, fixtureHello(socket));
+    expect(socket.last("hello.ok")).toMatchObject({
+      access: "update_only",
+      protocolVersion: "4.0",
+      serverProtocolVersion: "5.0",
+    });
+    const frame = JSON.parse(
+      readFileSync(
+        new URL(
+          "../../../cli/tests/fixtures/update-channel-v1/server-to-node/agent.update.json",
+          import.meta.url,
+        ),
+        "utf8",
+      ),
+    );
+    expect(manager.sendToNode("node-1", frame)).toBe(true);
+    expect(socket.last("agent.update")).toEqual(frame);
+  });
+
+  it("preserves non-core declarations and inventory on update-only hello and state", async () => {
+    const socket = new FakeSocket();
+    manager.acceptAuthenticatedSocket({ socket, identity });
+    await manager.handleTextFrame(socket, hello(socket));
+    const row = stored.rows.get("node-1");
+    if (!row) throw new Error("missing node");
+    const retained = {
+      features: {
+        ...STATE_FEATURES,
+        runtimeHosts: ["10.0.0.1"],
+        secrets: [{ name: "WSMP_SECRET_KEEP", updatedAt: "2026-10-01T00:00:00Z" }],
+        future: { keep: true },
+      },
+      environment: { wsl: true },
+      heldDefinitions: [{ versionId: "kept" }],
+      heldMetricCommandsHash: "metrics",
+      heldFabricsHash: "fabrics",
+      detectedServers: [{ name: "inventory" }],
+    };
+    Object.assign(row, retained);
+    protocol.version = "5.0";
+    const old = new FakeSocket();
+    manager.acceptAuthenticatedSocket({ socket: old, identity });
+    await manager.handleTextFrame(old, fixtureHello(old));
+    expect(row).toMatchObject(retained);
+    await manager.handleTextFrame(
+      old,
+      JSON.stringify({
+        type: "node.state",
+        trust: { value: "full", frozen: false },
+        features: { selfUpdate: { ...SELF_UPDATE, remote: "off" } },
+      }),
+    );
+    expect(row).toMatchObject({
+      ...retained,
+      features: { ...retained.features, selfUpdate: { ...SELF_UPDATE, remote: "off" } },
+    });
+    protocol.version = "4.0";
+    protocol.requireFutureHello = false;
+    const full = new FakeSocket();
+    manager.acceptAuthenticatedSocket({ socket: full, identity });
+    await manager.handleTextFrame(full, hello(full));
+    expect(manager.nodeSession("node-1")?.relayAccess).toBe("full");
+  });
+
+  it.each(["04.0", "4.00"])("refuses noncanonical %s through upgrade_cli", async (version) => {
+    const socket = new FakeSocket();
+    manager.acceptAuthenticatedSocket({ socket, identity });
+    const frame = JSON.parse(hello(socket));
+    await manager.handleTextFrame(socket, JSON.stringify({ ...frame, protocolVersion: version }));
+    expect(socket.last("protocol.error")).toMatchObject({ code: "upgrade_cli" });
+    expect(manager.nodeSession("node-1")).toBeNull();
+  });
+
+  it("keeps full access after a refused duplicate writes a display marker", async () => {
+    const full = new FakeSocket();
+    manager.acceptAuthenticatedSocket({ socket: full, identity });
+    await manager.handleTextFrame(full, hello(full));
+    const duplicate = new FakeSocket();
+    manager.acceptAuthenticatedSocket({ socket: duplicate, identity });
+    const frame = JSON.parse(hello(duplicate));
+    await manager.handleTextFrame(duplicate, JSON.stringify({ ...frame, protocolVersion: "3.0" }));
+    expect(duplicate.last("protocol.error")).toMatchObject({ code: "upgrade_cli" });
+    expect(stored.rows.get("node-1")?.rejectedProtocolVersion).toBe("3.0");
+    expect(manager.nodeSession("node-1")?.relayAccess).toBe("full");
+    expect(manager.getOnlineNodeIds()).toEqual(["node-1"]);
+    expect(manager.sendToNode("node-1", { type: "runtime.detect", id: "still-working" })).toBe(
+      true,
+    );
+  });
+
+  it("silently drops every non-channel inbound frame, including future types and binary", async () => {
+    protocol.version = "5.0";
+    const socket = new FakeSocket();
+    manager.acceptAuthenticatedSocket({ socket, identity });
+    const route = vi.fn();
+    const ready = vi.fn();
+    const definitionSync = vi.fn(async () => "expect" as const);
+    manager.setNodeFrameHandlers({
+      "runtime.detected": route,
+      "runtime.job.result": route,
+      nodeReady: ready,
+      trustRaised: ready,
+      definitionSync,
+    });
+    await manager.handleTextFrame(
+      socket,
+      fixtureHello(socket, { obsolete: "ignored", definitions: "ignored" }),
+    );
+    expect(ready).not.toHaveBeenCalled();
+    expect(definitionSync).not.toHaveBeenCalled();
+    db.node.updateMany.mockClear();
+    const before = socket.sends.length;
+    const root = new URL(
+      "../../../cli/tests/fixtures/relay-4.0/frames/node-to-server/",
+      import.meta.url,
+    );
+    for (const file of readdirSync(root)) {
+      const frame = JSON.parse(readFileSync(new URL(file, root), "utf8")) as { type: string };
+      if (!["hello", "heartbeat", "node.state", "agent.update.progress"].includes(frame.type))
+        await manager.handleTextFrame(socket, JSON.stringify(frame));
+    }
+    await manager.handleTextFrame(
+      socket,
+      JSON.stringify({ type: "future.frame", inventory: "never stored" }),
+    );
+    await manager.handleTextFrame(socket, fixtureHello(socket));
+    manager.handleBinaryFrame(socket, new Uint8Array([0, 0, 0, 0]).buffer);
+    expect(socket.closes).toEqual([]);
+    expect(socket.sends).toHaveLength(before);
+    expect(route).not.toHaveBeenCalled();
+    expect(db.node.updateMany).not.toHaveBeenCalled();
+    expect(manager.getOnlineNodeIds()).toEqual([]);
+    expect(manager.getLiveNodeTelemetry(["node-1"]).size).toBe(0);
+    expect(manager.nodeSession("node-1")).toMatchObject({
+      relayAccess: "update_only",
+      selfUpdate: SELF_UPDATE,
+      browserTerminals: false,
+      operatorTerminals: false,
+    });
+    await manager.handleTextFrame(socket, heartbeat());
+    expect(socket.last("heartbeat.pong")).toBeDefined();
+    // The update-only session's heartbeat re-stamps its durable marker (fenced by generation).
+    expect(db.node.updateMany).toHaveBeenLastCalledWith({
+      where: expect.objectContaining({ id: "node-1", connection: "ONLINE" }),
+      data: expect.objectContaining({ rejectedProtocolVersion: "4.0", rejectedAt: null }),
+    });
+  });
+
+  it("refuses every outbound non-channel frame at sendToNode and the direct relay path", async () => {
+    protocol.version = "4.1";
+    const socket = new FakeSocket();
+    manager.acceptAuthenticatedSocket({ socket, identity });
+    await manager.handleTextFrame(socket, fixtureHello(socket));
+    const { serverToNodeControlFrameSchema } = await import("./frames.js");
+    const root = new URL(
+      "../../../cli/tests/fixtures/relay-4.0/frames/server-to-node/",
+      import.meta.url,
+    );
+    const before = socket.sends.length;
+    for (const file of readdirSync(root)) {
+      const candidate = JSON.parse(readFileSync(new URL(file, root), "utf8")) as { type: string };
+      if (
+        ![
+          "hello.challenge",
+          "hello.ok",
+          "protocol.error",
+          "heartbeat.pong",
+          "trust.lower",
+          "agent.update",
+          "agent.update.ack",
+        ].includes(candidate.type)
+      ) {
+        const frame = serverToNodeControlFrameSchema.parse(candidate);
+        expect(manager.sendToNode("node-1", frame), frame.type).toBe(false);
+      }
+    }
+    expect(() =>
+      manager.sendRelayRequest({
+        nodeId: "node-1",
+        handle: "model",
+        requestId: "r",
+        family: "chat.completions",
+        method: "POST",
+        path: "/v1/chat/completions",
+        headers: {},
+        timeoutMs: 1000,
+      }),
+    ).toThrow("needs an update");
+    const speech = JSON.parse(
+      readFileSync(
+        new URL("../../../cli/tests/fixtures/relay-4.0/stt/stt-frames.json", import.meta.url),
+        "utf8",
+      ),
+    ) as { frames: { openVllm: string } };
+    expect(
+      manager.sendToNode(
+        "node-1",
+        serverToNodeControlFrameSchema.parse(JSON.parse(speech.frames.openVllm)),
+      ),
+    ).toBe(false);
+    const opId = Buffer.alloc(16, 4).toString("base64url");
+    const tracked = {
+      opId,
+      nodeId: "node-1",
+      userId: "user-1",
+      op: "read" as const,
+      markResult: vi.fn(),
+      markData: vi.fn(),
+      markRejected: vi.fn(),
+      markMalformed: vi.fn(),
+      markLost: vi.fn(),
+    };
+    expect(
+      manager.dispatchFileOp(tracked, {
+        type: "file.op",
+        opId,
+        op: "read",
+        args: { path: "/home/me/a" },
+      }),
+    ).toBe(false);
+    expect(socket.sends).toHaveLength(before);
+  });
+
+  it("keeps the owner, generation, Full control and remote-update gates in update-only mode", async () => {
+    protocol.version = "5.0";
+    const socket = new FakeSocket();
+    manager.acceptAuthenticatedSocket({ socket, identity });
+    await manager.handleTextFrame(socket, fixtureHello(socket));
+    const { createAgentUpdates } = await import("./agent-updates.js");
+    const { agentUpdateFrameSchema } = await import("./update-channel/v1.js");
+    const updates = createAgentUpdates(manager);
+    const frame = agentUpdateFrameSchema.parse(
+      JSON.parse(
+        readFileSync(
+          new URL(
+            "../../../cli/tests/fixtures/update-channel-v1/server-to-node/agent.update.json",
+            import.meta.url,
+          ),
+          "utf8",
+        ),
+      ),
+    );
+    const guard = {
+      userId: "user-1",
+      connectionGeneration: manager.nodeSession("node-1")?.connectionGeneration ?? 0,
+    };
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    expect(updates.port.send("node-1", frame, { ...guard, userId: "another-owner" })).toBe(false);
+    warn.mockRestore();
+    expect(
+      updates.port.send("node-1", frame, {
+        ...guard,
+        connectionGeneration: guard.connectionGeneration + 1,
+      }),
+    ).toBe(false);
+    expect(updates.port.send("node-1", frame, guard)).toBe(true);
+    await manager.handleTextFrame(
+      socket,
+      JSON.stringify({
+        type: "node.state",
+        trust: { value: "full", frozen: false },
+        features: { selfUpdate: { ...SELF_UPDATE, remote: "off" } },
+      }),
+    );
+    expect(updates.port.send("node-1", frame, guard)).toBe(false);
+    await manager.handleTextFrame(
+      socket,
+      JSON.stringify({
+        type: "node.state",
+        trust: { value: "full", frozen: false },
+        features: { selfUpdate: SELF_UPDATE },
+      }),
+    );
+    await lowerTrust();
+    expect(updates.port.send("node-1", frame, guard)).toBe(false);
+    await updates.stop();
+  });
+
+  it("keeps trust lowering and self-update state while ignoring other node.state features", async () => {
+    protocol.version = "5.0";
+    const socket = new FakeSocket();
+    manager.acceptAuthenticatedSocket({ socket, identity });
+    await manager.handleTextFrame(socket, fixtureHello(socket));
+    await lowerTrust();
+    expect(socket.last("trust.lower")).toBeDefined();
+    await manager.handleTextFrame(
+      socket,
+      JSON.stringify({
+        type: "node.state",
+        trust: { value: "relay", frozen: true },
+        features: {
+          selfUpdate: { ...SELF_UPDATE, remote: "off" },
+          terminals: "ignored",
+          secrets: "ignored",
+        },
+      }),
+    );
+    expect(manager.nodeSession("node-1")).toMatchObject({
+      trust: "relay",
+      selfUpdate: { remote: "off" },
+      browserTerminals: false,
+    });
+    expect(stored.rows.get("node-1")?.features).toMatchObject({
+      selfUpdate: { remote: "off" },
+    });
+  });
+
+  it.each(["signature", "binding", "revoked"])(
+    "keeps the %s authentication check for update-only hello",
+    async (failure) => {
+      protocol.version = "5.0";
+      const socket = new FakeSocket();
+      manager.acceptAuthenticatedSocket({ socket, identity });
+      const frame = JSON.parse(fixtureHello(socket));
+      if (failure === "signature") frame.node.identitySignature = "A".repeat(86);
+      if (failure === "binding")
+        db.nodeCredential.findUnique.mockResolvedValue(
+          credentialRow({ Node: { id: "another-node", userId: "user-1", slug: "box" } }),
+        );
+      if (failure === "revoked")
+        db.nodeCredential.findUnique.mockResolvedValue(credentialRow({ revokedAt: new Date() }));
+      await manager.handleTextFrame(socket, JSON.stringify(frame));
+      expect(socket.last("hello.ok")).toBeUndefined();
+      expect(socket.closes.length).toBeGreaterThan(0);
+    },
+  );
+
   describe("agent.update and a successor hello (F-FA-1, P5)", () => {
     /** The update rows `startAgentUpdate` writes, in memory (Prisma stays mocked). */
     function updateRows() {
@@ -308,17 +826,33 @@ describe("RelaySessionManager (relay 4.0)", () => {
           for (const row of gone) rows.splice(rows.indexOf(row), 1);
           return { count: gone.length };
         }),
-        updateMany: vi.fn(async () => ({ count: 0 })),
+        updateMany: vi.fn(
+          async ({
+            where,
+            data,
+          }: {
+            where: Record<string, unknown>;
+            data: Record<string, unknown>;
+          }) => {
+            const found = matching(where);
+            for (const row of found) Object.assign(row, data);
+            return { count: found.length };
+          },
+        ),
       });
       return rows;
     }
 
-    async function setUp() {
+    async function setUp(frozen = false) {
       const { startAgentUpdate } = await import("@ws-model-proxy/api/lib/agent-updates");
       const { createAgentUpdates } = await import("./agent-updates.js");
       const updates = createAgentUpdates(manager);
       const rows = updateRows();
-      const first = await connect();
+      const first = frozen ? new FakeSocket() : await connect();
+      if (frozen) {
+        manager.acceptAuthenticatedSocket({ socket: first, identity });
+        await manager.handleTextFrame(first, fixtureHello(first));
+      }
       Object.assign(stored.rows.get("node-1") ?? {}, {
         agentUpdatePolicy: "ALLOWED",
         cliVersion: "0.4.0",
@@ -382,6 +916,40 @@ describe("RelaySessionManager (relay 4.0)", () => {
       };
       return { updates, rows, first, start, successor };
     }
+
+    it.each(["4.1", "5.0"])(
+      "updates a frozen 4.0 node through confirmed against relay %s",
+      async (version) => {
+        protocol.version = version;
+        const { updates, rows, first, start } = await setUp(true);
+        manager.setNodeFrameHandlers(updates.handlers);
+        expect(first.last("hello.ok")).toMatchObject({
+          access: "update_only",
+          serverProtocolVersion: version,
+          protocolVersion: "4.0",
+          definitionSync: "none",
+        });
+        const started = await start();
+        expect(started).toMatchObject({ kind: "started" });
+        const updateId = String(first.last("agent.update")?.updateId);
+        for (const phase of ["downloading", "verifying", "armed", "swapped", "restarting"]) {
+          await manager.handleTextFrame(
+            first,
+            JSON.stringify({ type: "agent.update.progress", updateId, phase }),
+          );
+        }
+        const successor = new FakeSocket();
+        manager.acceptAuthenticatedSocket({ socket: successor, identity });
+        await manager.handleTextFrame(successor, fixtureHello(successor));
+        await manager.handleTextFrame(
+          successor,
+          JSON.stringify({ type: "agent.update.progress", updateId, phase: "confirmed" }),
+        );
+        expect(rows[0]).toMatchObject({ phase: "CONFIRMED" });
+        expect(successor.last("agent.update.ack")).toMatchObject({ updateId });
+        await updates.stop();
+      },
+    );
 
     it("P5: a successor hello that committed its generation refuses agent.update on the previous socket", async () => {
       const { updates, rows, first, start, successor } = await setUp();
@@ -920,6 +1488,7 @@ describe("RelaySessionManager (relay 4.0)", () => {
     await connect();
     const session = manager.nodeSession("node-1");
     expect(session).toEqual({
+      relayAccess: "full",
       userId: "user-1",
       connectionGeneration: generation,
       trust: "full",

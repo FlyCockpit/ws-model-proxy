@@ -35,6 +35,7 @@ import {
   untouchedNodeIds,
 } from "../lib/agent-updates";
 import { liveConnection } from "../lib/node-liveness";
+import { NODE_UPDATE_ACCESS_SELECT, nodeUpdateOnly } from "../lib/node-update-access";
 import { isUniqueViolation, notFound, refuse, refuseAbout } from "../lib/refuse";
 import { stopInstancesOnNode } from "../routers/runtime-lifecycle";
 import { effectiveTrust } from "./trust";
@@ -180,7 +181,7 @@ function toBatchView(row: BatchRow): BatchView {
 async function loadOverview(userId: string, port: AgentUpdatePort, now: Date) {
   const nodes = await prisma.node.findMany({
     where: { userId },
-    select: { ...AGENT_UPDATE_NODE_SELECT, lastHeartbeatAt: true },
+    select: { ...AGENT_UPDATE_NODE_SELECT, ...NODE_UPDATE_ACCESS_SELECT },
     orderBy: { slug: "asc" },
   });
   const ids = nodes.map((node) => node.id);
@@ -245,6 +246,9 @@ async function loadOverview(userId: string, port: AgentUpdatePort, now: Date) {
     });
     return {
       nodeId: node.id,
+      relayAccess: nodeUpdateOnly(node, port.liveNode(node.id)?.relayAccess, now)
+        ? "update_only"
+        : "full",
       slug: node.slug,
       connection: liveConnection(node, now),
       trust: effectiveTrust(node),
@@ -337,7 +341,11 @@ export const agentUpdateProcedures = {
     // decided inside the stop's own transaction under the node's update-authority lock, before
     // it records anything and again before it commits (a node that opted out, was lowered or
     // turned off since refuses the update; its instances keep running).
-    if (input.force && port.liveNode(input.nodeId)?.selfUpdate?.instancesSurvive === false) {
+    if (
+      input.force &&
+      port.liveNode(input.nodeId)?.relayAccess === "full" &&
+      port.liveNode(input.nodeId)?.selfUpdate?.instancesSurvive === false
+    ) {
       const forced = {
         userId,
         nodeId: input.nodeId,

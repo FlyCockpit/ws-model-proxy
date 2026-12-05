@@ -3,6 +3,15 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Restricted access offered by a newer relay. Absence means full access.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HelloAccess {
+    /// Unknown restrictions also deny non-update work.
+    #[serde(other)]
+    UpdateOnly,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TerminalIdentity {

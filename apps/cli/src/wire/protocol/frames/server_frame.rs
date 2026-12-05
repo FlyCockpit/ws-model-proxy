@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use crate::wire::protocol::runtime_spec::NODE_METRIC_COMMANDS_MAX_BYTES;
 
-use super::hello::{DefinitionSync, ProtocolErrorCode, TerminalIdentity};
+use super::hello::{DefinitionSync, HelloAccess, ProtocolErrorCode, TerminalIdentity};
 use super::relay::{FileOpKind, HttpMethod, RelayFailure, RequestFamily, SttAdapter, SttConfig};
 use super::rules::{
     DEFINE_CHUNK_MAX_VERSIONS, FrameRuleError, canonical_len, is_op_id_shaped, is_release_version,
@@ -30,6 +30,10 @@ pub enum ServerFrame {
         protocol_version: String,
         node_id: String,
         definition_sync: DefinitionSync,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        access: Option<HelloAccess>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        server_protocol_version: Option<String>,
     },
     #[serde(rename = "protocol.error")]
     ProtocolError {
@@ -258,6 +262,25 @@ impl ServerFrame {
     /// Cross-field rules serde cannot express.
     pub fn validate(&self) -> Result<(), FrameRuleError> {
         match self {
+            Self::HelloOk {
+                access,
+                server_protocol_version,
+                definition_sync,
+                ..
+            } => {
+                rule(
+                    access.is_some() == server_protocol_version.is_some(),
+                    "update-only access and serverProtocolVersion must appear together",
+                )?;
+                rule(
+                    access.is_none()
+                        || (*definition_sync == DefinitionSync::None
+                            && server_protocol_version
+                                .as_ref()
+                                .is_some_and(|v| !v.trim().is_empty())),
+                    "update-only access requires definitionSync none and a server relay version",
+                )
+            }
             Self::AgentUpdateAck { update_id } => rule(
                 is_op_id_shaped(update_id),
                 "an update id is 22 base64url characters",

@@ -12,6 +12,7 @@ import type {
   NodeRelayServices,
   NodeSecretWriteResult,
 } from "@ws-model-proxy/api/lib/node-relay-services";
+import { refuseNodeNeedsUpdate } from "@ws-model-proxy/api/lib/node-update-access";
 import prisma from "@ws-model-proxy/db";
 import type {
   NodeToServerControlFrame,
@@ -37,10 +38,14 @@ export class SecretWriteError extends Error {
 }
 
 type RelayPort = {
+  relayAccess(nodeId: string): "full" | "update_only" | null;
   sendToNode(nodeId: string, frame: ServerToNodeControlFrame, guard?: SendGuard): boolean;
-  nodeSession(
-    nodeId: string,
-  ): { userId: string; connectionGeneration: number; trust: NodeTrustWire } | null;
+  nodeSession(nodeId: string): {
+    userId: string;
+    connectionGeneration: number;
+    trust: NodeTrustWire;
+    relayAccess?: "full" | "update_only";
+  } | null;
   requestTrustLower(nodeId: string): Promise<void>;
   closeSessionsForNodes(nodeIds: readonly string[]): Promise<void>;
 };
@@ -90,6 +95,10 @@ export function createNodeRelayServices(
       // Offline, or (defence in depth) a node of another owner: the value is never sent.
       if (!session || !nodeOwnerMatches(session, userId, "secret")) {
         reject(new SecretWriteError("not_delivered"));
+        return;
+      }
+      if (session.relayAccess === "update_only") {
+        reject(refuseNodeNeedsUpdate(nodeId));
         return;
       }
       const { connectionGeneration } = session;
@@ -144,8 +153,10 @@ export function createNodeRelayServices(
 
   const services: NodeRelayServices = {
     ...parts,
+    relayAccess: (nodeId) => relay.relayAccess(nodeId),
     writeSecrets,
     rescan: async (nodeId) => {
+      if (relay.relayAccess(nodeId) === "update_only") throw refuseNodeNeedsUpdate(nodeId);
       relay.sendToNode(nodeId, {
         type: "runtime.detect",
         id: `detect-${randomBytes(8).toString("hex")}`,

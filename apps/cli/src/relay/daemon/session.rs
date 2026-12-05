@@ -11,6 +11,11 @@ use crate::relay::startup::TerminalStartup;
 use crate::services::relay_bus::FromWorker;
 use crate::wire::protocol::NodeFrame;
 
+mod access;
+pub(super) use access::SessionAccess;
+
+#[cfg(test)]
+pub(super) mod test_support;
 use super::local::{NodeChange, take_lowering};
 use super::node_runtimes::NodeRuntimes;
 use super::requests::RelayRequests;
@@ -35,6 +40,7 @@ pub(super) struct Session<'a> {
     pub(super) stt: crate::services::stt::SttRegistry,
     pub(super) files: crate::services::file_relay::FileRelay,
     pub(super) phase: SessionPhase,
+    pub(super) access: SessionAccess,
     pub(super) telemetry: Option<crate::services::telemetry::Telemetry>,
     pub(super) defines: Defines,
     pub(super) runtimes: NodeRuntimes,
@@ -50,6 +56,26 @@ pub(super) struct Session<'a> {
     pub(super) update: &'a mut crate::relay::update::agent::DaemonUpdate,
     /// When the node's idleness was last read for a waiting update.
     pub(super) update_idle_checked: Option<Instant>,
+}
+
+impl Session<'_> {
+    /// Sampling and metric commands belong only to a registered full session.
+    pub(super) fn sync_telemetry(&mut self) {
+        if !self.phase.is_registered() || self.access.is_update_only() {
+            return;
+        }
+        let endpoints = self.runtimes.endpoints();
+        match self.telemetry.as_ref() {
+            Some(telemetry) => telemetry.set_endpoints(&endpoints),
+            None => {
+                self.telemetry = Some(crate::services::telemetry::Telemetry::start(
+                    self.worker_tx.clone(),
+                    &endpoints,
+                ));
+            }
+        }
+        sync_metric_commands(self);
+    }
 }
 
 /// Where one relay connection stands. Nothing but the hello may reach the
@@ -130,11 +156,12 @@ pub(super) fn emit<S>(
     socket: &mut tungstenite::WebSocket<S>,
     session: &mut Session,
     class: FrameClass,
-    frames: Vec<OutboundFrame>,
+    mut frames: Vec<OutboundFrame>,
 ) -> RelaySessionResult<()>
 where
     S: std::io::Read + std::io::Write,
 {
+    session.access.filter_outbound(&mut frames);
     if frames.is_empty() {
         return Ok(());
     }
@@ -234,6 +261,9 @@ pub(super) fn sync_metric_commands(session: &mut Session<'_>) {
 
 /// Send a fresh `runtime.inventory` (built off this loop).
 pub(super) fn send_inventory(session: &Session) {
+    if session.access.is_update_only() {
+        return;
+    }
     session.inventories.capture(
         session.worker_tx.clone(),
         session.runtimes.store.clone(),

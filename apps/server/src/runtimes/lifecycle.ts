@@ -180,6 +180,7 @@ const UNPROVABLE_STOP = new Set([
 ]);
 
 export type LifecycleRelay = {
+  relayAccess?: (nodeId: string) => "full" | "update_only" | null;
   sendToNode(nodeId: string, frame: ServerToNodeControlFrame, guard?: SendGuard): boolean;
   nodeSession(nodeId: string): {
     /** The node's owner (the live session's user). */
@@ -1222,6 +1223,7 @@ export class RuntimeLifecycle {
           },
           launch,
           now,
+          this.relay.relayAccess,
         )
       : null;
     if (plan && !plan.ok) {

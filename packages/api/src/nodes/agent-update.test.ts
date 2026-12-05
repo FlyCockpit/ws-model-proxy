@@ -2,6 +2,8 @@ import { createRouterClient } from "@orpc/server";
 import type { Session } from "@ws-model-proxy/auth";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAgentUpdateDb, nodeRow } from "../lib/agent-update-test-fake";
+import { NODE_UPDATE_ACCESS_SELECT } from "../lib/node-update-access";
+import { UPDATE_ACCESS_CASES } from "../lib/node-update-access-test-fixture";
 
 const fake = vi.hoisted(() => ({ db: null as unknown }));
 vi.mock("@ws-model-proxy/db", () => ({
@@ -68,6 +70,7 @@ function makePort(
     sourceBuild?: boolean;
     trust?: "full" | "relay";
     selfUpdate?: unknown;
+    relayAccess?: "full" | "update_only";
   } = {},
 ): AgentUpdatePort {
   return {
@@ -84,6 +87,7 @@ function makePort(
       if (node?.connection !== "ONLINE") return null;
       return {
         userId: node.userId as string,
+        relayAccess: options.relayAccess ?? "full",
         connectionGeneration: 1,
         trust: options.trust ?? "full",
         selfUpdate: (options.selfUpdate === undefined ? SELF_UPDATE : options.selfUpdate) as never,
@@ -542,6 +546,25 @@ describe("nodes.agentUpdate.overview", () => {
     vi.useRealTimers();
   });
 
+  it.each(UPDATE_ACCESS_CASES)(
+    "shows relay access: $label",
+    async ({ row, access, updateOnly }) => {
+      Object.assign(store.tables.node[0] ?? {}, row);
+      const port = makePort();
+      const local = port.liveNode("node-1");
+      port.liveNode = () =>
+        access === null || local === null ? null : { ...local, relayAccess: access };
+      const read = vi.spyOn(store.client.node, "findMany");
+      const overview = await client(port).overview();
+      expect(overview.nodes[0]?.relayAccess).toBe(updateOnly ? "update_only" : "full");
+      expect(read).toHaveBeenCalledWith(
+        expect.objectContaining({
+          select: expect.objectContaining(NODE_UPDATE_ACCESS_SELECT),
+        }),
+      );
+    },
+  );
+
   it.each([
     [new Date(now.getTime() - 4 * 60_000), "OFFLINE"],
     [new Date(now.getTime() - 10_000), "ONLINE"],
@@ -597,6 +620,48 @@ describe("nodes.agentUpdate.overview", () => {
     ).overview();
     expect(overview.server.sourceBuild).toBe(true);
     expect(overview.nodes[0]?.blockedReason).toBe("agent_update_unavailable");
+  });
+});
+
+describe("update-only updates", () => {
+  it("refuses force before claiming, sending, or recording a STOP when instances cannot survive", async () => {
+    const port = makePort({
+      relayAccess: "update_only",
+      selfUpdate: { ...SELF_UPDATE, instancesSurvive: false },
+    });
+    await expect(client(port).start({ nodeId: "node-1", force: true })).rejects.toMatchObject({
+      data: { reason: "agent_update_unavailable" },
+      message: expect.stringContaining("Stop the running instances on that machine"),
+    });
+    expect(sent).toEqual([]);
+    expect(store.tables.nodeAgentUpdate).toEqual([]);
+    expect(stops.calls).toEqual([]);
+    const first = await client(port).start({ nodeId: "node-1" });
+    Object.assign(store.tables.nodeAgentUpdate[0] ?? {}, { phase: "WAITING_IDLE" });
+    await expect(client(port).start({ nodeId: "node-1", force: true })).rejects.toMatchObject({
+      message: expect.stringContaining("wsmp update"),
+    });
+    expect(store.tables.nodeAgentUpdate[0]).toMatchObject({ id: first.id, force: false });
+    expect(sent).toHaveLength(1);
+    expect(stops.calls).toEqual([]);
+  });
+
+  it("lets Update all send a non-forced update without recording a STOP", async () => {
+    const port = makePort({
+      relayAccess: "update_only",
+      selfUpdate: { ...SELF_UPDATE, instancesSurvive: false },
+    });
+    const overview = await client(port).overview();
+    expect(overview.nodes[0]).toMatchObject({ relayAccess: "update_only", canUpdate: true });
+    await client(port).startAll({ canaryNodeId: "node-1" });
+    expect(sent).toEqual([expect.objectContaining({ nodeId: "node-1", force: false })]);
+    expect(stops.calls).toEqual([]);
+  });
+
+  it("allows force for update-only platforms whose instances survive", async () => {
+    await client(makePort({ relayAccess: "update_only" })).start({ nodeId: "node-1", force: true });
+    expect(sent).toEqual([expect.objectContaining({ force: true })]);
+    expect(stops.calls).toEqual([]);
   });
 });
 

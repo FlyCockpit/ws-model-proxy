@@ -1,6 +1,18 @@
 # Upgrading from 0.4.x to 1.0.0
 
-Upgrade the server and every `wsmp` together. Release 1.0 uses relay protocol 4.0
+For the 0.4.x → 1.0.0 transition, upgrade the server and every `wsmp` together.
+For future upgrades from relay 4.0 or later, a newer server keeps already-enrolled
+older nodes updatable through **Nodes → Update** using the permanent
+[update channel](docs/update-channel.md). They show **Needs update** until updated;
+newer nodes still require a server upgrade.
+
+Before upgrading the server across a relay protocol change, stop running instances
+on macOS nodes on their machines, or update those nodes first. After the server
+upgrade, a forced remote update is refused for an update-only node whose instances
+do not survive a restart. Stop its instances locally and retry **Nodes → Update**,
+or run `wsmp update` on that machine.
+
+Release 1.0 uses relay protocol 4.0
 (`ws-model-proxy.relay.v4`) only. A 1.0 server refuses a 0.4.x CLI with HTTP 426 and an
 upgrade message before its WebSocket connects, so the Nodes page cannot push the update to it.
 `wsmp update` run on the node still works, because it downloads the release over plain HTTPS

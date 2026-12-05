@@ -1,6 +1,6 @@
 import { createRouterClient, ORPCError } from "@orpc/server";
 import type { Session } from "@ws-model-proxy/auth";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockDeep, mockReset } from "vitest-mock-extended";
 import type { PrismaClient } from "../../../db/prisma/generated/client";
 
@@ -22,6 +22,7 @@ vi.mock("../lib/needs-you-mail", () => ({ notifyQueuedCommand }));
 import prisma from "@ws-model-proxy/db";
 import type { Context, NodeOperatorServices } from "../context";
 import type { CallerAuth } from "../contracts/auth-context";
+import { UPDATE_ACCESS_CASES, UPDATE_ACCESS_NOW } from "../lib/node-update-access-test-fixture";
 import { nodeOperatorRouters } from "./node-operator";
 
 const db = prisma as unknown as ReturnType<typeof mockDeep<PrismaClient>>;
@@ -71,12 +72,16 @@ function operator(): NodeOperatorServices & {
   };
 }
 
-function client(auth: CallerAuth, nodeOperator?: NodeOperatorServices) {
+function client(
+  auth: CallerAuth,
+  nodeOperator?: NodeOperatorServices,
+  relayAccess?: () => "full" | "update_only" | null,
+) {
   return createRouterClient(nodeOperatorRouters, {
     context: {
       session,
       auth,
-      ...(nodeOperator ? { services: { nodeOperator } } : {}),
+      services: { nodeOperator, nodes: { relayAccess } },
     } satisfies Context,
   });
 }
@@ -154,6 +159,26 @@ beforeEach(() => {
 });
 
 describe("node commands", () => {
+  it.each([PERSON, FULL_AGENT])(
+    "refuses update-only commands for $kind before dispatch",
+    async (auth) => {
+      const ops = operator();
+      db.node.findFirst.mockResolvedValue({ ...fullNode, rejectedProtocolVersion: "4.0" } as never);
+      await expect(
+        client(auth, ops, () => "update_only").commands.run({
+          nodeId: "node1",
+          command: "ls",
+          confirm: "RUN",
+        }),
+      ).rejects.toMatchObject({
+        data: { reason: "upgrade_wsmp" },
+        message: expect.stringContaining("wsmp update"),
+      });
+      expect(ops.startCommand).not.toHaveBeenCalled();
+      expect(db.nodeCommand.create).not.toHaveBeenCalled();
+    },
+  );
+
   const runInput = { nodeId: "node1", command: "ls -la", confirm: "RUN" as const };
 
   it.each([
@@ -168,11 +193,11 @@ describe("node commands", () => {
   ])("explains an unusable working directory for $kind commands", async (auth) => {
     const ops = operator();
     ops.startCommand.mockRejectedValue({ nodeReason: "bad_cwd" });
-    db.node.findFirst.mockResolvedValue(fullNode as never);
+    db.node.findFirst.mockResolvedValue({ ...fullNode, rejectedProtocolVersion: "4.0" } as never);
     db.nodeCommand.create.mockResolvedValue(commandRow as never);
     db.nodeCommand.updateMany.mockResolvedValue({ count: 1 });
     await expect(
-      client(auth, ops).commands.run({ ...runInput, cwd: "/missing" }),
+      client(auth, ops, () => "full").commands.run({ ...runInput, cwd: "/missing" }),
     ).rejects.toMatchObject({
       code: "BAD_REQUEST",
       message:
@@ -985,3 +1010,54 @@ describe("queued commands racing access narrowing", () => {
     },
   );
 });
+
+afterEach(() => vi.useRealTimers());
+
+it.each(UPDATE_ACCESS_CASES)(
+  "terminal access: $label",
+  async ({ row, access, updateOnly, live }) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(UPDATE_ACCESS_NOW);
+    db.node.findFirst.mockResolvedValue({ ...fullNode, ...row } as never);
+    const ops = operator();
+    const result = client(PERSON, ops, () => access).terminals.openTicket({
+      nodeId: "node1",
+      cols: 80,
+      rows: 24,
+    });
+    if (updateOnly || !live) {
+      await expect(result).rejects.toMatchObject({
+        data: { reason: updateOnly ? "upgrade_wsmp" : "node_offline" },
+      });
+      expect(ops.openTerminalTicket).not.toHaveBeenCalled();
+    } else {
+      await expect(result).resolves.toHaveProperty("ticket", "ticket-1");
+      expect(ops.openTerminalTicket).toHaveBeenCalledOnce();
+    }
+  },
+);
+
+it.each(UPDATE_ACCESS_CASES)(
+  "command access: $label",
+  async ({ row, access, updateOnly, live }) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(UPDATE_ACCESS_NOW);
+    db.node.findFirst.mockResolvedValue({ ...fullNode, ...row } as never);
+    const ops = operator();
+    // Stop at dispatch: reaching it proves admission, and avoids waiting for command polling.
+    const dispatched = new Error("reached dispatch");
+    ops.startCommand.mockRejectedValue(dispatched);
+    db.nodeCommand.create.mockResolvedValue(commandRow as never);
+    db.nodeCommand.updateMany.mockResolvedValue({ count: 1 });
+    const result = client(PERSON, ops, () => access).commands.run({
+      nodeId: "node1",
+      command: "ls",
+      confirm: "RUN",
+    });
+    await expect(result).rejects.toMatchObject({
+      data: { reason: updateOnly ? "upgrade_wsmp" : "node_offline" },
+    });
+    expect(ops.startCommand).toHaveBeenCalledTimes(live && !updateOnly ? 1 : 0);
+    expect(db.nodeCommand.create).toHaveBeenCalledTimes(live && !updateOnly ? 1 : 0);
+  },
+);
