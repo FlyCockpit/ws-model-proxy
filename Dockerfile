@@ -245,17 +245,19 @@ RUN su node -s /bin/sh -c 'node scripts/backup/s3.mjs check'
 # Build stages keep npm; this only affects the final runner image.
 RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 
-# /backups is the optional pre-migration backup destination. Create it owned
-# by the runtime user so a fresh named volume mounted there inherits writable
-# ownership (Docker seeds a new volume from the image directory). The empty
-# directory alone is NOT treated as configured: scripts/backup/pre-migrate.sh
-# only writes there when it is a real mount (docs/backup-and-restore.md).
-RUN mkdir -p /backups && chown node:node /backups
+# /backups (optional pre-migration backup destination) and /var/lib/wmp/media
+# (optional local media store for MEDIA_STORAGE=local + MEDIA_ROOT=/var/lib/wmp/media).
+# Create both owned by the runtime user so a fresh named volume mounted at either
+# path inherits writable ownership (Docker seeds a new volume from the image
+# directory). Empty directories alone are NOT treated as configured:
+# scripts/backup/pre-migrate.sh only writes to /backups when it is a real mount
+# (docs/backup-and-restore.md), and MEDIA_STORAGE defaults to `off`.
+RUN mkdir -p /backups /var/lib/wmp/media && chown node:node /backups /var/lib/wmp /var/lib/wmp/media
 
 # Drop privileges. The `node` user (uid 1000) ships in node:26.13.1-trixie-slim. The
-# server only reads /app at runtime; the entrypoint's writes go to /tmp
-# (mktemp), to /backups (above) and to Postgres over the network, so no chown
-# of /app is needed.
+# server only reads /app at runtime; runtime writes go to /tmp (mktemp), to
+# /backups or /var/lib/wmp/media (above, when configured), and to Postgres over
+# the network, so no chown of /app is needed.
 USER node
 
 # The shell stays PID 1 through startup, drops BACKUP_S3_*, then execs tini

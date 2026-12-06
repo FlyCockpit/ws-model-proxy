@@ -1,6 +1,8 @@
 # Public documentation
 
 - [Project setup and overview](../README.md)
+- [Deploying WS Model Proxy](deploy.md) (published image, Compose, one-click Dokploy)
+- [Production hardening](production-hardening.md) and [backup and restore](backup-and-restore.md)
 - [Upgrading from 0.4.x to 1.0.0](../UPGRADING.md)
 - [Changelog](../CHANGELOG.md) and [release notes](release-notes/)
 - [MCP server](mcp.md) and generated [tool coverage](mcp-tool-coverage.md)
