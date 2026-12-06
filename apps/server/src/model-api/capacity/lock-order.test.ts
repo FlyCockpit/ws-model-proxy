@@ -67,10 +67,12 @@ function productionSources(): Array<{ file: string; source: string }> {
 
 /** Files allowed to name an advisory-lock function, and why. */
 const ADVISORY_SITES: Record<string, string> = {
-  "packages/db/prisma/migrations/20261204221927_model_oauth_login/migration.sql":
-    "D: verification-only hardening snapshot names the unchanged fence locks and nonblocking residency try-lock; deploy executes only the additive schema/constraint delta.",
-  "packages/db/prisma/migrations/20261206012500_state_machine_hardening/migration.sql":
-    "D: verification-only hardening snapshot names the unchanged fence locks and nonblocking residency try-lock; deploy executes only the additive schema/constraint/function delta.",
+  "packages/db/prisma/migrations/20261206090932_release_1_1_0/migration.sql":
+    "D: squashed 1.1.0 release migration carrying the verification-only hardening snapshot and additive schema/constraint/function delta; deploy takes no advisory locks.",
+  "packages/db/prisma/migrations/20261206090932_release_1_1_0/replaced/20261204221927_model_oauth_login/migration.sql":
+    "D: replaced 1.1.0 pre-release migration copy (reconciliation only) with the verification-only hardening snapshot.",
+  "packages/db/prisma/migrations/20261206090932_release_1_1_0/replaced/20261206012500_state_machine_hardening/migration.sql":
+    "D: replaced 1.1.0 pre-release migration copy (reconciliation only) with the verification-only hardening snapshot.",
 
   "packages/auth/src/credential-setup-adapter.ts":
     "Standalone mailbox verification takes password-write then the existing owner/setup fence on one transaction/client before writes. Selective reset spends inherit the outer password-write lock and acquire owner once at consumption; bound verification only asserts that owner fence after writes. Shared slots reserve before checkout.",
@@ -102,10 +104,12 @@ const ADVISORY_SITES: Record<string, string> = {
 
 /** Files allowed to name the fence protocol (function or setting), and why. */
 const FENCE_PROTOCOL_SITES: Record<string, string> = {
-  "packages/db/prisma/migrations/20261204221927_model_oauth_login/migration.sql":
-    "D: verification-only canonical snapshot names the fence protocol and bypass marker; the deploy delta sets neither.",
-  "packages/db/prisma/migrations/20261206012500_state_machine_hardening/migration.sql":
-    "D: sets transaction-local deploy bypass marker only for the additive provider_model backfill and carries the verification-only canonical hardening snapshot.",
+  "packages/db/prisma/migrations/20261206090932_release_1_1_0/migration.sql":
+    "D: squashed 1.1.0 release migration sets transaction-local deploy bypass marker only for the additive provider_model backfill and carries the verification-only canonical hardening snapshot.",
+  "packages/db/prisma/migrations/20261206090932_release_1_1_0/replaced/20261204221927_model_oauth_login/migration.sql":
+    "D: replaced 1.1.0 pre-release migration copy (reconciliation only) carrying the verification-only canonical snapshot.",
+  "packages/db/prisma/migrations/20261206090932_release_1_1_0/replaced/20261206012500_state_machine_hardening/migration.sql":
+    "D: replaced 1.1.0 pre-release migration copy (reconciliation only) with the additive provider_model backfill bypass marker and verification-only canonical snapshot.",
   "packages/db/prisma/fixtures/20261112000000_upgrade_to_1_0_0.sql":
     "D: upgrade preservation fixture uses the transaction-local bypass marker only in the disposable fixture transaction.",
 
@@ -173,10 +177,12 @@ function findTableWrites(
  * fences, and must never also hold an H row.
  */
 const HOT_PATH_WRITERS: Record<string, string> = {
-  "packages/db/prisma/migrations/20261204221927_model_oauth_login/migration.sql":
-    "D: census sees the verification-only canonical snapshot; deploy runs no hot-path writes. db:validate alone reapplies it under its exclusive scratch-schema lock set.",
-  "packages/db/prisma/migrations/20261206012500_state_machine_hardening/migration.sql":
-    "D: census sees the verification-only canonical snapshot; deploy runs no hot-path writes. db:validate alone reapplies it under its exclusive scratch-schema lock set.",
+  "packages/db/prisma/migrations/20261206090932_release_1_1_0/migration.sql":
+    "D: squashed 1.1.0 release migration; census sees the verification-only canonical snapshot, deploy runs no hot-path writes.",
+  "packages/db/prisma/migrations/20261206090932_release_1_1_0/replaced/20261204221927_model_oauth_login/migration.sql":
+    "D: replaced 1.1.0 pre-release migration copy (reconciliation only); census sees the verification-only canonical snapshot.",
+  "packages/db/prisma/migrations/20261206090932_release_1_1_0/replaced/20261206012500_state_machine_hardening/migration.sql":
+    "D: replaced 1.1.0 pre-release migration copy (reconciliation only); census sees the verification-only canonical snapshot.",
 
   "apps/server/src/model-api/cache-affinity-observers.ts":
     "H: observer receipts and leases; status authority commits separately before receipt CAS, no graph locks held with history/projection.",
@@ -230,10 +236,12 @@ const HOT_PATH_WRITERS: Record<string, string> = {
  * per statement or in the provider account -> model order.
  */
 const GRAPH_WRITERS: Record<string, string> = {
-  "packages/db/prisma/migrations/20261204221927_model_oauth_login/migration.sql":
-    "D: adds OAuth/device schema and constraints, retaining the canonical hardening snapshot for catalog-equivalence verification; no management or H transaction.",
-  "packages/db/prisma/migrations/20261206012500_state_machine_hardening/migration.sql":
-    "D: adds state-machine hardening columns, constraints, and function updates with the canonical hardening snapshot for catalog-equivalence verification; no management or H transaction.",
+  "packages/db/prisma/migrations/20261206090932_release_1_1_0/migration.sql":
+    "D: squashed 1.1.0 release migration adding OAuth/device and state-machine hardening schema, constraints, and function updates with the canonical hardening snapshot; no management or H transaction.",
+  "packages/db/prisma/migrations/20261206090932_release_1_1_0/replaced/20261204221927_model_oauth_login/migration.sql":
+    "D: replaced 1.1.0 pre-release migration copy (reconciliation only) for OAuth/device schema and constraints.",
+  "packages/db/prisma/migrations/20261206090932_release_1_1_0/replaced/20261206012500_state_machine_hardening/migration.sql":
+    "D: replaced 1.1.0 pre-release migration copy (reconciliation only) for state-machine hardening columns, constraints, and functions.",
   "packages/db/prisma/fixtures/20261112000000_upgrade_to_1_0_0.sql":
     "D: synthetic upgrade-preservation API-key fixture with the bypass marker.",
   "packages/auth/src/model-grant.ts":
@@ -350,10 +358,12 @@ const SHARE_GUARDED_TABLES = [
  * reason. Key: `<relative file>:<table>.FOR SHARE`.
  */
 const REVIEWED_SHARE_LOCKS: Record<string, string> = {
-  "packages/db/prisma/migrations/20261204221927_model_oauth_login/migration.sql:user.FOR SHARE":
-    "D: verification snapshot of the unchanged session-insert trigger. User SHARE reads precede session insertion; no fence or graph row is acquired afterwards. Recreated only by db:validate in the scratch schema.",
-  "packages/db/prisma/migrations/20261206012500_state_machine_hardening/migration.sql:user.FOR SHARE":
-    "D: updated session-insert trigger and canonical hardening snapshot. User SHARE reads precede session insertion; no fence or graph row is acquired afterwards.",
+  "packages/db/prisma/migrations/20261206090932_release_1_1_0/migration.sql:user.FOR SHARE":
+    "D: squashed 1.1.0 release migration carrying the updated session-insert trigger and canonical hardening snapshot. User SHARE reads precede session insertion; no fence or graph row is acquired afterwards.",
+  "packages/db/prisma/migrations/20261206090932_release_1_1_0/replaced/20261204221927_model_oauth_login/migration.sql:user.FOR SHARE":
+    "D: replaced 1.1.0 pre-release migration copy (reconciliation only) carrying the session-insert trigger snapshot.",
+  "packages/db/prisma/migrations/20261206090932_release_1_1_0/replaced/20261206012500_state_machine_hardening/migration.sql:user.FOR SHARE":
+    "D: replaced 1.1.0 pre-release migration copy (reconciliation only) carrying the updated session-insert trigger snapshot.",
 
   "apps/server/src/model-api/local-send.ts:pool_member.FOR SHARE":
     "Taken after sorted owner and target-policy fences and device/endpoint/model rows, before sorted account rows. Serializes operational instance gates and health; this transaction acquires no hot-path or later fences.",

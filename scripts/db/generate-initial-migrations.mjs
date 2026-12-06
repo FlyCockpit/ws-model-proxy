@@ -52,22 +52,61 @@ export function section(name, sql) {
   return `${SECTION_PREFIX} ${name}\n${sql.trim()}\n${SECTION_PREFIX} end ${name}`;
 }
 
+function parseSections(sql, name) {
+  const startMarker = `${SECTION_PREFIX} ${name}`;
+  const endMarker = `${SECTION_PREFIX} end ${name}`;
+  const lines = sql.split("\n");
+  const sections = [];
+  let startLine = -1;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (line === startMarker) {
+      if (startLine !== -1) return null;
+      startLine = i;
+    } else if (line === endMarker) {
+      if (startLine === -1) return null;
+      sections.push({
+        startLine,
+        endLine: i,
+        body: lines.slice(startLine + 1, i).join("\n"),
+      });
+      startLine = -1;
+    }
+  }
+  if (startLine !== -1 || sections.length === 0) return null;
+  return { lines, sections };
+}
+
 /** `sql` with the body of its one section `name` replaced by `body`. */
 export function replaceSection(sql, name, body) {
-  readSection(sql, name);
-  const start = `${SECTION_PREFIX} ${name}\n`;
-  const end = `\n${SECTION_PREFIX} end ${name}`;
-  const [before, rest] = sql.split(start);
-  return `${before}${section(name, body)}${rest.slice(rest.indexOf(end) + end.length)}`;
+  const parsed = parseSections(sql, name);
+  if (!parsed || parsed.sections.length !== 1)
+    throw new Error(`missing or ambiguous section "${name}"`);
+  const [{ startLine, endLine }] = parsed.sections;
+  return [
+    ...parsed.lines.slice(0, startLine),
+    section(name, body),
+    ...parsed.lines.slice(endLine + 1),
+  ].join("\n");
 }
 
 export function readSection(sql, name) {
-  const start = `${SECTION_PREFIX} ${name}\n`;
-  const end = `\n${SECTION_PREFIX} end ${name}`;
-  const parts = sql.split(start);
-  if (parts.length !== 2 || parts[1].split(end).length !== 2)
+  const parsed = parseSections(sql, name);
+  if (!parsed || parsed.sections.length !== 1)
     throw new Error(`missing or ambiguous section "${name}"`);
-  return parts[1].split(end)[0];
+  return parsed.sections[0].body;
+}
+
+/**
+ * Returns the last well-formed `-- section <name>` .. `-- section end <name>` block in `sql`.
+ * A squashed release migration concatenates per-PR migrations in order (`-- wmp:from ...`), so
+ * multiple hardening snapshots can appear in one file; every block must be balanced and the last
+ * one is the active snapshot.
+ */
+export function readLastSection(sql, name) {
+  const parsed = parseSections(sql, name);
+  if (!parsed) throw new Error(`missing or malformed section "${name}"`);
+  return parsed.sections[parsed.sections.length - 1].body;
 }
 
 /**

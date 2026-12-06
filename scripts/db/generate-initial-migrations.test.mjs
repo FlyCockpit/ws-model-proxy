@@ -4,6 +4,7 @@ import { describe, test } from "node:test";
 import {
   hardeningBody,
   initSql,
+  readLastSection,
   readSection,
   replaceSection,
   section,
@@ -36,7 +37,50 @@ describe("generate-initial-migrations", () => {
   test("sections round-trip", () => {
     const text = `x\n${section("hardening", "  SELECT 1;\n")}\ny`;
     assert.equal(readSection(text, "hardening"), "SELECT 1;");
+    assert.equal(readLastSection(text, "hardening"), "SELECT 1;");
     assert.throws(() => readSection(text, "other"), /missing or ambiguous/);
+    assert.throws(() => readLastSection(text, "other"), /missing or malformed/);
+  });
+
+  test("readLastSection returns the newest block in a squashed release migration and rejects unbalanced markers", () => {
+    const squashed = `head\n${section("hardening", "SELECT 1;")}\nmid\n${section("hardening", "SELECT 2;")}\ntail`;
+    assert.equal(readLastSection(squashed, "hardening"), "SELECT 2;");
+    assert.throws(() => readSection(squashed, "hardening"), /missing or ambiguous/);
+    assert.throws(
+      () =>
+        readLastSection(
+          "-- section end hardening\n-- section hardening\nSELECT 1;\n-- section end hardening",
+          "hardening",
+        ),
+      /missing or malformed/,
+    );
+    assert.throws(
+      () =>
+        readLastSection(
+          `a\n-- section hardening\nSELECT 1;\n${section("hardening", "SELECT 2;")}`,
+          "hardening",
+        ),
+      /malformed/,
+    );
+    assert.throws(
+      () =>
+        readLastSection(
+          `${section("hardening", "SELECT 1;")}\n-- section end hardening`,
+          "hardening",
+        ),
+      /malformed/,
+    );
+    const unclosedAtEof = `${section("hardening", "SELECT 1;")}\n-- section hardening`;
+    assert.throws(() => readSection(unclosedAtEof, "hardening"), /missing or ambiguous/);
+    assert.throws(() => readLastSection(unclosedAtEof, "hardening"), /missing or malformed/);
+    assert.throws(() => readSection("-- section hardening", "hardening"), /missing or ambiguous/);
+    assert.throws(
+      () => readLastSection("-- section hardening", "hardening"),
+      /missing or malformed/,
+    );
+    const withPrefixNamedSection = `${section("hardening v0.4.3", "SELECT 0;")}\n${section("hardening", "SELECT 1;")}`;
+    assert.equal(readSection(withPrefixNamedSection, "hardening"), "SELECT 1;");
+    assert.equal(readLastSection(withPrefixNamedSection, "hardening"), "SELECT 1;");
   });
 
   test("the upgrade retries its NOWAIT lock in subtransactions", () => {

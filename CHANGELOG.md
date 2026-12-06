@@ -5,6 +5,8 @@ style. See [release notes](docs/release-notes/) for the 0.4.x history.
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-06
+
 ### Added
 
 - Served-model reasoning level overrides, model-list advertisement, and pool level routing:
@@ -37,6 +39,26 @@ style. See [release notes](docs/release-notes/) for the 0.4.x history.
   name exactly one resource. MCP refresh tokens issued before this release with more than one
   resource (an unusual shape) are refused once with `invalid_grant`: those MCP clients log in
   again.
+- Dependency updates within their existing version ranges, including Hono 4.13.23, oRPC 1.16.7,
+  Vite 8.4.0, `@tanstack/react-start` 1.170.0, `rustls` 0.23.48, and `ureq` 3.6.0, and removed
+  the expired `cross-spawn@7.1.2` `minimumReleaseAgeExclude` entry.
+
+### Fixed
+
+- State-machine hardening across server, CLI, and web UI:
+  - Pools with `ownHardwareOnly` enabled now exclude existing contributed members across routing,
+    admission, waiters, warm-protection, cache affinity, and DB constraints, and restore routing
+    when disabled.
+  - Global forced 2FA (`forceTwoFactor`) is now enforced consistently across OAuth authorize,
+    device login, MCP consent, model API, media, and UI flows.
+  - Lowering node trust (`Full -> Relay`) and revoking node credentials now take effect promptly
+    on live relay connections (closing revoked sockets and stopping full-control operations while
+    keeping relay proxy traffic working at Relay trust).
+  - Media uploads now use an explicit `PUBLISHING` / `LIVE` / `DELETING` lifecycle with atomic
+    dedup renewal, expiry enforcement, and orphan cleanup.
+  - Additional auth/MCP/session/impersonation/ban revocation fixes, server routing/operator/proxy
+    guards, CLI self-update/service/daemon/terminal recovery hardening, and web UI dialog,
+    reasoning-override, and terminal state fixes.
 
 ### Security
 

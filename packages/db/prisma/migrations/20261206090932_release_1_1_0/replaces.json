@@ -1,0 +1,22 @@
+{
+  "format": 1,
+  "release": "20261206090932_release_1_1_0",
+  "tag": "v1.0.1",
+  "replaces": [
+    {
+      "name": "20261204221927_model_oauth_login",
+      "checksum": "3b2a4bdbcd2468ed7539d294e7d7ee09561c09f587982a713ad6a9b927d87284",
+      "contractChecksum": null
+    },
+    {
+      "name": "20261205213534_add_runtime_model_reasoning_config",
+      "checksum": "86f22c365916740f39635958af233a435389e18b381f4e3cd2ba5faa722537d1",
+      "contractChecksum": null
+    },
+    {
+      "name": "20261206012500_state_machine_hardening",
+      "checksum": "2aef643f3ab53b307da5b440b20b3bfd2d1f603440241d6c35d1134e6e49d661",
+      "contractChecksum": null
+    }
+  ]
+}

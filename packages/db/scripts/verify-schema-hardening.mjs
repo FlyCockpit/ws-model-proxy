@@ -17,7 +17,10 @@ import { randomBytes } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
-import { readSection, upgradeHardening } from "../../../scripts/db/generate-initial-migrations.mjs";
+import {
+  readLastSection,
+  upgradeHardening,
+} from "../../../scripts/db/generate-initial-migrations.mjs";
 import { diffCatalogs, readSchemaCatalog } from "../../../scripts/db/lib/baseline.mjs";
 import { hardeningSqlBody } from "./hardening-sql.mjs";
 import { currentBlock, registryChecksSql } from "./registry-checks.mjs";
@@ -221,7 +224,7 @@ const carriers = migrations.filter((migration) =>
 );
 const carrier = carriers.at(-1);
 if (!carrier) throw new Error("no migration carries a `-- section hardening` block");
-if (readSection(carrier.sql, "hardening") !== upgradeHardening(hardeningSqlBody(sql)).trim())
+if (readLastSection(carrier.sql, "hardening") !== upgradeHardening(hardeningSqlBody(sql)).trim())
   throw new Error(
     `schema-hardening.sql differs from the hardening in migration ${carrier.name}: run \`node scripts/db/generate-initial-migrations.mjs\` (before 1.0.0 ships) or add a migration with the new body`,
   );
@@ -312,7 +315,7 @@ async function reapplyHardening() {
   try {
     await session.query("SET client_min_messages = warning");
     await session.query("BEGIN");
-    await session.query(readSection(carrier.sql, "hardening"));
+    await session.query(readLastSection(carrier.sql, "hardening"));
     await session.query("COMMIT");
   } catch (error) {
     await session.query("ROLLBACK").catch(() => undefined);
