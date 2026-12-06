@@ -35,5 +35,12 @@
   "locale": {
     "en-US": "English (US)",
     "es-MX": "Español (México)"
+  },
+  "toast": {
+    "error": "Error",
+    "success": "Success",
+    "warning": "Warning",
+    "info": "Info",
+    "message": "Notice"
   }
 }

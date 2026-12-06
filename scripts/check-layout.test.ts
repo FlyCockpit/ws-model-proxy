@@ -88,10 +88,20 @@ describe("judgeLayout", () => {
     assert.deepEqual(judgeLayout("toast dark", { ...good, toast }, { toast: "dark" }), []);
     const inverted = judgeLayout(
       "toast dark",
-      { ...good, toast: { ...toast, fill: "242,242,242", title: 3.4, badge: 3.4, button: 3.4 } },
+      {
+        ...good,
+        toast: {
+          ...toast,
+          fill: "242,242,242",
+          title: 3.4,
+          description: 3.4,
+          badge: 3.4,
+          button: 3.4,
+        },
+      },
       { toast: "dark" },
     );
-    assert.equal(inverted.length, 4, inverted.join("\n"));
+    assert.equal(inverted.length, 5, inverted.join("\n"));
     assert.match(inverted[0] ?? "", /filled 242,242,242, not the dark theme's popover 33,37,39/);
     const actionDark = { toast: "dark", action: true } as const;
     assert.match(
@@ -112,6 +122,31 @@ describe("judgeLayout", () => {
       judgeLayout("toast light", { ...good, toast }, { toast: "light" }).join(""),
       /stored light theme lost to the OS/,
     );
+    const clipped = judgeLayout(
+      "toast phone",
+      {
+        ...good,
+        vw: 320,
+        rules: [
+          { name: "header <hr>", left: 0, right: 320, inMain: false },
+          { name: "sub-nav border-b", left: 0, right: 320, inMain: true },
+        ],
+        toast: {
+          ...toast,
+          left: -15,
+          right: 335,
+          titleClipped: true,
+          descClipped: true,
+          viewportAriaLive: "polite",
+        },
+      },
+      { toast: "dark" },
+    );
+    assert.equal(clipped.length, 4, clipped.join("\n"));
+    assert.match(clipped.join("\n"), /spans -15…335px, past the 0…320px viewport/);
+    assert.match(clipped.join("\n"), /toast title is clipped/);
+    assert.match(clipped.join("\n"), /toast description is clipped/);
+    assert.match(clipped.join("\n"), /sileo viewport aria-live is "polite"/);
   });
 });
 
@@ -230,8 +265,8 @@ describe("layout measurement", () => {
             ? /still showing a loading skeleton after 8s/
             : /content kept changing for 8s/,
         );
-      // Only the two toast probes run; no skeleton/changing page is measured.
-      assert.equal(probes, 2);
+      // Only the four toast probes run (320×568 and 1280×800, light and dark); no skeleton/changing page is measured.
+      assert.equal(probes, 4);
     }
   });
 });

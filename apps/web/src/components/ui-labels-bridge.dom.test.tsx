@@ -13,6 +13,7 @@ import {
   SheetDescription,
   SheetTitle,
 } from "@ws-model-proxy/ui/components/sheet";
+import { useUiLabels } from "@ws-model-proxy/ui/components/ui-labels";
 import { createInstance } from "i18next";
 import { I18nextProvider, initReactI18next } from "react-i18next";
 import { afterEach, describe, expect, it } from "vitest";
@@ -119,5 +120,34 @@ describe.each([
   it("defaults to Close without a provider", async () => {
     render(popup());
     expect(await screen.findByRole("button", { name: "Close" })).toBeTruthy();
+  });
+});
+
+function ToastLabelsProbe({ sink }: { sink: { toast?: ReturnType<typeof useUiLabels>["toast"] } }) {
+  sink.toast = useUiLabels().toast;
+  return null;
+}
+
+describe("UiLabelsBridge toast labels", () => {
+  it.each([
+    ["en-US", enCommon.toast],
+    ["es-MX", esCommon.toast],
+  ] as const)("supplies localized toast status titles for %s", async (language, expected) => {
+    const i18n = createInstance();
+    await i18n.use(initReactI18next).init({
+      lng: language,
+      fallbackLng: "en-US",
+      resources: { "en-US": { common: enCommon }, "es-MX": { common: esCommon } },
+      interpolation: { escapeValue: false },
+    });
+    const sink: { toast?: ReturnType<typeof useUiLabels>["toast"] } = {};
+    render(
+      <I18nextProvider i18n={i18n}>
+        <UiLabelsBridge>
+          <ToastLabelsProbe sink={sink} />
+        </UiLabelsBridge>
+      </I18nextProvider>,
+    );
+    expect(sink.toast).toEqual(expected);
   });
 });

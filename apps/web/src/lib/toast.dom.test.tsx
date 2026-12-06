@@ -5,10 +5,20 @@ import { Toaster } from "@ws-model-proxy/ui/components/sileo";
 import { toast } from "@ws-model-proxy/ui/lib/toast";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+vi.mock("sileo/styles.css", () => ({}));
+
 class StubResizeObserver {
   observe() {}
   unobserve() {}
   disconnect() {}
+}
+
+async function renderToaster() {
+  const rendered = render(<Toaster />);
+  await act(async () => {
+    await import("@ws-model-proxy/ui/components/sileo-toaster");
+  });
+  return rendered;
 }
 
 beforeEach(() => {
@@ -36,10 +46,10 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("Toaster + toast single-control action", () => {
-  it("renders the action as a non-interactive span inside the toast button without nested interactive controls", () => {
+describe("Toaster + @ws-model-proxy/ui/lib/toast integration", () => {
+  it("renders the action as a non-interactive span inside the toast button without nested interactive controls", async () => {
     const onClick = vi.fn();
-    const { container } = render(<Toaster />);
+    const { container } = await renderToaster();
 
     act(() => {
       toast.error("Sync failed", { action: { label: "Retry", onClick } });
@@ -63,49 +73,45 @@ describe("Toaster + toast single-control action", () => {
     expect(onClick).toHaveBeenCalledTimes(1);
   });
 
-  it("marks only the title of a long message as repeated", () => {
-    vi.useFakeTimers();
-    try {
-      const { container } = render(<Toaster />);
-      act(() => {
-        toast.warning("This command cannot be typed safely. The terminal tab explains why.");
-      });
-      act(() => {
-        toast.info("Saved");
-      });
-      const toasts = [...container.querySelectorAll("[data-sileo-toast]")];
-      const title = (el?: Element) => el?.querySelector("[data-sileo-title]");
-      const long = toasts.find((el) => title(el)?.textContent?.startsWith("This command"));
-      const short = toasts.find((el) => title(el)?.textContent === "Saved");
-      expect(title(long)?.classList.contains("toast-title-repeated")).toBe(true);
-      expect(title(short)?.classList.contains("toast-title-repeated")).toBe(false);
-    } finally {
-      vi.useRealTimers();
-    }
+  it("promotes only a long message to description under a short status title", async () => {
+    const { container } = await renderToaster();
+    const longMsg = "This command cannot be typed safely. The terminal tab explains why.";
+    act(() => {
+      toast.warning(longMsg);
+      toast.info("Saved");
+    });
+    const toasts = [...container.querySelectorAll("[data-sileo-toast]")];
+    const title = (el?: Element) => el?.querySelector("[data-sileo-title]")?.textContent;
+    const desc = (el?: Element) => el?.querySelector("[data-sileo-description]")?.textContent;
+    const long = toasts.find((el) => title(el) === "Warning");
+    const short = toasts.find((el) => title(el) === "Saved");
+    expect(desc(long)).toBe(longMsg);
+    expect(short?.querySelector("[data-sileo-description]")).toBeNull();
   });
 
-  it("does not collapse a long message on its own before it leaves", () => {
+  it("keeps a promoted message readable across timers without collapsing", async () => {
+    const { container } = await renderToaster();
     vi.useFakeTimers();
     try {
-      const { container } = render(<Toaster />);
+      const longMsg = "This command cannot be typed safely. The terminal tab explains why.";
       act(() => {
-        toast.warning("This command cannot be typed safely. The terminal tab explains why.");
+        toast.warning(longMsg, { duration: 10_000 });
       });
       const el = () => container.querySelector("[data-sileo-toast]");
       for (const ms of [200, 4_000, 1_500]) {
         act(() => {
           vi.advanceTimersByTime(ms);
         });
-        expect(el()?.getAttribute("data-expanded")).toBe("true");
+        expect(el()?.querySelector("[data-sileo-description]")?.textContent).toBe(longMsg);
       }
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it("ignores clicks after toast.clear() clears the action registry", () => {
+  it("ignores clicks after toast.clear() clears the action registry", async () => {
     const onClick = vi.fn();
-    const { container } = render(<Toaster />);
+    const { container } = await renderToaster();
 
     act(() => {
       toast.warning("Connection lost", { action: { label: "Reconnect", onClick } });

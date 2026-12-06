@@ -106,10 +106,12 @@ measures the geometry in a browser (§ Layout check).
    `--popover-foreground` and maps sileo's state colours to `--state-*`, `--destructive` and
    `--primary`, and the Toaster (`packages/ui/src/components/sileo.tsx`) gets no `theme` prop
    (sileo's themes invert the page). Text and state colours reach 4.5:1 on the surface they sit on
-   in both themes. A toast's title is one line capped to the pill and shown as written (no Title
-   Case); a message that does not fit ends in an ellipsis there and `toast.*`
-   (`packages/ui/src/lib/toast.ts`) puts it in the description, which wraps; the cut-off title is hidden while the description
-   is open, so the text shows once. Toasts sit
+   in both themes. A short toast stays in a single-line pill shown as written (no Title Case); a
+   message that does not fit the pill width (shrunk to `calc(100vw - 1.5rem)` on narrow phones) or
+   contains newlines is promoted by `toast.*` (`packages/ui/src/components/sileo.tsx`, re-exported
+   by `packages/ui/src/lib/toast.ts`) into a wrapped description inside a stable popover card under
+   a short localized status title (`common:toast.*`), and eager `sr-only` polite/assertive live
+   regions announce each toast once while sileo's viewport has `aria-live="off"`. Toasts sit
    bottom-centre above the phone BottomNav (`--bottom-nav-height`, 0 while no nav is on screen),
    or above the home indicator where there is none, and their action button ("Undo", "Retry") is
    at least 44px tall on a touch screen. Menus, selects and popovers are opaque `bg-popover`

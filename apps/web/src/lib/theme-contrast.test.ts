@@ -210,6 +210,29 @@ describe("theme token contrast (WCAG AA)", () => {
       expect(alias(declarations(selector).get("color")), selector).toBe("popover-foreground");
     }
     expect(contrast(token(scope, "popover-foreground"), surface)).toBeGreaterThanOrEqual(AA);
+    // Narrow phones shrink the toast width below 350px, and card toasts with a
+    // wrapped description paint the same popover surface and foreground tokens.
+    expect(viewport.get("--sileo-width")).toBe("min(350px, calc(100vw - 1.5rem))");
+    const card = declarations(
+      ":root [data-sileo-viewport] [data-sileo-toast]:has([data-sileo-content])",
+    );
+    expect(alias(card.get("background-color"))).toBe("popover");
+    expect(alias(card.get("color"))).toBe("popover-foreground");
+    // Short pills clip empty SVG margins and align cleanly on narrow phones in
+    // left, center, and right viewport positions.
+    expect(
+      declarations(
+        ":root [data-sileo-viewport] [data-sileo-toast]:not(:has([data-sileo-content])) [data-sileo-canvas]",
+      ).get("overflow-x"),
+    ).toBe("clip");
+    for (const edge of ["left", "center", "right"]) {
+      expect(
+        declarations(
+          `:root\n  [data-sileo-viewport][data-position$="${edge}"]\n  [data-sileo-toast]:not(:has([data-sileo-content]))\n  [data-sileo-svg]`,
+        ).get("position"),
+        `short pill SVG alignment for ${edge}`,
+      ).toBe("relative");
+    }
     // The action button: its label on its own tint of that label colour, at rest and hovered.
     const button = declarations(":root [data-sileo-viewport] [data-sileo-button][data-state]");
     expect(alias(button.get("--sileo-btn-color"))).toBe("popover-foreground");

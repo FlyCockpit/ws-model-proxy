@@ -59,8 +59,14 @@ export interface Probe {
     fill: string;
     popover: string;
     title: number;
+    description?: number | null;
     badge: number;
     button: number | null;
+    left?: number;
+    right?: number;
+    titleClipped?: boolean;
+    descClipped?: boolean;
+    viewportAriaLive?: string | null;
   } | null;
 }
 
@@ -108,12 +114,27 @@ export function judgeLayout(page: string, probe: Probe, expect: Expect): string[
       if (expect.action && toast.button === null) bad.push(`${page}: the toast has no action`);
       for (const [part, ratio] of [
         ["title", toast.title],
+        ["description", toast.description ?? null],
         ["badge", toast.badge],
         ["action", toast.button],
       ] as const) {
         if (ratio !== null && ratio < 4.5)
           bad.push(`${page}: toast ${part} contrast ${ratio}:1 is below 4.5:1`);
       }
+      if (
+        toast.left !== undefined &&
+        toast.right !== undefined &&
+        (toast.left < -1 || toast.right > probe.vw + 1)
+      )
+        bad.push(
+          `${page}: toast spans ${toast.left}…${toast.right}px, past the 0…${probe.vw}px viewport`,
+        );
+      if (toast.titleClipped) bad.push(`${page}: toast title is clipped horizontally`);
+      if (toast.descClipped) bad.push(`${page}: toast description is clipped`);
+      if (toast.viewportAriaLive && toast.viewportAriaLive !== "off")
+        bad.push(
+          `${page}: sileo viewport aria-live is "${toast.viewportAriaLive}", expected "off" (duplicate SR announcement)`,
+        );
     }
   }
   return bad;
@@ -164,14 +185,39 @@ const PROBE = `(async () => {
     document.body.append(probe);
     const popover = rgb(getComputedStyle(probe).color);
     probe.remove();
-    const fill = rgb(getComputedStyle(pill).fill);
+    const toastEl = document.querySelector("[data-sileo-viewport] [data-sileo-toast]");
+    const hasCard = Boolean(toastEl && toastEl.querySelector("[data-sileo-content]"));
+    const fill = hasCard && toastEl ? rgb(getComputedStyle(toastEl).backgroundColor) : rgb(getComputedStyle(pill).fill);
     const color = (sel) => { const el = document.querySelector("[data-sileo-viewport] " + sel); return el ? rgb(getComputedStyle(el).color) : null; };
-    const title = color("[data-sileo-title]"), badge = color("[data-sileo-badge]"), button = color("[data-sileo-button]");
-    // The action's label sits on its own tint (sileo's --sileo-btn-bg), composited over the pill.
+    const title = color("[data-sileo-title]"), description = color("[data-sileo-description]"), badge = color("[data-sileo-badge]"), button = color("[data-sileo-button]");
+    // The action's label sits on its own tint (sileo's --sileo-btn-bg), composited over the surface.
     const buttonEl = document.querySelector("[data-sileo-viewport] [data-sileo-button]");
     let behind = fill;
     if (buttonEl) { ctx.clearRect(0, 0, 1, 1); ctx.fillStyle = "rgb(" + fill.join(",") + ")"; ctx.fillRect(0, 0, 1, 1); ctx.fillStyle = getComputedStyle(buttonEl).backgroundColor; ctx.fillRect(0, 0, 1, 1); behind = [...ctx.getImageData(0, 0, 1, 1).data].slice(0, 3); }
-    out.toast = { dark: html.classList.contains("dark"), fill: fill.join(","), popover: popover.join(","), title: title ? ratio(title, fill) : 0, badge: badge ? ratio(badge, fill) : 0, button: button ? ratio(button, behind) : null };
+    const headerEl = toastEl ? toastEl.querySelector("[data-sileo-header]") : null;
+    const titleEl = toastEl ? toastEl.querySelector("[data-sileo-title]") : null;
+    const descEl = toastEl ? toastEl.querySelector("[data-sileo-description]") : null;
+    const vp = document.querySelector("[data-sileo-viewport]");
+    const rects = [toastEl, headerEl, hasCard ? null : pill]
+      .filter(Boolean)
+      .map((el) => el.getBoundingClientRect())
+      .filter((r) => r.width > 0 && r.height > 0);
+    const left = rects.length ? Math.round(Math.min(...rects.map((r) => r.left))) : undefined;
+    const right = rects.length ? Math.round(Math.max(...rects.map((r) => r.right))) : undefined;
+    out.toast = {
+      dark: html.classList.contains("dark"),
+      fill: fill.join(","),
+      popover: popover.join(","),
+      title: title ? ratio(title, fill) : 0,
+      description: description ? ratio(description, fill) : null,
+      badge: badge ? ratio(badge, fill) : 0,
+      button: button ? ratio(button, behind) : null,
+      left,
+      right,
+      titleClipped: titleEl ? titleEl.scrollWidth > titleEl.clientWidth + 1 : false,
+      descClipped: descEl ? descEl.scrollWidth > descEl.clientWidth + 1 || descEl.scrollHeight > descEl.clientHeight + 1 : false,
+      viewportAriaLive: vp ? vp.getAttribute("aria-live") : null,
+    };
   }
   return JSON.stringify(out);
 })()`;
@@ -271,24 +317,31 @@ export async function measure(run: CheckRun): Promise<string[]> {
         }
       }
     }
-    // Toasts: a failed sign-in shows the error toast. Light and dark, at one width.
+    // Toasts: a failed sign-in shows the error toast. Light and dark at narrow phone and desktop widths.
     await browser(["cookies", "clear"]);
-    await browser(["set", "viewport", "1280", "800"]);
-    for (const theme of ["light", "dark"] as const) {
-      await browser(["set", "media", theme === "dark" ? "light" : "dark"]);
-      await browser(["open", `${base}/en-US/login`]);
-      await browser(["eval", `localStorage.setItem('${THEME_KEY}', '${theme}'); true`]);
-      await browser(["open", `${base}/en-US/login`]);
-      await browser(["wait", "form button[type=submit]"]);
-      await browser(["fill", "input[type=email]", "check-layout@invalid.test"]);
-      await browser(["fill", "input[type=password]", "check-layout-wrong-password"]);
-      await browser(["click", "form button[type=submit]"]);
-      await browser(["wait", "[data-sileo-viewport] [data-sileo-pill]"]);
-      await browser(["wait", "800"]);
-      failures.push(
-        ...judgeLayout(`toast ${theme}`, await evalJson<Probe>(PROBE), { toast: theme }),
-      );
-      console.log(`check:layout: toast ${theme} measured`);
+    for (const [tw, th] of [
+      [320, 568],
+      [1280, 800],
+    ] as const) {
+      await browser(["set", "viewport", String(tw), String(th)]);
+      for (const theme of ["light", "dark"] as const) {
+        await browser(["set", "media", theme === "dark" ? "light" : "dark"]);
+        await browser(["open", `${base}/en-US/login`]);
+        await browser(["eval", `localStorage.setItem('${THEME_KEY}', '${theme}'); true`]);
+        await browser(["open", `${base}/en-US/login`]);
+        await browser(["wait", "form button[type=submit]"]);
+        await browser(["fill", "input[type=email]", "check-layout@invalid.test"]);
+        await browser(["fill", "input[type=password]", "check-layout-wrong-password"]);
+        await browser(["click", "form button[type=submit]"]);
+        await browser(["wait", "[data-sileo-viewport] [data-sileo-pill]"]);
+        await browser(["wait", "800"]);
+        failures.push(
+          ...judgeLayout(`toast ${theme} ${tw}×${th}`, await evalJson<Probe>(PROBE), {
+            toast: theme,
+          }),
+        );
+        console.log(`check:layout: toast ${theme} ${tw}×${th} measured`);
+      }
     }
     // An action toast: with every oRPC call aborted, the admin users query fails and the app's
     // query cache shows its error toast with Retry. Its label is measured at rest and hovered.
