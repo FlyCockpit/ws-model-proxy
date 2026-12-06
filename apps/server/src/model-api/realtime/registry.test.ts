@@ -204,6 +204,33 @@ describe("realtime session registry", () => {
     expect(kept.terminate).not.toHaveBeenCalled();
   });
 
+  it("ends a dashboard session's realtime sessions immediately on terminateForSession", () => {
+    const registry = new RealtimeSessionRegistry(async () => ({ ok: true }));
+    const ended = fakeSession();
+    const otherSession = fakeSession();
+    const apiKeySession = fakeSession();
+    registry.add(ended, { kind: "dashboard", sessionId: "sess-1" }, "u");
+    registry.add(otherSession, { kind: "dashboard", sessionId: "sess-2" }, "u");
+    registry.add(apiKeySession, token("tok-1"), "u");
+    registry.terminateForSession("sess-1");
+    expect(ended.terminate).toHaveBeenCalledWith(
+      1008,
+      expect.objectContaining({ code: "dashboard_session_ended" }),
+    );
+    expect(otherSession.terminate).not.toHaveBeenCalled();
+    expect(apiKeySession.terminate).not.toHaveBeenCalled();
+    expect(registry.size).toBe(2);
+
+    // Late registration after sign-out ends immediately instead of waiting for recheck.
+    const lateSession = fakeSession();
+    registry.add(lateSession, { kind: "dashboard", sessionId: "sess-1" }, "u");
+    expect(lateSession.terminate).toHaveBeenCalledWith(
+      1008,
+      expect.objectContaining({ code: "dashboard_session_ended" }),
+    );
+    expect(registry.size).toBe(2);
+  });
+
   it("closeAll ends every session with 1001 and refuses later ones", () => {
     const registry = new RealtimeSessionRegistry(async () => ({ ok: true }));
     const session = fakeSession();

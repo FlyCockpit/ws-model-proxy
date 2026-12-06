@@ -21,6 +21,7 @@ import { auth as defaultAuth } from "@ws-model-proxy/auth";
 import { armAuthDbShutdownFence } from "@ws-model-proxy/auth/auth-db-shutdown-fence";
 import { isForceTwoFactorRequired } from "@ws-model-proxy/auth/force-two-factor-policy";
 import { onMachineCredentialsRevoked } from "@ws-model-proxy/auth/machine-credential-listeners";
+import { onMcpGrantRevoked } from "@ws-model-proxy/auth/mcp-grant";
 import {
   type AgentAccessNarrowedEvent,
   onMcpGrantAccessNarrowed,
@@ -69,6 +70,7 @@ import { bindMcpToolDispatch } from "./mcp/tool-dispatch.js";
 import {
   cancelMcpToolCallsForNarrowedCredential,
   cancelMcpToolCallsForToken,
+  cancelMcpToolCallsForUser,
 } from "./mcp/tools.js";
 import { mcpAuthorizeScopeGuard } from "./mcp-authorize-scope-guard.js";
 import { createMcpDiscoveryForwarder, MCP_WELL_KNOWN_PATHS } from "./mcp-discovery.js";
@@ -297,6 +299,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
  * `notifyUserDeletionMarked` / `notifyUserDeleted` catch and log.
  */
 const closeRelaySessionsForDeletedUser = async (userId: string): Promise<void> => {
+  cancelMcpToolCallsForUser(userId);
   terminalBrowserHub.revokeTerminalAccessForUser(userId);
   nodeEventHub.closeUser(userId);
   realtimeSessionRegistry.terminateForUser(userId);
@@ -306,7 +309,11 @@ onMachineCredentialsRevoked((userId) => relaySessionManager.closeSessionsForUser
 onUserDeleted(closeRelaySessionsForDeletedUser);
 onUserDeletionMarked(closeRelaySessionsForDeletedUser);
 
-// A ban ends the user's in-flight relay file ops and commands (#159; ./relay/user-ban.ts).
+// A ban or account-wide credential revocation ends the user's in-flight MCP tool
+// calls, relay file ops, and commands (#159; ./relay/user-ban.ts).
+onUserBanned((userId) => {
+  cancelMcpToolCallsForUser(userId);
+});
 onUserBanned(cancelRelayWorkForBannedUser);
 // A ban ends the user's live transcription sessions, and those their engines
 // or pools serve, at once (not at the next 60 s recheck).
@@ -325,6 +332,7 @@ onNodeEvent((event) => nodeEventHub.publish(event));
 onSessionEnded((session) => {
   nodeEventHub.endSession(session.id);
   terminalBrowserHub.endSession(session.id, session.cause);
+  realtimeSessionRegistry.terminateForSession(session.id);
 });
 
 /** Shared by Access edits and consent re-approval after the access write commits. */
@@ -343,6 +351,9 @@ const endNarrowedCredentialWork = (event: AgentAccessNarrowedEvent): Promise<voi
     },
   });
 onMcpGrantAccessNarrowed(endNarrowedCredentialWork);
+onMcpGrantRevoked(async (event) => {
+  await contextServices(null).onAccessRevoked?.({ kind: "oauth_grant", ...event });
+});
 onModelGrantRevoked(async (event) => {
   await contextServices(null).onAccessRevoked?.({ kind: "api_key", ...event });
 });

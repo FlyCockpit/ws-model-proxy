@@ -162,6 +162,17 @@ vi.mock("@ws-model-proxy/db", () => {
       account: model("account"),
       session: model("session"),
       verification: model("verification"),
+      apiKey: model("apiKey"),
+      agentToken: model("agentToken"),
+      mcpGrant: model("mcpGrant"),
+      nodeCredential: model("nodeCredential"),
+      nodeEnrollmentCode: model("nodeEnrollmentCode"),
+      oauthRefreshToken: model("oauthRefreshToken"),
+      oauthAccessToken: model("oauthAccessToken"),
+      oauthConsent: model("oauthConsent"),
+      deviceCode: model("deviceCode"),
+      queuedNodeCommand: model("queuedNodeCommand"),
+      claimReleaseRequest: model("claimReleaseRequest"),
     };
   };
   return {

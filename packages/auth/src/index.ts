@@ -52,6 +52,7 @@ import {
   confirmPasswordWriteLocked,
   guardPasswordAccountCreate,
   guardPasswordAccountUpdate,
+  markChangePasswordRevokeOtherSessions,
 } from "./password-write-lock";
 import { hasProvedEmail, recordProvedEmail } from "./proved-email";
 import { notifySessionEnded, sessionEndCause } from "./session-ended-listeners";
@@ -523,6 +524,14 @@ export const auth = betterAuth({
       // Sign-up answers the same for a free and a registered address, so it is no
       // account-existence oracle (./signup-response.ts).
       await refuseSignUpInputBeforeLookup(ctx);
+      if (
+        ctx.path === "/change-password" &&
+        typeof ctx.body === "object" &&
+        ctx.body !== null &&
+        (ctx.body as Record<string, unknown>).revokeOtherSessions === true
+      ) {
+        markChangePasswordRevokeOtherSessions();
+      }
       await secureAccountBeforePasswordReset(ctx);
       if (resetToken) preparePasswordResetFinalization(ctx.context);
     }),

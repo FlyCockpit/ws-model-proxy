@@ -3,6 +3,7 @@ import { ORPCError } from "@orpc/server";
 import type { Session } from "@ws-model-proxy/auth";
 import { isForceTwoFactorRequired } from "@ws-model-proxy/auth/force-two-factor-policy";
 import { isAdminRole } from "@ws-model-proxy/auth/roles";
+import prisma from "@ws-model-proxy/db";
 import type { Context } from "./context";
 import { callerMayReach, isHumanCaller } from "./contracts/auth-context";
 import type { ProcedureAccess } from "./contracts/procedure";
@@ -16,7 +17,19 @@ function notFound() {
 }
 
 async function assertTwoFactorPolicy(session: Session): Promise<void> {
-  if ((await isForceTwoFactorRequired()) && !session.user.twoFactorEnabled) {
+  if (!(await isForceTwoFactorRequired())) return;
+  const actorId = session.session?.impersonatedBy;
+  if (typeof actorId === "string" && actorId.length > 0) {
+    const actor = await prisma.user.findUnique({
+      where: { id: actorId },
+      select: { twoFactorEnabled: true },
+    });
+    if (actor?.twoFactorEnabled !== true) {
+      throw forbidden("Two-factor authentication setup is required.");
+    }
+    return;
+  }
+  if (!session.user.twoFactorEnabled) {
     throw forbidden("Two-factor authentication setup is required.");
   }
 }
@@ -41,9 +54,14 @@ export type AdminAuthorityFailure = "not-admin" | "two-factor";
  */
 export async function checkAdminAuthority(
   session: AdminAuthoritySession,
+  options?: { skipTwoFactor?: boolean },
 ): Promise<{ ok: true } | { ok: false; reason: AdminAuthorityFailure }> {
   if (!isVerifiedAdmin(session)) return { ok: false, reason: "not-admin" };
-  if ((await isForceTwoFactorRequired()) && !session.user.twoFactorEnabled) {
+  if (
+    !options?.skipTwoFactor &&
+    (await isForceTwoFactorRequired()) &&
+    !session.user.twoFactorEnabled
+  ) {
     return { ok: false, reason: "two-factor" };
   }
   return { ok: true };

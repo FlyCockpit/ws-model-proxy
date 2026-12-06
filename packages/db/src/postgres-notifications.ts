@@ -3,6 +3,9 @@ import { Client } from "pg";
 /** When `Client.end()` waits on a stalled peer, destroy the socket after this bound. */
 export const POSTGRES_NOTIFICATION_LISTENER_CLOSE_TIMEOUT_MS = 2_000;
 
+/** Postgres NOTIFY channel carrying revoked node credential IDs across server replicas. */
+export const NODE_REVOCATION_NOTIFY_CHANNEL = "wsmp_node_revocation";
+
 /** Bound queued burst notifications so a stalled consumer cannot grow memory without limit. */
 const MAX_QUEUED_NOTIFICATIONS = 1_024;
 

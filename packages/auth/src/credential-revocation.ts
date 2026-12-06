@@ -1,9 +1,124 @@
 import { randomBytes } from "node:crypto";
-import prisma from "@ws-model-proxy/db";
+import prisma, { type Prisma } from "@ws-model-proxy/db";
 import { fenceOwners, runCapacityOrderedTransaction } from "@ws-model-proxy/db/capacity-lock-order";
+import { NODE_REVOCATION_NOTIFY_CHANNEL } from "@ws-model-proxy/db/postgres-notifications";
 import { hashPassword } from "better-auth/crypto";
 import { notifyMachineCredentialsRevoked } from "./machine-credential-listeners";
 import { notifyUserBanned } from "./user-ban-listeners";
+
+/**
+ * Transactional core of standing credential revocation. Must be called inside a
+ * transaction that already holds the user's owner fence (`fenceOwners(tx, [userId])`).
+ *
+ * When `keepSessionToken` or `keepSessionId` is provided (password change with
+ * sign-out), machine credentials/enrollment codes are preserved; recovery and
+ * quarantine revoke them too and return the affected `NodeCredential` IDs for
+ * post-commit cross-replica disconnect notification.
+ */
+export async function revokeUserCredentialsInTx(
+  tx: Prisma.TransactionClient,
+  userId: string,
+  {
+    keepSessionToken,
+    keepSessionId,
+    preserveMachines = keepSessionToken !== undefined || keepSessionId !== undefined,
+    now = new Date(),
+  }: {
+    keepSessionToken?: string;
+    keepSessionId?: string;
+    preserveMachines?: boolean;
+    now?: Date;
+  } = {},
+): Promise<{ revokedCredentialIds: string[] }> {
+  // Auth has no secondary session storage and cookieCache is disabled (index.ts).
+  // Delete in the credential transaction so a cached request context cannot mint
+  // after this fence releases, even if the post-reset sweep fails. An admin's
+  // impersonation sessions belong to the target user, but recovery of the acting
+  // admin must revoke those too. Repeat that deletion in the post-sweep and on a
+  // password change with sign-out, while keeping its current session.
+  const ownSessionFilter =
+    keepSessionToken !== undefined
+      ? { userId, token: { not: keepSessionToken } }
+      : keepSessionId !== undefined
+        ? { userId, id: { not: keepSessionId } }
+        : { userId };
+  await tx.session.deleteMany({
+    where: { OR: [ownSessionFilter, { impersonatedBy: userId }] },
+  });
+  // Better Auth 1.7.29 two-factor stores the user id only on the 2fa-* login
+  // challenge and trust-device-* rows. OTP values are `${hashedCode}:${attempts}`
+  // and attempt counters are numeric strings, so collect their parent challenge
+  // identifiers before deleting anything. Repeat in both sweeps under the fence.
+  const challenges = await tx.verification.findMany({
+    where: { value: userId, identifier: { startsWith: "2fa-" } },
+    select: { identifier: true },
+  });
+  await tx.verification.deleteMany({
+    where: {
+      OR: [
+        { value: userId, identifier: { startsWith: "2fa-" } },
+        { value: userId, identifier: { startsWith: "trust-device-" } },
+        {
+          identifier: {
+            in: challenges.flatMap(({ identifier }) => [
+              `2fa-otp-${identifier}`,
+              `2fa-attempts-${identifier}`,
+            ]),
+          },
+        },
+        // OTPs requested with an authenticated session use userId!sessionId.
+        { identifier: { startsWith: `2fa-otp-${userId}!` } },
+      ],
+    },
+  });
+  const standing = { userId, revokedAt: null };
+  const revoked = { revokedAt: now };
+  await tx.apiKey.updateMany({ where: standing, data: revoked });
+  await tx.agentToken.updateMany({ where: standing, data: revoked });
+  await tx.mcpGrant.updateMany({ where: standing, data: revoked });
+  // Password change keeps machines; recovery/quarantine revoke every unrevoked
+  // code (including partly used multi-use codes) and credential, never Nodes.
+  let revokedCredentialIds: string[] = [];
+  if (!preserveMachines) {
+    const activeNodeCreds = await tx.nodeCredential.findMany({
+      where: standing,
+      select: { id: true },
+    });
+    revokedCredentialIds = (activeNodeCreds ?? []).map((row) => row.id);
+    await tx.nodeCredential.updateMany({ where: standing, data: revoked });
+    await tx.nodeEnrollmentCode.updateMany({ where: standing, data: revoked });
+  }
+  await tx.oauthRefreshToken.updateMany({
+    where: { userId, revoked: null },
+    data: { revoked: now },
+  });
+  await tx.oauthAccessToken.updateMany({
+    where: { userId, revoked: null },
+    data: { revoked: now },
+  });
+  await tx.oauthConsent.deleteMany({ where: { userId } });
+  await tx.oauthAccessToken.deleteMany({ where: { userId, clientId: "cockpit-code" } });
+  await tx.oauthRefreshToken.deleteMany({ where: { userId, clientId: "cockpit-code" } });
+  await tx.deviceCode.deleteMany({ where: { userId } });
+  await tx.queuedNodeCommand.updateMany({
+    where: { userId, state: "QUEUED" },
+    data: {
+      state: "EXPIRED",
+      decidedAt: now,
+      decidedBy: null,
+      outcome: "credential_revoked",
+    },
+  });
+  await tx.claimReleaseRequest.updateMany({
+    where: { userId, state: "PENDING" },
+    data: {
+      state: "CLEARED",
+      pendingRankId: null,
+      decidedAt: now,
+    },
+  });
+  return { revokedCredentialIds };
+}
 
 /**
  * Password recovery and a password change with sign-out revoke standing access.
@@ -23,73 +138,22 @@ export async function revokeUserCredentials(
   { keepSessionToken }: { keepSessionToken?: string } = {},
 ): Promise<void> {
   try {
-    await runCapacityOrderedTransaction(prisma, async (tx) => {
+    const { revokedCredentialIds } = await runCapacityOrderedTransaction(prisma, async (tx) => {
       await fenceOwners(tx, [userId]);
-      // Auth has no secondary session storage and cookieCache is disabled (index.ts).
-      // Delete in the credential transaction so a cached request context cannot mint
-      // after this fence releases, even if the post-reset sweep fails. An admin's
-      // impersonation sessions belong to the target user, but recovery of the acting
-      // admin must revoke those too. Repeat that deletion in the post-sweep and on a
-      // password change with sign-out, while keeping its newly created current session.
-      await tx.session.deleteMany({
-        where: keepSessionToken
-          ? { OR: [{ userId, token: { not: keepSessionToken } }, { impersonatedBy: userId }] }
-          : { OR: [{ userId }, { impersonatedBy: userId }] },
-      });
-      // Better Auth 1.7.29 two-factor stores the user id only on the 2fa-* login
-      // challenge and trust-device-* rows. OTP values are `${hashedCode}:${attempts}`
-      // and attempt counters are numeric strings, so collect their parent challenge
-      // identifiers before deleting anything. Repeat in both sweeps under the fence.
-      const challenges = await tx.verification.findMany({
-        where: { value: userId, identifier: { startsWith: "2fa-" } },
-        select: { identifier: true },
-      });
-      await tx.verification.deleteMany({
-        where: {
-          OR: [
-            { value: userId, identifier: { startsWith: "2fa-" } },
-            { value: userId, identifier: { startsWith: "trust-device-" } },
-            {
-              identifier: {
-                in: challenges.flatMap(({ identifier }) => [
-                  `2fa-otp-${identifier}`,
-                  `2fa-attempts-${identifier}`,
-                ]),
-              },
-            },
-            // OTPs requested with an authenticated session use userId!sessionId.
-            { identifier: { startsWith: `2fa-otp-${userId}!` } },
-          ],
-        },
-      });
-      const now = new Date();
-      const standing = { userId, revokedAt: null };
-      const revoked = { revokedAt: now };
-      await tx.apiKey.updateMany({ where: standing, data: revoked });
-      await tx.agentToken.updateMany({ where: standing, data: revoked });
-      await tx.mcpGrant.updateMany({ where: standing, data: revoked });
-      // Password change keeps machines; recovery/quarantine revoke every unrevoked
-      // code (including partly used multi-use codes) and credential, never Nodes.
-      if (!keepSessionToken) {
-        await tx.nodeCredential.updateMany({ where: standing, data: revoked });
-        await tx.nodeEnrollmentCode.updateMany({ where: standing, data: revoked });
-      }
-      await tx.oauthRefreshToken.updateMany({
-        where: { userId, revoked: null },
-        data: { revoked: now },
-      });
-      await tx.oauthAccessToken.updateMany({
-        where: { userId, revoked: null },
-        data: { revoked: now },
-      });
-      await tx.oauthConsent.deleteMany({ where: { userId } });
-      await tx.oauthAccessToken.deleteMany({ where: { userId, clientId: "cockpit-code" } });
-      await tx.oauthRefreshToken.deleteMany({ where: { userId, clientId: "cockpit-code" } });
-      await tx.deviceCode.deleteMany({ where: { userId } });
+      return revokeUserCredentialsInTx(tx, userId, { keepSessionToken });
     });
     // Reuse the ban announcement to end this user's open streams and relay work.
     // This announces lost access only; it does not ban the user.
-    if (!keepSessionToken) await notifyMachineCredentialsRevoked(userId);
+    if (keepSessionToken === undefined) {
+      await notifyMachineCredentialsRevoked(userId);
+      for (const credentialId of revokedCredentialIds) {
+        try {
+          await prisma.$executeRaw`SELECT pg_notify(${NODE_REVOCATION_NOTIFY_CHANNEL}, ${credentialId})`;
+        } catch {
+          // Best-effort cross-replica wake; local sockets already closed and periodic sweep covers peers.
+        }
+      }
+    }
     await notifyUserBanned(userId);
   } catch (error) {
     console.error(

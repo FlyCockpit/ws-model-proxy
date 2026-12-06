@@ -49,11 +49,13 @@ function authorizationCodeMarkers(userId: string): Prisma.VerificationWhereInput
   ];
 }
 
-/** "match" for this person's code for this client; "other" when provably not; else "unknown". */
+/** "match" for this person's code for this client/generation; "other" when provably not; else "unknown". */
 function inspectAuthorizationCode(
   value: string,
   userId: string,
   clientId: string,
+  referenceId?: string,
+  deriveReferenceId?: (sessionId: string) => string,
 ): "match" | "other" | "unknown" {
   if (value.length > VALUE_MAX_LENGTH) return "unknown";
   let parsed: unknown;
@@ -67,7 +69,17 @@ function inspectAuthorizationCode(
   if (record.type !== "authorization_code" || record.userId !== userId) return "other";
   const query = record.query;
   if (query === null || typeof query !== "object" || Array.isArray(query)) return "other";
-  return (query as Record<string, unknown>).client_id === clientId ? "match" : "other";
+  if ((query as Record<string, unknown>).client_id !== clientId) return "other";
+  if (referenceId !== undefined) {
+    const codeRef =
+      typeof record.referenceId === "string"
+        ? record.referenceId
+        : typeof record.sessionId === "string" && deriveReferenceId
+          ? deriveReferenceId(record.sessionId)
+          : null;
+    if (codeRef !== null && codeRef !== referenceId) return "other";
+  }
+  return "match";
 }
 
 type SweepTx = { verification: Prisma.TransactionClient["verification"] };
@@ -79,7 +91,13 @@ type SweepTx = { verification: Prisma.TransactionClient["verification"] };
  */
 export async function sweepPendingAuthorizationCodes(
   tx: SweepTx,
-  input: { userId: string; clientId: string; now: Date },
+  input: {
+    userId: string;
+    clientId: string;
+    referenceId?: string;
+    deriveReferenceId?: (sessionId: string) => string;
+    now: Date;
+  },
 ): Promise<number> {
   const markers = authorizationCodeMarkers(input.userId);
   const matched: string[] = [];
@@ -98,7 +116,13 @@ export async function sweepPendingAuthorizationCodes(
       select: { id: true, value: true },
     });
     for (const row of rows) {
-      const verdict = inspectAuthorizationCode(row.value, input.userId, input.clientId);
+      const verdict = inspectAuthorizationCode(
+        row.value,
+        input.userId,
+        input.clientId,
+        input.referenceId,
+        input.deriveReferenceId,
+      );
       if (verdict === "unknown") throw incomplete();
       if (verdict === "match") matched.push(row.id);
     }

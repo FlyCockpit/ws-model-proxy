@@ -21,6 +21,7 @@ const { MCP_READ_TOOLS, MCP_TOOL_NAMES, MCP_TOOLS } = await import("@ws-model-pr
 const {
   cancelMcpToolCallsForToken,
   cancelMcpToolCallsForNarrowedCredential,
+  cancelMcpToolCallsForUser,
   mcpToolAllowed,
   resetMcpToolRateLimitsForTests,
   routeToolCall,
@@ -816,6 +817,52 @@ describe("cancellation", () => {
     });
     expect(structured(result).error).toEqual({ code: "REQUEST_ABORTED" });
     expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("aborts in-flight and pre-revocation calls for a user via cancelMcpToolCallsForUser without blocking later reads", async () => {
+    let started!: () => void;
+    const running = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const earlyDispatch = testDispatch(["read"], { tokenId: "user-tok-1" });
+    const inFlightCall = runMcpTool(tool("nodes_get"), {
+      dispatch: earlyDispatch,
+      args: {},
+      invoke: async (_ctx, _path, _input, signal) => {
+        started();
+        return new Promise((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+        });
+      },
+    });
+    await running;
+    expect(cancelMcpToolCallsForUser(earlyDispatch.orpcContext.auth.userId)).toBe(1);
+    expect(structured(await inFlightCall).error).toEqual({ code: "REQUEST_ABORTED" });
+
+    // A call whose access snapshot predates the user revocation is aborted on registration.
+    const lateOld = testDispatch(["read"], { tokenId: "user-tok-2", accessReadAt: 0 });
+    const invokeLate = vi.fn(async () => ({}));
+    const lateResult = await runMcpTool(tool("nodes_get"), {
+      dispatch: lateOld,
+      args: {},
+      invoke: invokeLate,
+    });
+    expect(structured(lateResult).error).toEqual({ code: "REQUEST_ABORTED" });
+    expect(invokeLate).not.toHaveBeenCalled();
+
+    // A fresh credential read AFTER the revocation is still admitted.
+    const freshDispatch = testDispatch(["read"], {
+      tokenId: "user-tok-3",
+      accessReadAt: performance.now() + 10,
+    });
+    const invokeFresh = vi.fn(async () => ({ nodes: [] }));
+    const freshResult = await runMcpTool(tool("nodes_get"), {
+      dispatch: freshDispatch,
+      args: {},
+      invoke: invokeFresh,
+    });
+    expect(freshResult.isError).not.toBe(true);
+    expect(invokeFresh).toHaveBeenCalledTimes(1);
   });
 
   it.each(["oauth", "agent_token"] as const)(

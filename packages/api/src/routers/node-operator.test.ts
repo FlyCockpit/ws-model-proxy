@@ -884,6 +884,7 @@ describe("browser terminals and queued commands", () => {
   it("runs a queued command: the terminal opens with the text typed", async () => {
     const ops = operator();
     db.queuedNodeCommand.findFirst.mockResolvedValue(queuedRow as never);
+    db.agentToken.findFirst.mockResolvedValue({ id: "tok1", expiresAt: null } as never);
     db.node.findFirst.mockResolvedValue(fullNode as never);
     db.queuedNodeCommand.updateMany.mockResolvedValue({ count: 1 });
     db.queuedNodeCommand.findUnique.mockResolvedValue({
@@ -909,6 +910,7 @@ describe("browser terminals and queued commands", () => {
 
   it("refuses a queued command whose node became Relay only, and records why", async () => {
     db.queuedNodeCommand.findFirst.mockResolvedValue(queuedRow as never);
+    db.agentToken.findFirst.mockResolvedValue({ id: "tok1", expiresAt: null } as never);
     db.node.findFirst.mockResolvedValue({ ...fullNode, trust: "RELAY" } as never);
     db.queuedNodeCommand.updateMany.mockResolvedValue({ count: 1 });
     await expect(
@@ -929,6 +931,7 @@ describe("browser terminals and queued commands", () => {
       }),
     );
     db.queuedNodeCommand.findFirst.mockResolvedValue(queuedRow as never);
+    db.agentToken.findFirst.mockResolvedValue({ id: "tok1", expiresAt: null } as never);
     db.node.findFirst.mockResolvedValue(fullNode as never);
     await expect(
       client(PERSON, ops).queued.run({ queuedCommandId: "q1", cols: 80, rows: 24 }),
@@ -950,6 +953,38 @@ describe("browser terminals and queued commands", () => {
     expect(db.queuedNodeCommand.updateMany.mock.calls[0]?.[0]?.data).toMatchObject({
       state: "EXPIRED",
       decidedBy: null,
+    });
+  });
+
+  it("expires and refuses a queued command when its originating agent token was revoked", async () => {
+    db.queuedNodeCommand.findFirst.mockResolvedValue(queuedRow as never);
+    db.agentToken.findFirst.mockResolvedValue(null);
+    db.queuedNodeCommand.updateMany.mockResolvedValue({ count: 1 });
+    await expect(
+      client(PERSON, operator()).queued.run({ queuedCommandId: "q1", cols: 80, rows: 24 }),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(db.queuedNodeCommand.updateMany.mock.calls[0]?.[0]?.data).toMatchObject({
+      state: "EXPIRED",
+      decidedBy: null,
+      outcome: "credential_revoked",
+    });
+  });
+
+  it("expires and refuses a queued command when its originating MCP grant was revoked", async () => {
+    db.queuedNodeCommand.findFirst.mockResolvedValue({
+      ...queuedRow,
+      agentTokenId: null,
+      mcpGrantId: "grant-1",
+    } as never);
+    db.mcpGrant.findFirst.mockResolvedValue(null);
+    db.queuedNodeCommand.updateMany.mockResolvedValue({ count: 1 });
+    await expect(
+      client(PERSON, operator()).queued.run({ queuedCommandId: "q1", cols: 80, rows: 24 }),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(db.queuedNodeCommand.updateMany.mock.calls[0]?.[0]?.data).toMatchObject({
+      state: "EXPIRED",
+      decidedBy: null,
+      outcome: "credential_revoked",
     });
   });
 

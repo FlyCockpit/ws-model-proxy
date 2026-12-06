@@ -78,7 +78,13 @@ const db = vi.hoisted(() => {
       })),
     },
     nodeEnrollmentCode: updateMany(),
-    nodeCredential: updateMany(),
+    nodeCredential: {
+      ...updateMany(),
+      findMany: vi.fn(async () => [] as Array<{ id: string }>),
+    },
+    queuedNodeCommand: updateMany(),
+    claimReleaseRequest: updateMany(),
+    appSetting: { findUnique: vi.fn(async () => null) },
     oauthRefreshToken: updateMany(),
     oauthAccessToken: updateMany(),
     oauthConsent: { deleteMany: vi.fn(async () => ({ count: 1 })) },
@@ -97,6 +103,12 @@ const db = vi.hoisted(() => {
       }),
     },
     user: {
+      findUnique: vi.fn(async () => ({
+        banned: false,
+        banExpires: null,
+        deletionRequestedAt: null,
+        twoFactorEnabled: false,
+      })),
       updateMany: vi.fn(async ({ where, data }: { where: Row; data: Row }) => {
         const rows = memory.user?.filter((row) => matches(row, where)) ?? [];
         for (const row of rows) Object.assign(row, data);
@@ -247,6 +259,7 @@ afterEach(() => vi.restoreAllMocks());
 
 describe("password credential revocation", { timeout: 30_000 }, () => {
   it("revokes only this user's CLI/API credentials together under the owner fence", async () => {
+    db.tx.nodeCredential.findMany.mockResolvedValueOnce([{ id: "nc-1" }]);
     await revokeUserCredentials("u1");
     expect(db.transaction).toHaveBeenCalledTimes(1);
     expect(db.tx.$queryRaw.mock.calls[0]?.slice(1)).toEqual([["00:owner:u1"], true]);
@@ -267,11 +280,24 @@ describe("password credential revocation", { timeout: 30_000 }, () => {
     expect(db.tx.oauthConsent.deleteMany).toHaveBeenCalledExactlyOnceWith({
       where: { userId: "u1" },
     });
+    expect(db.tx.queuedNodeCommand.updateMany).toHaveBeenCalledWith({
+      where: { userId: "u1", state: "QUEUED" },
+      data: expect.objectContaining({ state: "EXPIRED", outcome: "credential_revoked" }),
+    });
+    expect(db.tx.claimReleaseRequest.updateMany).toHaveBeenCalledWith({
+      where: { userId: "u1", state: "PENDING" },
+      data: expect.objectContaining({ state: "CLEARED", pendingRankId: null }),
+    });
     for (const model of [db.tx.nodeEnrollmentCode, db.tx.nodeCredential])
       expect(model.updateMany).toHaveBeenCalledWith({
         where: { userId: "u1", revokedAt: null },
         data: { revokedAt: expect.any(Date) },
       });
+    expect(db.tx.$executeRaw).toHaveBeenCalledWith(
+      expect.arrayContaining([expect.stringContaining("pg_notify")]),
+      "wsmp_node_revocation",
+      "nc-1",
+    );
     expect(db.tx.session.deleteMany).toHaveBeenCalledExactlyOnceWith({
       where: { OR: [{ userId: "u1" }, { impersonatedBy: "u1" }] },
     });

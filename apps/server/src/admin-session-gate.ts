@@ -42,6 +42,7 @@ async function getCookieSession(headers: Headers): Promise<Session | null> {
 // actor is loaded directly, also apply the shared ban/deletion access rule.
 async function checkVerifiedAdminUser(
   user: Prisma.UserGetPayload<{ select: typeof impersonatorSelect }>,
+  options?: { skipTwoFactor?: boolean },
 ): Promise<{ ok: true } | AdminGateFailure> {
   if (userCredentialAccessBlocked(user, new Date())) {
     return {
@@ -51,7 +52,7 @@ async function checkVerifiedAdminUser(
       errorDescription: "Verified admin access required",
     };
   }
-  const authority = await checkAdminAuthority({ user });
+  const authority = await checkAdminAuthority({ user }, options);
   if (!authority.ok) {
     return {
       ok: false,
@@ -142,7 +143,10 @@ export async function requireImpersonatorIsVerifiedAdmin(
       select: { user: { select: impersonatorSelect } },
     });
     if (!original) return UNAUTHENTICATED;
-    const check = await checkVerifiedAdminUser(original.user);
+    // Always let a live verified admin exit impersonation back to their own
+    // session (where forced-2FA setup is enforced) even if force2fa turned on
+    // while they were impersonating.
+    const check = await checkVerifiedAdminUser(original.user, { skipTwoFactor: true });
     if (!check.ok) return check;
     return { ok: true, session };
   } catch {

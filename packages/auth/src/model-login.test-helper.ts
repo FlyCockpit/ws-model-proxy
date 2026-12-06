@@ -126,6 +126,8 @@ vi.mock("@ws-model-proxy/db", () => {
     oauthRefreshToken: table("oauthRefreshToken"),
     oauthAccessToken: table("oauthAccessToken"),
     oauthConsent: table("oauthConsent"),
+    queuedNodeCommand: table("queuedNodeCommand"),
+    claimReleaseRequest: table("claimReleaseRequest"),
     appSetting: {
       findUnique: vi.fn(async (args?: { where?: { key?: string } }) => {
         if (args?.where?.key === "force2fa") return { value: String(state.force2fa) };

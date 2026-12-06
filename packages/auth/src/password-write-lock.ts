@@ -76,6 +76,8 @@ const POLL_MS = 50;
 type HeldLock = {
   path: string;
   userId: string;
+  sessionId?: string;
+  revokeOtherSessions: boolean;
   held: boolean;
   expiresAt: number;
   /** Answers true only while the lock transaction is still open (and so still holds the lock). */
@@ -156,6 +158,8 @@ export async function withPasswordWriteLock(
       const lock: HeldLock = {
         path,
         userId: target.userId,
+        sessionId: target.sessionId,
+        revokeOtherSessions: false,
         held: false,
         expiresAt: performance.now() + HELD_FOR_MS,
         probe: async () => false,
@@ -313,4 +317,38 @@ export async function confirmPasswordWriteLocked({
 /** Whether this request is a reset, even if its password lock has lapsed. */
 export function isResetPasswordWrite(): boolean {
   return heldFor.getStore()?.path === RESET_PASSWORD_PATH;
+}
+
+/**
+ * Mark an in-flight `/change-password` request as requesting `revokeOtherSessions`.
+ * Called in `hooks.before` so the selective adapter commits the password update and
+ * standing-credential revocation atomically in a single transaction.
+ */
+export function markChangePasswordRevokeOtherSessions(): void {
+  const lock = heldFor.getStore();
+  if (lock?.path === CHANGE_PASSWORD_PATH) {
+    lock.revokeOtherSessions = true;
+  }
+}
+
+/**
+ * Returns the revocation context when the current request is a locked
+ * `/change-password` with `revokeOtherSessions: true`, otherwise null.
+ */
+export function changePasswordRevocationContext(): {
+  userId: string;
+  keepSessionId: string;
+} | null {
+  const lock = heldFor.getStore();
+  if (
+    !lock ||
+    lock.path !== CHANGE_PASSWORD_PATH ||
+    !lock.revokeOtherSessions ||
+    typeof lock.sessionId !== "string" ||
+    lock.sessionId.length === 0 ||
+    !passwordWriteLockHeld()
+  ) {
+    return null;
+  }
+  return { userId: lock.userId, keepSessionId: lock.sessionId };
 }

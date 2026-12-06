@@ -99,8 +99,16 @@ function denial(
   }
 }
 
+/**
+ * Keep ended dashboard session IDs long enough to cover the window between
+ * HTTP upgrade admission and WebSocket `onOpen` registration.
+ */
+const ENDED_SESSION_REMEMBER_MS = 2 * 60_000;
+const ENDED_SESSION_MAX = 4_096;
+
 export class RealtimeSessionRegistry {
   private readonly entries = new Set<Entry>();
+  private readonly recentlyEndedSessions = new Map<string, number>();
   private closed = false;
 
   constructor(
@@ -137,6 +145,14 @@ export class RealtimeSessionRegistry {
       candidate: null,
       checking: false,
     };
+    if (credential.kind === "dashboard" && this.isRecentlyEndedSession(credential.sessionId)) {
+      this.end(entry, "credential");
+      return {
+        resolved: () => {},
+        opened: () => {},
+        remove: () => {},
+      };
+    }
     this.entries.add(entry);
     return {
       resolved: (target, model) => {
@@ -186,6 +202,44 @@ export class RealtimeSessionRegistry {
       if (entry.credential.kind === "token" && entry.credential.tokenId === tokenId) {
         this.end(entry, "credential");
       }
+    }
+  }
+
+  /** A browser dashboard session ended (sign-out, revoke, demotion): end its sessions now. */
+  terminateForSession(sessionId: string) {
+    this.rememberEndedSession(sessionId);
+    for (const entry of [...this.entries]) {
+      if (entry.credential.kind === "dashboard" && entry.credential.sessionId === sessionId) {
+        this.end(entry, "credential");
+      }
+    }
+  }
+
+  private rememberEndedSession(sessionId: string, now = performance.now()) {
+    this.pruneEndedSessions(now);
+    this.recentlyEndedSessions.delete(sessionId);
+    this.recentlyEndedSessions.set(sessionId, now);
+    while (this.recentlyEndedSessions.size > ENDED_SESSION_MAX) {
+      const oldest = this.recentlyEndedSessions.keys().next().value;
+      if (oldest === undefined) break;
+      this.recentlyEndedSessions.delete(oldest);
+    }
+  }
+
+  private isRecentlyEndedSession(sessionId: string, now = performance.now()): boolean {
+    const endedAt = this.recentlyEndedSessions.get(sessionId);
+    if (endedAt === undefined) return false;
+    if (now - endedAt > ENDED_SESSION_REMEMBER_MS) {
+      this.recentlyEndedSessions.delete(sessionId);
+      return false;
+    }
+    return true;
+  }
+
+  private pruneEndedSessions(now = performance.now()) {
+    for (const [id, endedAt] of this.recentlyEndedSessions) {
+      if (now - endedAt > ENDED_SESSION_REMEMBER_MS) this.recentlyEndedSessions.delete(id);
+      else break;
     }
   }
 

@@ -1,14 +1,20 @@
 import prisma, { type Prisma } from "@ws-model-proxy/db";
-import { requireOwnerFences } from "@ws-model-proxy/db/capacity-lock-order";
+import {
+  fenceOwners,
+  requireOwnerFences,
+  runCapacityOrderedTransaction,
+} from "@ws-model-proxy/db/capacity-lock-order";
 import { BASE_ERROR_CODES, type BetterAuthOptions } from "better-auth";
 import { prismaAdapter } from "better-auth/adapters/prisma";
 import { APIError } from "better-auth/api";
+import { revokeUserCredentialsInTx } from "./credential-revocation.js";
 import { lockCredentialSetup, RESET_PASSWORD_IDENTIFIER_PREFIX } from "./credential-setup-lock.js";
 import { fenceImpersonationInsert } from "./impersonation-actor-fence.js";
 import { withLockSlot } from "./lock-slots.js";
 import { admitResetSpend, deleteResetLinks } from "./password-reset-links.js";
 import {
   assertPasswordWriteLocked,
+  changePasswordRevocationContext,
   isResetPasswordWrite,
   passwordWriteLockKey,
 } from "./password-write-lock.js";
@@ -167,8 +173,37 @@ export function createCredentialSetupAdapter(database = prisma) {
           });
         },
         update: async <T>(args: Parameters<Adapter["update"]>[0]): Promise<T | null> => {
-          if (args.model.toLowerCase() !== "user" || args.update.emailVerified !== true)
-            return inner.update<T>(args);
+          const model = args.model.toLowerCase();
+          if (
+            model === "account" &&
+            "password" in args.update &&
+            args.update.password !== undefined
+          ) {
+            const changeRevoke = changePasswordRevocationContext();
+            if (changeRevoke) {
+              if (tx) {
+                await fenceOwners(tx, [changeRevoke.userId]);
+                const updated = await inner.update<T>(args);
+                await revokeUserCredentialsInTx(tx, changeRevoke.userId, {
+                  keepSessionId: changeRevoke.keepSessionId,
+                  preserveMachines: true,
+                });
+                return updated;
+              }
+              // runCapacityOrderedTransaction acquires the nested lock slot reserved
+              // by withPasswordWriteLock; never double-acquire a slot here.
+              return runCapacityOrderedTransaction(database, async (client) => {
+                await fenceOwners(client, [changeRevoke.userId]);
+                const updated = await make(client).update<T>(args);
+                await revokeUserCredentialsInTx(client, changeRevoke.userId, {
+                  keepSessionId: changeRevoke.keepSessionId,
+                  preserveMachines: true,
+                });
+                return updated;
+              });
+            }
+          }
+          if (model !== "user" || args.update.emailVerified !== true) return inner.update<T>(args);
           return verificationWrite(args, (writer) => writer.update<T>(args));
         },
         updateMany: async (args) => {

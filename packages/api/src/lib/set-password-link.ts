@@ -10,6 +10,7 @@ import {
   CREDENTIAL_PROVIDER_ID,
   isInvitePending,
   readInviteState,
+  resetLinkMailedRecord,
 } from "@ws-model-proxy/auth/password-reset-links";
 import { DEFAULT_LOCALE, isSupportedLocale } from "@ws-model-proxy/config/locales";
 import prisma from "@ws-model-proxy/db";
@@ -87,10 +88,17 @@ export class SetPasswordLinkNotPendingError extends Error {
 export async function createSetPasswordLink({
   userId,
   locale,
+  mailedToEmail,
   now = new Date(),
 }: {
   userId: string;
   locale: unknown;
+  /**
+   * When set, records the mailbox-proof verification row atomically inside the
+   * same transaction as the reset token so an immediate click after sendEmail
+   * can never race ahead of the mailed marker.
+   */
+  mailedToEmail?: string;
   now?: Date;
 }): Promise<{ url: string; token: string; expiresAt: Date }> {
   const authContext = await auth.$context;
@@ -135,6 +143,12 @@ export async function createSetPasswordLink({
       },
       select: { id: true },
     });
+    if (mailedToEmail !== undefined) {
+      await tx.verification.create({
+        data: resetLinkMailedRecord({ token, userId, email: mailedToEmail, expiresAt }),
+        select: { id: true },
+      });
+    }
   });
 
   const callbackURL = inviteCallbackUrl(locale);

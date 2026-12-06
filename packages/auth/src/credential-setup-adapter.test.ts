@@ -3,8 +3,18 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 // Keep the pinned Prisma adapter; only the database checkout/delegates are fake.
 const db = vi.hoisted(() => ({
   user: { findFirst: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
+  account: { update: vi.fn() },
   verification: { findMany: vi.fn(), deleteMany: vi.fn() },
-  session: { create: vi.fn() },
+  session: { create: vi.fn(), findFirst: vi.fn(), deleteMany: vi.fn() },
+  apiKey: { updateMany: vi.fn() },
+  agentToken: { updateMany: vi.fn() },
+  mcpGrant: { updateMany: vi.fn() },
+  oauthRefreshToken: { updateMany: vi.fn(), deleteMany: vi.fn() },
+  oauthAccessToken: { updateMany: vi.fn(), deleteMany: vi.fn() },
+  oauthConsent: { deleteMany: vi.fn() },
+  deviceCode: { deleteMany: vi.fn() },
+  queuedNodeCommand: { updateMany: vi.fn() },
+  claimReleaseRequest: { updateMany: vi.fn() },
   $executeRaw: vi.fn(),
   $queryRaw: vi.fn(),
   $transaction: vi.fn(),
@@ -13,6 +23,12 @@ vi.mock("@ws-model-proxy/db", () => ({ default: db }));
 vi.mock("@ws-model-proxy/db/capacity-lock-order", () => ({
   fenceOwners: vi.fn(async () => {}),
   requireOwnerFences: vi.fn(async () => {}),
+  runCapacityOrderedTransaction: vi.fn(
+    async (_db: unknown, run: (tx: typeof db) => Promise<unknown>) => {
+      const { withLockSlot } = await import("./lock-slots");
+      return withLockSlot(() => db.$transaction(run));
+    },
+  ),
 }));
 const { configureLockSlots } = await import("@ws-model-proxy/db/lock-slots");
 configureLockSlots(3);
@@ -22,11 +38,13 @@ const adapter = createCredentialSetupAdapter()({});
 type Selector = Parameters<typeof adapter.update>[0]["where"][number];
 const user = { id: "InviteA", email: "InviteA@example.test", emailVerified: true };
 
-/** The impersonation fence's two reads: id order, then the rewritten actor row. */
+/** The impersonation fence's reads: id order, target FOR SHARE, then the rewritten actor row. */
 function actorRow(actor: { role: string }, onFence?: () => void) {
   db.$queryRaw.mockImplementation(async (...call: unknown[]) => {
-    if ((call[0] as TemplateStringsArray).join("?").includes("ORDER BY id"))
-      return [{ id: "actor" }, { id: "target" }];
+    const text = (call[0] as TemplateStringsArray).join("?");
+    if (text.includes("ORDER BY id")) return [{ id: "actor" }, { id: "target" }];
+    if (text.includes("FOR SHARE"))
+      return [{ banned: null, banExpires: null, deletionRequestedAt: null }];
     onFence?.();
     return [
       { emailVerified: true, banned: null, banExpires: null, deletionRequestedAt: null, ...actor },
@@ -160,5 +178,60 @@ describe("impersonation session insertion", () => {
       statusCode: 403,
     });
     expect(db.session.create).not.toHaveBeenCalled();
+  });
+});
+
+describe("atomic change-password credential revocation", () => {
+  it("writes the password and revokes standing credentials in the same transaction when revokeOtherSessions is armed", async () => {
+    const { markChangePasswordRevokeOtherSessions, withPasswordWriteLock } = await import(
+      "./password-write-lock"
+    );
+    db.$queryRaw.mockResolvedValue([{ locked: true }]);
+    db.session.findFirst.mockResolvedValue({ id: "sess-current" });
+    db.account.update.mockResolvedValue({ id: "acc-1", userId: "u1", password: "new-hash" });
+    const req = new Request("https://proxy.example.com/api/auth/change-password", {
+      method: "POST",
+    });
+    await withPasswordWriteLock(
+      "/change-password",
+      req,
+      async () => {
+        markChangePasswordRevokeOtherSessions();
+        await adapter.update({
+          model: "account",
+          where: [{ field: "id", value: "acc-1" }],
+          update: { password: "new-hash" },
+        });
+        return new Response(null, { status: 200 });
+      },
+      {
+        getSession: async () => ({
+          user: { id: "u1" },
+          session: { id: "sess-current" },
+        }),
+      },
+    );
+    expect(db.account.update).toHaveBeenCalledOnce();
+    expect(db.apiKey.updateMany).toHaveBeenCalledWith({
+      where: { userId: "u1", revokedAt: null },
+      data: { revokedAt: expect.any(Date) },
+    });
+    expect(db.mcpGrant.updateMany).toHaveBeenCalledWith({
+      where: { userId: "u1", revokedAt: null },
+      data: { revokedAt: expect.any(Date) },
+    });
+    expect(db.queuedNodeCommand.updateMany).toHaveBeenCalledWith({
+      where: { userId: "u1", state: "QUEUED" },
+      data: expect.objectContaining({ state: "EXPIRED", outcome: "credential_revoked" }),
+    });
+    expect(db.claimReleaseRequest.updateMany).toHaveBeenCalledWith({
+      where: { userId: "u1", state: "PENDING" },
+      data: expect.objectContaining({ state: "CLEARED", pendingRankId: null }),
+    });
+    expect(db.session.deleteMany).toHaveBeenCalledWith({
+      where: {
+        OR: [{ userId: "u1", id: { not: "sess-current" } }, { impersonatedBy: "u1" }],
+      },
+    });
   });
 });

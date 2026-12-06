@@ -516,27 +516,32 @@ const oauthGrants = {
     const userId = userIdOf(context);
     const grant = await prisma.mcpGrant.findFirst({
       where: { id: input.grantId, userId },
-      select: { id: true, clientId: true, revokedAt: true },
+      select: { id: true, clientId: true, referenceId: true, revokedAt: true },
     });
     if (!grant || isMcpPatClientId(grant.clientId))
       throw notFound("That key, token, connection, share or invite does not exist.");
     const now = new Date();
-    // Revoke every live token this client holds for the person and forget the consent (so
-    // reconnecting asks again), under the person's fence; every write names the person.
+    // Revoke every live token and consent belonging to this exact grant generation
+    // (leaving sibling generations for the same client intact), under the person's fence.
+    const generationScope = {
+      userId,
+      clientId: grant.clientId,
+      referenceId: grant.referenceId,
+    };
     await runAccessTransaction({ owners: [userId] }, async (tx) => {
       await tx.mcpGrant.updateMany({
         where: { id: grant.id, userId, revokedAt: null },
         data: { revokedAt: now },
       });
       await tx.oauthRefreshToken.updateMany({
-        where: { userId, clientId: grant.clientId, revoked: null },
+        where: { ...generationScope, revoked: null },
         data: { revoked: now },
       });
       await tx.oauthAccessToken.updateMany({
-        where: { userId, clientId: grant.clientId, revoked: null },
+        where: { ...generationScope, revoked: null },
         data: { revoked: now },
       });
-      await tx.oauthConsent.deleteMany({ where: { userId, clientId: grant.clientId } });
+      await tx.oauthConsent.deleteMany({ where: generationScope });
     });
     if (!grant.revokedAt) {
       await notifyRevoked(context, {
@@ -546,11 +551,22 @@ const oauthGrants = {
         clientId: grant.clientId,
       });
     }
-    // Then drop the client's pending authorization codes, which could otherwise still be
+    // Then drop pending authorization codes for this generation, which could otherwise still be
     // exchanged. Its own step, so rows it cannot clear (fail closed: CONFLICT, retry) never
     // hold back the token revocation above; a retry runs the whole revoke again.
     await runAccessTransaction({ owners: [userId] }, (tx) =>
-      sweepPendingAuthorizationCodes(tx, { userId, clientId: grant.clientId, now }),
+      sweepPendingAuthorizationCodes(tx, {
+        userId,
+        clientId: grant.clientId,
+        referenceId: grant.referenceId,
+        deriveReferenceId: (sessionId) =>
+          deriveMcpConsentReferenceId({
+            secret: env.BETTER_AUTH_SECRET,
+            sessionId,
+            clientId: grant.clientId,
+          }),
+        now,
+      }),
     );
     return { ok: true as const };
   }),

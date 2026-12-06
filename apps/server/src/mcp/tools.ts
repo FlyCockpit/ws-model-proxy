@@ -137,7 +137,7 @@ export function registerMcpTools(server: McpServer, ctx?: McpRequestContext): vo
 // ── in-flight calls per credential (revocation) ──
 
 /** One in-flight call (all calls end on revocation or narrowing). */
-type InFlightCall = { controller: AbortController };
+type InFlightCall = { controller: AbortController; userId: string };
 const inFlight = new Map<string, Set<InFlightCall>>();
 
 function credentialId(credential: McpRequestCredential): string {
@@ -211,19 +211,62 @@ export function cancelMcpToolCallsForNarrowedCredential(id: string): number {
   return calls.size;
 }
 
-function trackCall(credential: McpRequestCredential, parent: AbortSignal | undefined) {
+/** User id → account-wide revocation timestamp, compared with each request's access read. */
+const recentlyRevokedUsers = new Map<string, number>();
+
+function pruneRevokedUsers(now: number) {
+  for (const [key, at] of recentlyRevokedUsers) {
+    if (at + NARROWED_REMEMBER_MS > now) return;
+    recentlyRevokedUsers.delete(key);
+  }
+}
+
+function userRevokedSinceAccessRead(userId: string, accessReadAt: number): boolean {
+  pruneRevokedUsers(performance.now());
+  const at = recentlyRevokedUsers.get(userId);
+  return at !== undefined && at >= accessReadAt;
+}
+
+/**
+ * Aborts every in-flight MCP tool call belonging to `userId` and fences late
+ * registrations carrying an access snapshot read before this revocation.
+ */
+export function cancelMcpToolCallsForUser(userId: string): number {
+  const now = performance.now();
+  pruneRevokedUsers(now);
+  recentlyRevokedUsers.delete(userId);
+  recentlyRevokedUsers.set(userId, now);
+  let cancelled = 0;
+  for (const [id, calls] of inFlight) {
+    for (const call of [...calls]) {
+      if (call.userId !== userId) continue;
+      call.controller.abort();
+      calls.delete(call);
+      cancelled += 1;
+    }
+    if (calls.size === 0) inFlight.delete(id);
+  }
+  return cancelled;
+}
+
+function trackCall(
+  credential: McpRequestCredential,
+  userId: string,
+  parent: AbortSignal | undefined,
+) {
   const controller = new AbortController();
   const onAbort = () => controller.abort();
   if (
     parent?.aborted ||
     revokedRecently(credentialId(credential)) ||
-    narrowedSinceAccessRead(credential)
+    narrowedSinceAccessRead(credential) ||
+    userRevokedSinceAccessRead(userId, credential.accessReadAt)
   )
     controller.abort();
   else parent?.addEventListener("abort", onAbort, { once: true });
   const id = credentialId(credential);
   const set = inFlight.get(id) ?? new Set<InFlightCall>();
-  const call: InFlightCall = { controller };
+  const call: InFlightCall = { controller, userId };
   set.add(call);
   inFlight.set(id, set);
   return {
@@ -800,7 +843,7 @@ export async function runMcpTool(
     return toolError("Internal error", { error: { code: "INTERNAL_ERROR" }, requestId });
   }
 
-  const tracked = trackCall(credential, dispatch.signal);
+  const tracked = trackCall(credential, dispatch.orpcContext.auth.userId, dispatch.signal);
   const invoke = state.invoke ?? invokeBoundProcedure;
   try {
     const outputs: unknown[] = [];

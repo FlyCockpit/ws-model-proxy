@@ -92,6 +92,8 @@ vi.mock("@ws-model-proxy/db", () => {
     oauthRefreshToken: table("oauthRefreshToken"),
     oauthAccessToken: table("oauthAccessToken"),
     oauthConsent: table("oauthConsent"),
+    queuedNodeCommand: table("queuedNodeCommand"),
+    claimReleaseRequest: table("claimReleaseRequest"),
     $executeRaw: async () => 0,
     // A batch runs its statements; an interactive transaction gets a
     // client with the try-lock (password-write-lock.ts), released at its end.

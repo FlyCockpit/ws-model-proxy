@@ -237,6 +237,25 @@ describe("the admin-invited mark", () => {
     await markAdminInvited("u1");
     expect(db.verification.create).not.toHaveBeenCalled();
   });
+
+  it("writes the mailed marker atomically inside the same transaction when mailedToEmail is provided", async () => {
+    const now = new Date("2026-11-04T12:00:00Z");
+    const { token, expiresAt } = await createSetPasswordLink({
+      userId: "u1",
+      locale: "en-US",
+      mailedToEmail: "invitee@example.test",
+      now,
+    });
+    expect(db.$transaction).toHaveBeenCalledTimes(1);
+    expect(db.verification.create).toHaveBeenCalledTimes(2);
+    const mailedCreate = db.verification.create.mock.calls[1]?.[0]?.data;
+    expect(mailedCreate).toMatchObject({
+      identifier: expect.stringMatching(/^reset-password-mailed:/),
+      value: JSON.stringify({ userId: "u1", email: "invitee@example.test" }),
+      expiresAt,
+    });
+    expect(mailedCreate.identifier).not.toContain(token);
+  });
 });
 
 describe("inviteCallbackUrl", () => {

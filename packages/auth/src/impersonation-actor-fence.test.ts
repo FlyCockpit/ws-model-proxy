@@ -17,6 +17,11 @@ const liveAdmin = {
   banExpires: null,
   deletionRequestedAt: null,
 };
+const liveSubject = {
+  banned: null,
+  banExpires: null,
+  deletionRequestedAt: null,
+};
 const sql = (call: unknown[]) => (call[0] as TemplateStringsArray).join("?");
 const refusedActors = [
   { ...liveAdmin, role: "user" },
@@ -26,12 +31,24 @@ const refusedActors = [
   { ...liveAdmin, banned: true, banExpires: new Date(Date.now() + 60_000) },
   { ...liveAdmin, deletionRequestedAt: new Date() },
 ];
+const refusedSubjects = [
+  { ...liveSubject, banned: true },
+  { ...liveSubject, banned: true, banExpires: new Date(Date.now() + 60_000) },
+  { ...liveSubject, deletionRequestedAt: new Date() },
+];
 
-/** `$queryRaw`: the id-order read answers `order`, the actor rewrite answers `actor`. */
-function answer(order: string[], actor: unknown[] = [liveAdmin]) {
-  db.$queryRaw.mockImplementation(async (...call: unknown[]) =>
-    sql(call).includes("ORDER BY id") ? order.map((id) => ({ id })) : actor,
-  );
+/** `$queryRaw`: id-order read answers `order`, FOR SHARE read answers `subject`, actor rewrite answers `actor`. */
+function answer(
+  order: string[],
+  actor: unknown[] = [liveAdmin],
+  subject: unknown[] = [liveSubject],
+) {
+  db.$queryRaw.mockImplementation(async (...call: unknown[]) => {
+    const text = sql(call);
+    if (text.includes("ORDER BY id")) return order.map((id) => ({ id }));
+    if (text.includes("FOR SHARE")) return subject;
+    return actor;
+  });
 }
 
 beforeEach(() => {
@@ -48,20 +65,23 @@ describe("fenceImpersonationInsert", () => {
   ])("locks both user rows in the database's id order $order", async ({ order, steps }) => {
     const session = { userId: "Target", impersonatedBy: "actor" };
     const seen: string[] = [];
-    db.$executeRaw.mockImplementation(async (...call: unknown[]) => {
-      expect(sql(call)).toBe('SELECT id FROM "user" WHERE id = ? FOR SHARE');
-      expect(call[1]).toBe(session.userId);
-      seen.push("share");
-      return 1;
-    });
     db.$queryRaw.mockImplementation(async (...call: unknown[]) => {
-      if (sql(call).includes("ORDER BY id")) {
+      const text = sql(call);
+      if (text.includes("ORDER BY id")) {
         expect(call.slice(1)).toEqual([session.userId, session.impersonatedBy]);
         seen.push("order");
         return order.map((id) => ({ id }));
       }
-      expect(sql(call)).toContain('UPDATE "user" SET role = role WHERE id = ?');
-      expect(sql(call)).toContain('RETURNING role, "emailVerified", banned, "banExpires"');
+      if (text.includes("FOR SHARE")) {
+        expect(text).toContain(
+          'SELECT banned, "banExpires", "deletionRequestedAt" FROM "user" WHERE id = ? FOR SHARE',
+        );
+        expect(call[1]).toBe(session.userId);
+        seen.push("share");
+        return [liveSubject];
+      }
+      expect(text).toContain('UPDATE "user" SET role = role WHERE id = ?');
+      expect(text).toContain('RETURNING role, "emailVerified", banned, "banExpires"');
       expect(call[1]).toBe(session.impersonatedBy);
       seen.push("write");
       return [liveAdmin];
@@ -98,6 +118,16 @@ describe("fenceImpersonationInsert", () => {
       ).rejects.toMatchObject({ statusCode: 403, body: { code: "IMPERSONATOR_NOT_ADMIN" } });
     },
   );
+
+  it.each([...refusedSubjects.map((subject) => [subject]), []])(
+    "refuses an actively banned or deleting impersonation subject: %j",
+    async (...rows) => {
+      answer(["t", "a"], [liveAdmin], rows);
+      await expect(
+        fenceImpersonationInsert(db, { userId: "t", impersonatedBy: "a" }),
+      ).rejects.toMatchObject({ statusCode: 403, body: { code: "IMPERSONATION_SUBJECT_BLOCKED" } });
+    },
+  );
 });
 
 describe("refuseImpersonationByInactiveAdmin", () => {
@@ -107,17 +137,28 @@ describe("refuseImpersonationByInactiveAdmin", () => {
     expect(db.user.findUnique).not.toHaveBeenCalled();
   });
 
-  it("passes a live verified admin", async () => {
+  it("passes a live verified admin impersonating an active subject", async () => {
+    db.user.findUnique.mockResolvedValueOnce(liveAdmin).mockResolvedValueOnce(liveSubject);
     await refuseImpersonationByInactiveAdmin({ userId: "u", impersonatedBy: "a" });
     expect(db.user.findUnique).toHaveBeenCalledWith(
       expect.objectContaining({ where: { id: "a" } }),
     );
+    expect(db.user.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: "u" } }),
+    );
   });
 
-  it.each([...refusedActors, null])("refuses %j with 403", async (actor) => {
-    db.user.findUnique.mockResolvedValue(actor);
+  it.each([...refusedActors, null])("refuses inactive actor %j with 403", async (actor) => {
+    db.user.findUnique.mockResolvedValueOnce(actor);
     await expect(
       refuseImpersonationByInactiveAdmin({ userId: "u", impersonatedBy: "a" }),
     ).rejects.toMatchObject({ statusCode: 403, body: { code: "IMPERSONATOR_NOT_ADMIN" } });
+  });
+
+  it.each([...refusedSubjects, null])("refuses blocked subject %j with 403", async (subject) => {
+    db.user.findUnique.mockResolvedValueOnce(liveAdmin).mockResolvedValueOnce(subject);
+    await expect(
+      refuseImpersonationByInactiveAdmin({ userId: "u", impersonatedBy: "a" }),
+    ).rejects.toMatchObject({ statusCode: 403, body: { code: "IMPERSONATION_SUBJECT_BLOCKED" } });
   });
 });

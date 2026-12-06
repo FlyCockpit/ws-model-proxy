@@ -2,8 +2,10 @@ import { createHmac } from "node:crypto";
 import { getOAuthProviderState } from "@better-auth/oauth-provider";
 import prisma, { type Prisma } from "@ws-model-proxy/db";
 import { fenceOwners, runCapacityOrderedTransaction } from "@ws-model-proxy/db/capacity-lock-order";
+import { userCredentialAccessBlocked } from "@ws-model-proxy/db/user-deletion-access";
 import { APIError } from "better-auth/api";
 import { hasLiveCredentialSession } from "./credential-session";
+import { isForceTwoFactorRequired } from "./force-two-factor-policy";
 import { MODEL_CLIENT_ID } from "./model-login-config";
 
 /**
@@ -180,6 +182,131 @@ async function sanitizedGrantStorage<T>(operation: string, run: () => Promise<T>
   }
 }
 
+/** Event emitted post-commit when an MCP OAuth grant generation is revoked. */
+export type McpGrantRevokedEvent = {
+  userId: string;
+  grantId: string;
+  clientId: string;
+};
+
+type McpGrantRevokedListener = (event: McpGrantRevokedEvent) => void | Promise<void>;
+
+const mcpGrantRevokedListeners = new Set<McpGrantRevokedListener>();
+
+/** Subscribe to post-commit MCP grant revocations initiated by the OAuth provider layer. */
+export function onMcpGrantRevoked(listener: McpGrantRevokedListener): () => void {
+  mcpGrantRevokedListeners.add(listener);
+  return () => {
+    mcpGrantRevokedListeners.delete(listener);
+  };
+}
+
+async function notifyMcpGrantRevoked(event: McpGrantRevokedEvent): Promise<void> {
+  for (const listener of [...mcpGrantRevokedListeners]) {
+    try {
+      await listener(event);
+    } catch (error) {
+      console.error(
+        "[mcp-grant] revocation listener failed",
+        error instanceof Error ? error.name : typeof error,
+      );
+    }
+  }
+}
+
+/**
+ * Tombstone an MCP grant generation by its exact `(userId, clientId, referenceId)`
+ * identity under the owner fence, revoke its generation-scoped OAuth tokens,
+ * forget its consent, and notify live-work cancellation listeners post-commit.
+ */
+export async function revokeMcpGrantByReference({
+  userId,
+  clientId,
+  referenceId,
+  now = new Date(),
+}: {
+  userId: string;
+  clientId: string;
+  referenceId: string;
+  now?: Date;
+}): Promise<boolean> {
+  if (clientId === MODEL_CLIENT_ID) return false;
+  const outcome = await runCapacityOrderedTransaction(prisma, async (tx) => {
+    await fenceOwners(tx, [userId]);
+    let grant = await tx.mcpGrant.findUnique({
+      where: { userId_clientId_referenceId: { userId, clientId, referenceId } },
+      select: { id: true, revokedAt: true },
+    });
+    let newlyRevoked = false;
+    if (!grant) {
+      // Plant a tombstone even if a concurrent authorization-code replay races
+      // ahead of issueMcpGrantClaims so the racing exchange rejects on the tombstone.
+      const created = await tx.mcpGrant.create({
+        data: {
+          userId,
+          clientId,
+          referenceId,
+          scopes: ["READ"],
+          allNodes: true,
+          revokedAt: now,
+        },
+        select: { id: true, revokedAt: true },
+      });
+      grant = created;
+      newlyRevoked = true;
+    } else if (grant.revokedAt === null) {
+      const updated = await tx.mcpGrant.updateMany({
+        where: { id: grant.id, userId, revokedAt: null },
+        data: { revokedAt: now },
+      });
+      newlyRevoked = updated.count > 0;
+    }
+    const tokenScope = { userId, clientId, referenceId, revoked: null };
+    await tx.oauthRefreshToken.updateMany({ where: tokenScope, data: { revoked: now } });
+    await tx.oauthAccessToken.updateMany({ where: tokenScope, data: { revoked: now } });
+    await tx.oauthConsent.deleteMany({ where: { userId, clientId, referenceId } });
+    return { grantId: grant?.id ?? null, newlyRevoked };
+  });
+  if (outcome.newlyRevoked && outcome.grantId) {
+    await notifyMcpGrantRevoked({ userId, grantId: outcome.grantId, clientId });
+  }
+  return outcome.newlyRevoked;
+}
+
+async function assertMcpGrantUserEligible(
+  userId: string,
+  db: Pick<Prisma.TransactionClient, "user" | "appSetting">,
+): Promise<void> {
+  const user = await sanitizedGrantStorage("findGrantUser", () =>
+    db.user.findUnique({
+      where: { id: userId },
+      select: {
+        banned: true,
+        banExpires: true,
+        deletionRequestedAt: true,
+        twoFactorEnabled: true,
+      },
+    }),
+  );
+  if (!user || userCredentialAccessBlocked(user, new Date())) {
+    throw new McpGrantError("inactive-on-refresh", "User account is not eligible for MCP access");
+  }
+  const force2faRow = await sanitizedGrantStorage("findForce2faPolicy", () =>
+    db.appSetting.findUnique({
+      where: { key: "force2fa" },
+      select: { value: true },
+    }),
+  );
+  const forceTwoFactor =
+    force2faRow !== undefined ? force2faRow?.value === "true" : await isForceTwoFactorRequired();
+  if (forceTwoFactor && user.twoFactorEnabled !== true) {
+    throw new McpGrantError(
+      "inactive-on-refresh",
+      "Two-factor authentication setup is required for MCP access",
+    );
+  }
+}
+
 async function findGrantByReference(
   userId: string,
   clientId: string,
@@ -285,17 +412,22 @@ export async function issueMcpGrantClaims({
       }
       return { [MCP_GRANT_ID_CLAIM]: created.id };
     };
-    if (grantType === "refresh_token") return issue(prisma);
+    if (grantType === "refresh_token") {
+      await assertMcpGrantUserEligible(userId, prisma);
+      return issue(prisma);
+    }
     return runCapacityOrderedTransaction(prisma, async (tx) => {
       await fenceOwners(tx, [userId]);
       if (!(await hasLiveCredentialSession(tx, userId, sessionId)))
         throw new APIError("UNAUTHORIZED", { message: "A live session is required." });
+      await assertMcpGrantUserEligible(userId, tx);
       return issue(tx);
     });
   }
 
   // Read-only path (introspection, grantType undefined): exact reference,
   // active grant, never create, never substitute a sibling generation.
+  await assertMcpGrantUserEligible(userId, prisma);
   const exact = await findGrantByReference(userId, clientId, reference);
   if (exact !== null && exact.revokedAt === null) {
     return { [MCP_GRANT_ID_CLAIM]: exact.id };

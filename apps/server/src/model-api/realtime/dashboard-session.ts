@@ -28,6 +28,7 @@ export async function checkDashboardSession({
     where: { id: sessionId },
     select: {
       userId: true,
+      impersonatedBy: true,
       expiresAt: true,
       user: {
         select: {
@@ -42,6 +43,16 @@ export async function checkDashboardSession({
   if (!row || row.userId !== userId || row.expiresAt.getTime() <= now.getTime()) return "ended";
   // `user` is a required relation; a vanished row still refuses.
   if (!row.user || userCredentialAccessBlocked(row.user, now)) return "blocked";
-  if ((await twoFactorRequired()) && !row.user.twoFactorEnabled) return "two_factor_required";
+  if (await twoFactorRequired()) {
+    if (typeof row.impersonatedBy === "string" && row.impersonatedBy.length > 0) {
+      const actor = await prisma.user.findUnique({
+        where: { id: row.impersonatedBy },
+        select: { twoFactorEnabled: true },
+      });
+      if (actor?.twoFactorEnabled !== true) return "two_factor_required";
+    } else if (!row.user.twoFactorEnabled) {
+      return "two_factor_required";
+    }
+  }
   return "ok";
 }

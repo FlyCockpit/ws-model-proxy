@@ -5,7 +5,9 @@
  * degrade as each one documents.
  */
 /** PostgreSQL NOTIFY channel carrying revoked node credential IDs across replicas. */
-export const NODE_REVOCATION_NOTIFY_CHANNEL = "wsmp_node_revocation";
+import { NODE_REVOCATION_NOTIFY_CHANNEL } from "@ws-model-proxy/db/postgres-notifications";
+
+export { NODE_REVOCATION_NOTIFY_CHANNEL };
 
 export type NodeSecretWriteResult = {
   name: string;

@@ -47,15 +47,22 @@ vi.mock("@ws-model-proxy/db", () => {
     $queryRaw: vi.fn(async () => [{ acquired: true }]),
     deviceCode: update(() => state.memory.deviceCode ?? []),
     apiKey: update(() => []),
-    nodeCredential: update(() => []),
+    nodeCredential: {
+      ...update(() => []),
+      findMany: vi.fn(async () => [] as Array<{ id: string }>),
+    },
     nodeEnrollmentCode: update(() => []),
     agentToken: update(() => []),
+    queuedNodeCommand: update(() => []),
+    claimReleaseRequest: update(() => []),
+    appSetting: { findUnique: vi.fn(async () => null) },
     oauthRefreshToken: update(() => state.memory.oauthRefreshToken ?? []),
     oauthAccessToken: update(() => state.memory.oauthAccessToken ?? []),
     oauthConsent: { deleteMany: vi.fn(async () => ({ count: 0 })) },
     verification: {
       findFirst: vi.fn(async () => null),
       findMany: vi.fn(async () => []),
+      create: vi.fn(async ({ data }: { data: Row }) => ({ id: "v-1", ...data })),
       deleteMany: vi.fn(async () => ({ count: 0 })),
     },
     user: {

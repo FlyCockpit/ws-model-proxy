@@ -633,6 +633,42 @@ async function decideQueued(
   return decided.count === 1;
 }
 
+async function queuedCredentialStillLive(userId: string, row: QueuedRow): Promise<boolean> {
+  const now = new Date();
+  if (row.agentTokenId !== null) {
+    const token = await prisma.agentToken.findFirst({
+      where: {
+        id: row.agentTokenId,
+        userId,
+        grant: {
+          revokedAt: null,
+          scopes: { has: "COMMANDS" },
+          OR: [{ allNodes: true }, { Nodes: { some: { nodeId: row.nodeId } } }],
+        },
+        ...liveAgentTokenWhere(now, env.WMP_AGENT_TOKEN_ALLOW_NO_EXPIRY),
+      },
+      select: { id: true, expiresAt: true },
+    });
+    return (
+      token !== null && !mcpPatBlockedByPolicy(token.expiresAt, env.WMP_AGENT_TOKEN_ALLOW_NO_EXPIRY)
+    );
+  }
+  if (row.mcpGrantId !== null) {
+    const grant = await prisma.mcpGrant.findFirst({
+      where: {
+        id: row.mcpGrantId,
+        userId,
+        revokedAt: null,
+        scopes: { has: "COMMANDS" },
+        OR: [{ allNodes: true }, { Nodes: { some: { nodeId: row.nodeId } } }],
+      },
+      select: { id: true },
+    });
+    return grant !== null;
+  }
+  return true;
+}
+
 async function pendingQueued(userId: string, queuedCommandId: string): Promise<QueuedRow> {
   const row = await prisma.queuedNodeCommand.findFirst({
     where: { id: queuedCommandId, userId },
@@ -763,6 +799,12 @@ const queued = {
   run: contractProcedure(c.queued.run).handler(async ({ context, input }) => {
     const userId = userIdOf(context);
     const row = await pendingQueued(userId, input.queuedCommandId);
+    if (!(await queuedCredentialStillLive(userId, row))) {
+      await decideQueued(row.id, userId, "EXPIRED", "credential_revoked");
+      throw new ORPCError("CONFLICT", {
+        message: "The credential that queued this command is no longer active.",
+      });
+    }
     let node: OperatorNode;
     try {
       node = await fullControlNode(context, userId, row.nodeId);

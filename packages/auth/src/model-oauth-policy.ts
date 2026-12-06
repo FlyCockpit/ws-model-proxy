@@ -8,7 +8,11 @@ import { decodeBasicCredentials } from "better-auth/oauth2";
 import { isForceTwoFactorRequired } from "./force-two-factor-policy";
 import { canonicalMcpResource } from "./mcp-config";
 import { approvedScopes, consentAccepts, consentIssuedCode } from "./mcp-consent-level";
-import { resolveConsentReference } from "./mcp-grant";
+import {
+  deriveMcpConsentReferenceId,
+  resolveConsentReference,
+  revokeMcpGrantByReference,
+} from "./mcp-grant";
 import {
   deviceLoginEnabled,
   invalidModelGrant,
@@ -51,6 +55,52 @@ export function oauthTokenDigest(token: string): string {
 }
 function bindingOf(reference: string): string {
   return reference.startsWith("device:") ? reference : `consent:${reference}`;
+}
+
+function mcpCodeGrantIdentifier(codeId: string): string {
+  return `mcp-code-grant:${codeId}`;
+}
+
+/** How long to retain a consumed MCP authorization-code → grant binding (covers 600 s JWT TTL + margin). */
+const MCP_CODE_GRANT_BINDING_TTL_MS = 15 * 60_000;
+
+function parseMcpCodeBinding(
+  raw: unknown,
+): { userId: string; clientId: string; referenceId: string } | null {
+  if (typeof raw !== "string") return null;
+  try {
+    const parsed = record(JSON.parse(raw));
+    if (
+      typeof parsed.userId === "string" &&
+      typeof parsed.clientId === "string" &&
+      typeof parsed.referenceId === "string" &&
+      parsed.clientId !== MODEL_CLIENT_ID
+    ) {
+      return {
+        userId: parsed.userId,
+        clientId: parsed.clientId,
+        referenceId: parsed.referenceId,
+      };
+    }
+    if (parsed.type !== "authorization_code") return null;
+    const query = record(parsed.query);
+    const clientId = typeof query.client_id === "string" ? query.client_id : null;
+    const userId = typeof parsed.userId === "string" ? parsed.userId : null;
+    if (!clientId || clientId === MODEL_CLIENT_ID || !userId) return null;
+    const referenceId =
+      typeof parsed.referenceId === "string"
+        ? parsed.referenceId
+        : typeof parsed.sessionId === "string"
+          ? deriveMcpConsentReferenceId({
+              secret: env.BETTER_AUTH_SECRET,
+              sessionId: parsed.sessionId,
+              clientId,
+            })
+          : null;
+    return referenceId ? { userId, clientId, referenceId } : null;
+  } catch {
+    return null;
+  }
 }
 
 export function modelOAuthPolicy({ baseUrl }: { baseUrl: string }) {
@@ -336,8 +386,116 @@ export function modelOAuthPolicy({ baseUrl }: { baseUrl: string }) {
               // and live realtime sessions stop too, even if replay names another client.
               const codeId = oauthTokenDigest(body.code);
               const adapter = ctx.context.adapter;
+              let seenMcpCode: {
+                verificationId?: string;
+                userId: string;
+                clientId: string;
+                referenceId: string;
+              } | null = null;
+              let recordedCodeBinding = false;
+              const recordConsumedMcpCodeBinding = async (consumedRow?: unknown) => {
+                if (recordedCodeBinding) return;
+                const parsed =
+                  parseMcpCodeBinding(record(consumedRow).value) ??
+                  (seenMcpCode
+                    ? {
+                        userId: seenMcpCode.userId,
+                        clientId: seenMcpCode.clientId,
+                        referenceId: seenMcpCode.referenceId,
+                      }
+                    : null);
+                if (!parsed) return;
+                recordedCodeBinding = true;
+                await prisma.verification.create({
+                  data: {
+                    identifier: mcpCodeGrantIdentifier(codeId),
+                    value: JSON.stringify(parsed),
+                    expiresAt: new Date(Date.now() + MCP_CODE_GRANT_BINDING_TTL_MS),
+                  },
+                });
+              };
+              const matchesCodeVerificationWhere = (
+                where: Array<{ field: string; value: unknown }> | undefined,
+              ): boolean =>
+                where?.some(
+                  (condition) =>
+                    (condition.field === "identifier" && condition.value === codeId) ||
+                    (seenMcpCode?.verificationId !== undefined &&
+                      condition.field === "id" &&
+                      condition.value === seenMcpCode.verificationId),
+                ) ?? false;
+              const internalAdapter = ctx.context.internalAdapter;
+              ctx.context.internalAdapter = {
+                ...internalAdapter,
+                consumeVerificationValue: async (identifier) => {
+                  // Persist the durable code → MCP grant binding BEFORE deleting the
+                  // verification row so a concurrent replay observing the consumed code
+                  // always finds the binding and tombstones the grant under the owner fence.
+                  if (identifier === codeId) {
+                    const existing = await internalAdapter.findVerificationValue(identifier);
+                    if (existing) await recordConsumedMcpCodeBinding(existing);
+                  }
+                  const consumed = await internalAdapter.consumeVerificationValue(identifier);
+                  if (identifier === codeId && consumed) {
+                    await recordConsumedMcpCodeBinding(consumed);
+                  }
+                  return consumed;
+                },
+              };
               ctx.context.adapter = {
                 ...adapter,
+                findOne: async <T>(input: Parameters<typeof adapter.findOne>[0]) => {
+                  const row = await adapter.findOne<T>(input);
+                  if (input.model === "verification" && row) {
+                    const rowRec = record(row);
+                    if (rowRec.identifier === codeId) {
+                      const binding = parseMcpCodeBinding(rowRec.value);
+                      if (binding) {
+                        seenMcpCode = {
+                          verificationId: typeof rowRec.id === "string" ? rowRec.id : undefined,
+                          ...binding,
+                        };
+                      }
+                    }
+                  }
+                  return row;
+                },
+                findMany: async <T>(input: Parameters<typeof adapter.findMany>[0]) => {
+                  const rows = await adapter.findMany<T>(input);
+                  if (input.model === "verification") {
+                    for (const row of rows) {
+                      const rowRec = record(row);
+                      if (rowRec.identifier === codeId) {
+                        const binding = parseMcpCodeBinding(rowRec.value);
+                        if (binding) {
+                          seenMcpCode = {
+                            verificationId: typeof rowRec.id === "string" ? rowRec.id : undefined,
+                            ...binding,
+                          };
+                          break;
+                        }
+                      }
+                    }
+                  }
+                  return rows;
+                },
+                consumeOne: async <T>(input: Parameters<typeof adapter.consumeOne>[0]) => {
+                  const consumed = await adapter.consumeOne<T>(input);
+                  if (
+                    input.model === "verification" &&
+                    consumed &&
+                    matchesCodeVerificationWhere(input.where)
+                  ) {
+                    await recordConsumedMcpCodeBinding(consumed);
+                  }
+                  return consumed;
+                },
+                delete: async (input) => {
+                  await adapter.delete(input);
+                  if (input.model === "verification" && matchesCodeVerificationWhere(input.where)) {
+                    await recordConsumedMcpCodeBinding();
+                  }
+                },
                 deleteMany: async (input) => {
                   if (
                     (input.model === "oauthAccessToken" || input.model === "oauthRefreshToken") &&
@@ -352,27 +510,44 @@ export function modelOAuthPolicy({ baseUrl }: { baseUrl: string }) {
                       for (let attempt = 0; ; attempt++) {
                         try {
                           const tokens = await prisma.oauthRefreshToken.findMany({
-                            where: { clientId: MODEL_CLIENT_ID, authorizationCodeId: codeId },
-                            select: { userId: true, referenceId: true },
+                            where: { authorizationCodeId: codeId },
+                            select: { clientId: true, userId: true, referenceId: true },
                           });
-                          const revoked = new Set<string>();
+                          const revokedModelGrants = new Set<string>();
+                          const revokedMcpGenerations = new Set<string>();
                           for (const token of tokens) {
                             if (!token.referenceId) continue;
-                            const grant = await prisma.apiKey.findUnique({
-                              where: { oauthBinding: bindingOf(token.referenceId) },
-                              select: {
-                                id: true,
-                                userId: true,
-                                oauthBinding: true,
-                                expiresAt: true,
-                              },
-                            });
-                            if (grant && grant.userId === token.userId && !revoked.has(grant.id)) {
-                              // Persist intent before attempting the tombstone. A failed
-                              // transaction must remain recoverable while tokens are live.
-                              await requestModelGrantRevocation(grant);
-                              await revokeModelGrant(grant.id, grant.userId);
-                              revoked.add(grant.id);
+                            if (token.clientId === MODEL_CLIENT_ID) {
+                              const grant = await prisma.apiKey.findUnique({
+                                where: { oauthBinding: bindingOf(token.referenceId) },
+                                select: {
+                                  id: true,
+                                  userId: true,
+                                  oauthBinding: true,
+                                  expiresAt: true,
+                                },
+                              });
+                              if (
+                                grant &&
+                                grant.userId === token.userId &&
+                                !revokedModelGrants.has(grant.id)
+                              ) {
+                                // Persist intent before attempting the tombstone. A failed
+                                // transaction must remain recoverable while tokens are live.
+                                await requestModelGrantRevocation(grant);
+                                await revokeModelGrant(grant.id, grant.userId);
+                                revokedModelGrants.add(grant.id);
+                              }
+                            } else {
+                              const key = `${token.userId}\0${token.clientId}\0${token.referenceId}`;
+                              if (!revokedMcpGenerations.has(key)) {
+                                await revokeMcpGrantByReference({
+                                  userId: token.userId,
+                                  clientId: token.clientId,
+                                  referenceId: token.referenceId,
+                                });
+                                revokedMcpGenerations.add(key);
+                              }
                             }
                           }
                           break;
@@ -384,17 +559,69 @@ export function modelOAuthPolicy({ baseUrl }: { baseUrl: string }) {
                           throw new Error("Model authorization code replay revocation failed");
                         }
                       }
+                    } else if (input.model === "oauthAccessToken") {
+                      // An MCP client authorized with stateless JWTs (especially without
+                      // offline_access) creates no oauthAccessToken/oauthRefreshToken row;
+                      // check both opaque access rows and the durable code→grant binding.
+                      for (let attempt = 0; ; attempt++) {
+                        try {
+                          const [tokens, bindings] = await Promise.all([
+                            prisma.oauthAccessToken.findMany({
+                              where: {
+                                authorizationCodeId: codeId,
+                                clientId: { not: MODEL_CLIENT_ID },
+                              },
+                              select: { clientId: true, userId: true, referenceId: true },
+                            }),
+                            prisma.verification.findMany({
+                              where: { identifier: mcpCodeGrantIdentifier(codeId) },
+                              select: { id: true, value: true },
+                            }),
+                          ]);
+                          const revokedMcpGenerations = new Set<string>();
+                          const tombstone = async (entry: {
+                            userId: string;
+                            clientId: string;
+                            referenceId: string;
+                          }) => {
+                            const key = `${entry.userId}\0${entry.clientId}\0${entry.referenceId}`;
+                            if (revokedMcpGenerations.has(key)) return;
+                            await revokeMcpGrantByReference(entry);
+                            revokedMcpGenerations.add(key);
+                          };
+                          for (const token of tokens) {
+                            if (!token.userId || !token.referenceId) continue;
+                            await tombstone({
+                              userId: token.userId,
+                              clientId: token.clientId,
+                              referenceId: token.referenceId,
+                            });
+                          }
+                          for (const row of bindings) {
+                            const parsed = parseMcpCodeBinding(row.value);
+                            if (parsed) await tombstone(parsed);
+                          }
+                          if (bindings.length > 0) {
+                            await prisma.verification.deleteMany({
+                              where: { id: { in: bindings.map((row) => row.id) } },
+                            });
+                          }
+                          break;
+                        } catch {
+                          if (attempt < 2) continue;
+                          ctx.context.logger.error(
+                            "MCP authorization code replay revocation failed",
+                          );
+                          throw new Error("MCP authorization code replay revocation failed");
+                        }
+                      }
                     }
                   }
                   return adapter.deleteMany(input);
                 },
               };
             }
-            if (
-              ctx.path === "/oauth2/revoke" &&
-              body.token_type_hint !== "access_token" &&
-              typeof body.token === "string"
-            ) {
+            if (ctx.path === "/oauth2/revoke" && typeof body.token === "string") {
               let clientId = body.client_id;
               // Assertion authentication can derive its client from the JWT's
               // sub/iss. Require an explicit id here so ownership is never skipped;
@@ -417,14 +644,86 @@ export function modelOAuthPolicy({ baseUrl }: { baseUrl: string }) {
               // hiding foreign rows on this request's adapter so upstream still
               // authenticates first and treats them like unknowns even if an
               // upstream regression ever reintroduces cross-client invalidation.
+              // For authenticated MCP client revocations, tombstone the exact
+              // McpGrant generation as well so issued JWTs and live MCP calls stop.
+              let matchedMcpRevoke: {
+                userId: string;
+                clientId: string;
+                referenceId: string;
+              } | null = null;
+              let mcpRevokeApplied = false;
+              const tombstoneMatchedMcpGrant = async () => {
+                if (!matchedMcpRevoke || mcpRevokeApplied) return;
+                mcpRevokeApplied = true;
+                await revokeMcpGrantByReference(matchedMcpRevoke);
+              };
               const adapter = ctx.context.adapter;
               ctx.context.adapter = {
                 ...adapter,
                 findOne: async <T>(input: Parameters<typeof adapter.findOne>[0]) => {
                   const row = await adapter.findOne<T>(input);
-                  if (input.model === "oauthRefreshToken" && record(row).clientId !== clientId)
+                  const rowRec = record(row);
+                  if (input.model === "oauthRefreshToken" && rowRec.clientId !== clientId)
                     return null;
+                  if (
+                    (input.model === "oauthRefreshToken" || input.model === "oauthAccessToken") &&
+                    typeof clientId === "string" &&
+                    typeof rowRec.clientId === "string" &&
+                    rowRec.clientId !== MODEL_CLIENT_ID &&
+                    rowRec.clientId === clientId &&
+                    typeof rowRec.userId === "string" &&
+                    typeof rowRec.referenceId === "string"
+                  ) {
+                    matchedMcpRevoke = {
+                      userId: rowRec.userId,
+                      clientId: rowRec.clientId,
+                      referenceId: rowRec.referenceId,
+                    };
+                    // If the refresh token was already marked revoked, upstream may
+                    // exit without writing again; still ensure the McpGrant tombstone
+                    // is present once client authentication has passed (findOne runs after).
+                    if (input.model === "oauthRefreshToken" && rowRec.revoked) {
+                      await tombstoneMatchedMcpGrant();
+                    }
+                  }
                   return row;
+                },
+                incrementOne: async <T>(input: Parameters<typeof adapter.incrementOne>[0]) => {
+                  const updated = await adapter.incrementOne<T>(input);
+                  if (
+                    updated !== null &&
+                    (input.model === "oauthRefreshToken" || input.model === "oauthAccessToken")
+                  ) {
+                    await tombstoneMatchedMcpGrant();
+                  }
+                  return updated;
+                },
+                update: async <T>(input: Parameters<typeof adapter.update>[0]) => {
+                  const updated = await adapter.update<T>(input);
+                  if (input.model === "oauthRefreshToken" || input.model === "oauthAccessToken") {
+                    await tombstoneMatchedMcpGrant();
+                  }
+                  return updated;
+                },
+                updateMany: async (input) => {
+                  const updated = await adapter.updateMany(input);
+                  if (input.model === "oauthRefreshToken" || input.model === "oauthAccessToken") {
+                    await tombstoneMatchedMcpGrant();
+                  }
+                  return updated;
+                },
+                delete: async (input) => {
+                  await adapter.delete(input);
+                  if (input.model === "oauthRefreshToken" || input.model === "oauthAccessToken") {
+                    await tombstoneMatchedMcpGrant();
+                  }
+                },
+                deleteMany: async (input) => {
+                  const deleted = await adapter.deleteMany(input);
+                  if (input.model === "oauthRefreshToken" || input.model === "oauthAccessToken") {
+                    await tombstoneMatchedMcpGrant();
+                  }
+                  return deleted;
                 },
               };
             }

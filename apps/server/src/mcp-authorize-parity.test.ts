@@ -83,6 +83,59 @@ vi.mock("@ws-model-proxy/db", () => {
           ) ?? null,
       ),
     },
+    user: {
+      findUnique: vi.fn(async ({ where }: { where: { id: string } }) => {
+        const row = store.memory.user?.find((candidate) => candidate.id === where.id);
+        return row
+          ? {
+              banned: false,
+              banExpires: null,
+              deletionRequestedAt: null,
+              twoFactorEnabled: false,
+              ...row,
+            }
+          : null;
+      }),
+    },
+    verification: {
+      findFirst: vi.fn(async ({ where }: { where?: { identifier?: string } }) => {
+        const rows = store.memory.verification ?? [];
+        if (!where?.identifier) return rows[0] ?? null;
+        return rows.find((row) => row.identifier === where.identifier) ?? null;
+      }),
+      findMany: vi.fn(
+        async ({ where }: { where?: { identifier?: string | { startsWith?: string } } }) => {
+          const rows = store.memory.verification ?? [];
+          if (!where?.identifier) return [...rows];
+          if (typeof where.identifier === "string") {
+            return rows.filter((row) => row.identifier === where.identifier);
+          }
+          const prefix = where.identifier.startsWith;
+          return prefix
+            ? rows.filter((row) => String(row.identifier).startsWith(prefix))
+            : [...rows];
+        },
+      ),
+      create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+        store.memory.verification ??= [];
+        const row = { id: `v-${store.memory.verification.length + 1}`, ...data };
+        store.memory.verification.push(row);
+        return row;
+      }),
+      deleteMany: vi.fn(
+        async ({ where }: { where?: { identifier?: string | { startsWith?: string } } }) => {
+          const rows = store.memory.verification ?? [];
+          const keep = rows.filter((row) => {
+            if (!where?.identifier) return false;
+            if (typeof where.identifier === "string") return row.identifier !== where.identifier;
+            const prefix = where.identifier.startsWith;
+            return prefix ? !String(row.identifier).startsWith(prefix) : false;
+          });
+          store.memory.verification = keep;
+          return { count: rows.length - keep.length };
+        },
+      ),
+    },
     mcpGrant: grants,
     auditEvent: audits,
     appSetting: {

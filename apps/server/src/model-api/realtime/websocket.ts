@@ -377,8 +377,10 @@ export function realtimeSocketEvents(
       return;
     }
     holder.registration = registration;
+    const isOpen = () => created.status !== "closed";
+    if (!isOpen()) return;
     created.start();
-    if (raw && created.status !== "closed") {
+    if (raw && isOpen()) {
       raw.on("pong", () => {
         lastPong = Date.now();
       });

@@ -4,12 +4,9 @@ import { auth } from "@ws-model-proxy/auth";
 import { runWithAdminInviteLocale } from "@ws-model-proxy/auth/admin-invite-locale";
 import { ADMIN_INVITED_PREFIX } from "@ws-model-proxy/auth/credential-setup-lock";
 import { isUserBanned } from "@ws-model-proxy/auth/is-user-banned";
-import {
-  inviteStateSelect,
-  isInvitePending,
-  recordResetLinkMailed,
-} from "@ws-model-proxy/auth/password-reset-links";
+import { inviteStateSelect, isInvitePending } from "@ws-model-proxy/auth/password-reset-links";
 import { hasRole } from "@ws-model-proxy/auth/roles";
+import { notifySessionEnded } from "@ws-model-proxy/auth/session-ended-listeners";
 import { SIGNUP_DISABLED_CODE } from "@ws-model-proxy/auth/signup-policy";
 import { notifyUserBanned } from "@ws-model-proxy/auth/user-ban-listeners";
 import {
@@ -96,15 +93,13 @@ type InviteDelivery =
   | { userId: string; emailSent: true }
   | { userId: string; emailSent: false; setPasswordUrl: string; expiresAt: string };
 
-async function deliverInvite(args: {
+async function mintInviteLink(args: {
   userId: string;
-  name: string;
-  email: string;
   locale: string;
-}): Promise<InviteDelivery> {
-  let link: { url: string; token: string; expiresAt: Date };
+  mailedToEmail?: string;
+}): Promise<{ url: string; token: string; expiresAt: Date }> {
   try {
-    link = await createSetPasswordLink({ userId: args.userId, locale: args.locale });
+    return await createSetPasswordLink(args);
   } catch (err) {
     if (
       err instanceof SetPasswordLinkRefusedError ||
@@ -119,40 +114,50 @@ async function deliverInvite(args: {
       message: "Couldn't create the invite link. Try resending the invite.",
     });
   }
+}
 
+async function deliverInvite(args: {
+  userId: string;
+  name: string;
+  email: string;
+  locale: string;
+}): Promise<InviteDelivery> {
   // Skip the SMTP attempt (and its retries) when email is not configured at
-  // all; a configured-but-failing server falls through to the same reveal.
+  // all; a configured-but-failing server mints a fresh private (non-mailed)
+  // link to replace the unsent mailed token before revealing it to the admin.
   if (isEmailConfigured()) {
+    // Persist the mailbox-proof marker atomically WITH the token before calling
+    // sendEmail so an immediate click can never race ahead of the marker.
+    const mailedLink = await mintInviteLink({
+      userId: args.userId,
+      locale: args.locale,
+      mailedToEmail: args.email,
+    });
     try {
       const { subject, html } = renderInviteUser({
         name: args.name,
         email: args.email,
-        setPasswordUrl: link.url,
+        setPasswordUrl: mailedLink.url,
         expiresInDays: INVITE_LINK_TTL_DAYS,
         locale: args.locale,
       });
       await sendEmail({ to: args.email, subject, html });
+      return { userId: args.userId, emailSent: true };
     } catch (err) {
       // Never log the link: it is a credential until it is spent.
       console.warn(
         `[users.invite] failed to send invite email: ${err instanceof Error ? (err.constructor?.name ?? "Error") : typeof err}`,
       );
-      return revealed(args.userId, link);
+      // Replace the unsent mailed link with a fresh private (unmarked) link so
+      // a revealed link can never verify or prove the address.
+      const privateLink = await mintInviteLink({
+        userId: args.userId,
+        locale: args.locale,
+      });
+      return revealed(args.userId, privateLink);
     }
-    // The link went only to the mailbox, so spending it verifies and proves the address
-    // (packages/auth password-reset-links.ts). The mail is out: a failed record is logged and
-    // the invite stays "emailed" (a mailed link is never revealed). The link then counts as
-    // shown: it still works while the invite is pending and verifies nothing, so the invitee
-    // confirms the address at first sign-in.
-    try {
-      await recordResetLinkMailed({ token: link.token, userId: args.userId, email: args.email });
-    } catch (err) {
-      console.error(
-        `[users.invite] failed to record the mailed invite link: ${err instanceof Error ? (err.constructor?.name ?? "Error") : typeof err}`,
-      );
-    }
-    return { userId: args.userId, emailSent: true };
   }
+  const link = await mintInviteLink({ userId: args.userId, locale: args.locale });
   return revealed(args.userId, link);
 }
 
@@ -363,12 +368,18 @@ export const usersRouter = {
         data: { reason: "SELF_DEMOTION" },
       });
     }
+    let revokedImpersonations: Array<{ id: string; userId: string }> = [];
     await withAdminRemovalGuard(
       input.userId,
       async (tx, target) => {
         if (target.role === input.role) return;
         await tx.user.update({ where: { id: input.userId }, data: { role: input.role } });
         if (hasRole(target.role, "admin") && !hasRole(input.role, "admin")) {
+          revokedImpersonations =
+            (await tx.session.findMany({
+              where: { impersonatedBy: input.userId },
+              select: { id: true, userId: true },
+            })) ?? [];
           await tx.session.deleteMany({ where: { impersonatedBy: input.userId } });
         }
         await tx.auditEvent.create({
@@ -386,6 +397,9 @@ export const usersRouter = {
       },
       input.role,
     );
+    for (const session of revokedImpersonations) {
+      notifySessionEnded({ id: session.id, userId: session.userId, cause: "revoked" });
+    }
     return { success: true as const };
   }),
 

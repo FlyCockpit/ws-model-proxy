@@ -16,6 +16,7 @@ import {
   VERIFIER,
 } from "./model-login.test-helper";
 
+const { onMcpGrantRevoked } = await import("./mcp-grant");
 const { modelOAuthPolicy, oauthTokenDigest } = await import("./model-oauth-policy");
 
 const MCP_RESOURCE = `${BASE}/mcp`;
@@ -845,4 +846,72 @@ describe("cross-client refresh-token revoke leaves other clients' refresh famili
       ).toBeNull();
     },
   );
+
+  it("tombstones the MCP grant and fires onMcpGrantRevoked when an MCP client revokes its own refresh token", async () => {
+    const f = await fixture();
+    addMcpClient(state.memory, "mcp-self-revoke");
+    const tokens = await f.login({
+      client_id: "mcp-self-revoke",
+      resource: MCP_RESOURCE,
+      scope: MCP_SCOPE,
+      prompt: "consent",
+    });
+    expect(state.memory.mcpGrant).toHaveLength(1);
+    const grantId = String(state.memory.mcpGrant![0]!.id);
+    expect(state.memory.mcpGrant![0]!.revokedAt).toBeNull();
+
+    const revoked: string[] = [];
+    const off = onMcpGrantRevoked((event) => {
+      revoked.push(event.grantId);
+    });
+    try {
+      const res = await f.form("oauth2/revoke", {
+        client_id: "mcp-self-revoke",
+        token: tokens.refresh_token!,
+        token_type_hint: "refresh_token",
+      });
+      expect(res.status).toBe(200);
+    } finally {
+      off();
+    }
+    expect(state.memory.mcpGrant![0]!.revokedAt).toBeInstanceOf(Date);
+    expect(revoked).toEqual([grantId]);
+  });
+
+  it("tombstones the MCP grant on authorization-code replay even for JWT-only grants without offline_access", async () => {
+    const f = await fixture();
+    addMcpClient(state.memory, "mcp-jwt-only");
+    const tokens = await f.login({
+      client_id: "mcp-jwt-only",
+      resource: MCP_RESOURCE,
+      scope: "mcp:read",
+      prompt: "consent",
+    });
+    expect(tokens.refresh_token).toBeUndefined();
+    expect(state.memory.oauthAccessToken).toHaveLength(0);
+    expect(state.memory.oauthRefreshToken).toHaveLength(0);
+    expect(state.memory.mcpGrant).toHaveLength(1);
+    const grantId = String(state.memory.mcpGrant![0]!.id);
+    expect(state.memory.mcpGrant![0]!.revokedAt).toBeNull();
+
+    const revoked: string[] = [];
+    const off = onMcpGrantRevoked((event) => {
+      revoked.push(event.grantId);
+    });
+    try {
+      const replay = await f.form("oauth2/token", {
+        grant_type: "authorization_code",
+        client_id: "mcp-jwt-only",
+        redirect_uri: REDIRECT,
+        code_verifier: VERIFIER,
+        code: tokens.authorizationCode,
+        resource: MCP_RESOURCE,
+      });
+      expect(replay.status).toBe(400);
+    } finally {
+      off();
+    }
+    expect(state.memory.mcpGrant![0]!.revokedAt).toBeInstanceOf(Date);
+    expect(revoked).toEqual([grantId]);
+  });
 });

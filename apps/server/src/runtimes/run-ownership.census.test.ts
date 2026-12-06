@@ -933,6 +933,10 @@ const SQL_ELSEWHERE: Record<string, [number, string]> = {
     "Best-effort pg_notify revocation signal after credential revocation.",
   ],
   "packages/api/src/profiles/procedures.ts | raw-other": [2, "Profile row locks."],
+  "packages/auth/src/credential-revocation.ts | raw-other": [
+    1,
+    "Best-effort pg_notify revocation signal after recovery or quarantine revokes machine credentials.",
+  ],
   "packages/auth/src/credential-setup-adapter.ts | raw-other": [
     1,
     "Per-user password-write advisory lock for credential activation; no run table.",

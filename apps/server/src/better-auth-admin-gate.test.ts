@@ -202,7 +202,6 @@ describe("betterAuthAdminGate", () => {
     it.each([
       { role: "user" },
       { emailVerified: false },
-      { twoFactorEnabled: false },
       { banned: true },
       { deletionRequestedAt: new Date() },
     ])("checks the actor's current authority: %j", async (change) => {
@@ -212,6 +211,18 @@ describe("betterAuthAdminGate", () => {
       db.session.findFirst.mockResolvedValueOnce({ ...admin, user: { ...admin.user, ...change } });
       expect((await stop()).status).toBe(403);
       expect(downstream).not.toHaveBeenCalled();
+    });
+
+    it("lets a live verified admin without 2FA exit impersonation under force2fa", async () => {
+      const admin = actor();
+      db.appSetting.findUnique.mockResolvedValue({ value: "true" });
+      getSession.mockResolvedValueOnce(target());
+      db.session.findFirst.mockResolvedValueOnce({
+        ...admin,
+        user: { ...admin.user, twoFactorEnabled: false },
+      });
+      expect((await stop()).status).toBe(200);
+      expect(downstream).toHaveBeenCalledTimes(1);
     });
 
     it("refuses when no live saved browser session is bound to the actor", async () => {

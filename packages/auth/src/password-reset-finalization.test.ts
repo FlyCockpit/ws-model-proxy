@@ -205,6 +205,8 @@ const db = vi.hoisted(() => {
       oauthRefreshToken: delegate("oauthRefreshToken"),
       oauthAccessToken: delegate("oauthAccessToken"),
       oauthConsent: delegate("oauthConsent"),
+      queuedNodeCommand: delegate("queuedNodeCommand"),
+      claimReleaseRequest: delegate("claimReleaseRequest"),
       $executeRaw: async (_sql: TemplateStringsArray, key?: string) => {
         if (key?.startsWith("password-write:") && state) await acquire(state, key, true);
         return 1;

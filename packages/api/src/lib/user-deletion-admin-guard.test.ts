@@ -14,10 +14,13 @@ const tx = {
   user: { findUnique: vi.fn() },
   session: { deleteMany: vi.fn() },
   apiKey: { updateMany: vi.fn() },
-  oauthAccessToken: { deleteMany: vi.fn() },
-  oauthRefreshToken: { deleteMany: vi.fn() },
+  mcpGrant: { updateMany: vi.fn() },
+  oauthAccessToken: { updateMany: vi.fn(), deleteMany: vi.fn() },
+  oauthRefreshToken: { updateMany: vi.fn(), deleteMany: vi.fn() },
   oauthConsent: { deleteMany: vi.fn() },
   deviceCode: { deleteMany: vi.fn() },
+  queuedNodeCommand: { updateMany: vi.fn() },
+  claimReleaseRequest: { updateMany: vi.fn() },
 };
 const transaction = vi.fn(async (run: (client: typeof tx) => Promise<unknown>) => run(tx));
 // Script the existing owner-fence and deletion mark SQL; no live database.

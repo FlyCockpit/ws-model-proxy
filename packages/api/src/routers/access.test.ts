@@ -512,6 +512,7 @@ describe("OAuth disconnect sweeps pending authorization codes", () => {
     db.mcpGrant.findFirst.mockResolvedValue({
       id: "g1",
       clientId: CLIENT,
+      referenceId: "ref1",
       revokedAt: null,
       userId,
     } as never);
@@ -549,8 +550,74 @@ describe("OAuth disconnect sweeps pending authorization codes", () => {
         ],
       },
     });
+    expect(db.oauthRefreshToken.updateMany.mock.calls[0]?.[0]).toEqual({
+      where: { userId: "owner", clientId: CLIENT, referenceId: "ref1", revoked: null },
+      data: { revoked: expect.any(Date) },
+    });
+    expect(db.oauthAccessToken.updateMany.mock.calls[0]?.[0]).toEqual({
+      where: { userId: "owner", clientId: CLIENT, referenceId: "ref1", revoked: null },
+      data: { revoked: expect.any(Date) },
+    });
     expect(db.oauthConsent.deleteMany.mock.calls[0]?.[0]).toEqual({
-      where: { userId: "owner", clientId: CLIENT },
+      where: { userId: "owner", clientId: CLIENT, referenceId: "ref1" },
+    });
+  });
+
+  it("scopes pending-code sweep and token/consent revocation to the revoked generation only", async () => {
+    const derivedRef1 = deriveMcpConsentReferenceId({
+      secret: envMock.env.BETTER_AUTH_SECRET,
+      sessionId: "matching-session-id",
+      clientId: CLIENT,
+    });
+    db.mcpGrant.findFirst.mockResolvedValueOnce({
+      id: "g1",
+      clientId: CLIENT,
+      referenceId: derivedRef1,
+      revokedAt: null,
+      userId: "owner",
+    } as never);
+    db.verification.findMany.mockResolvedValueOnce([
+      {
+        id: "v-same",
+        value: JSON.stringify({
+          type: "authorization_code",
+          userId: "owner",
+          referenceId: derivedRef1,
+          query: { client_id: CLIENT },
+        }),
+      },
+      {
+        id: "v-same-fallback",
+        value: JSON.stringify({
+          type: "authorization_code",
+          userId: "owner",
+          sessionId: "matching-session-id",
+          query: { client_id: CLIENT },
+        }),
+      },
+      {
+        id: "v-sibling",
+        value: JSON.stringify({
+          type: "authorization_code",
+          userId: "owner",
+          referenceId: "ref2",
+          query: { client_id: CLIENT },
+        }),
+      },
+      {
+        id: "v-sibling-fallback",
+        value: JSON.stringify({
+          type: "authorization_code",
+          userId: "owner",
+          sessionId: "other-session-id",
+          query: { client_id: CLIENT },
+        }),
+      },
+    ] as never);
+    db.verification.deleteMany.mockResolvedValue({ count: 2 });
+    await client().oauthGrants.revoke({ grantId: "g1" });
+    expect(db.verification.deleteMany.mock.calls[0]?.[0]).toMatchObject({
+      where: { id: { in: ["v-same", "v-same-fallback"] } },
     });
   });
 

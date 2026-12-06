@@ -1,6 +1,7 @@
 import { createRouterClient, ORPCError } from "@orpc/server";
 import type { Session } from "@ws-model-proxy/auth";
 import { invalidateForceTwoFactorPolicyCache } from "@ws-model-proxy/auth/force-two-factor-policy";
+import { onSessionEnded } from "@ws-model-proxy/auth/session-ended-listeners";
 import { onUserBanned } from "@ws-model-proxy/auth/user-ban-listeners";
 import { onUserDeleted } from "@ws-model-proxy/auth/user-deletion-listeners";
 import type { MockInstance } from "vitest";
@@ -66,12 +67,7 @@ vi.mock("../lib/set-password-link", async (importOriginal) => ({
   markAdminInvited: vi.fn(async () => {}),
 }));
 
-// The mailed-link record (packages/auth password-reset-links.ts); the shared pending rule stays
-// real.
-vi.mock("@ws-model-proxy/auth/password-reset-links", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@ws-model-proxy/auth/password-reset-links")>()),
-  recordResetLinkMailed: vi.fn(async () => true),
-}));
+// The shared pending rule from password-reset-links.ts stays real.
 
 vi.mock("@ws-model-proxy/mailer", () => ({
   isEmailConfigured: vi.fn(() => true),
@@ -360,6 +356,7 @@ describe("usersRouter", () => {
       expect(createSetPasswordLink).toHaveBeenCalledWith({
         userId: "new-user-id",
         locale: "en-US",
+        mailedToEmail: "new@example.com",
       });
       expect(vi.mocked(markAdminInvited).mock.invocationCallOrder[0]).toBeLessThan(
         vi.mocked(createSetPasswordLink).mock.invocationCallOrder[0] ?? 0,
@@ -388,53 +385,49 @@ describe("usersRouter", () => {
       );
     });
 
-    it("records the link as mailed only after the send, and a revealed one never", async () => {
-      const { recordResetLinkMailed } = await import("@ws-model-proxy/auth/password-reset-links");
+    it("records the mailed marker atomically before send, and mints a private replacement link on send failure", async () => {
+      const { createSetPasswordLink } = await import("../lib/set-password-link");
       authApi.api.createUser.mockResolvedValue({ user: { id: "new-user-id" } });
       sendEmailMock.mockResolvedValue(undefined);
       const client = createRouterClient(usersRouter, { context: buildContext() });
       await client.invite({ locale: "en-US", email: "new@example.com", name: "New" });
-      expect(recordResetLinkMailed).toHaveBeenCalledWith({
-        token: "INVITE",
+      expect(createSetPasswordLink).toHaveBeenCalledWith({
         userId: "new-user-id",
-        email: "new@example.com",
+        locale: "en-US",
+        mailedToEmail: "new@example.com",
       });
-      expect(vi.mocked(recordResetLinkMailed).mock.invocationCallOrder[0]).toBeGreaterThan(
-        sendEmailMock.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY,
+      expect(vi.mocked(createSetPasswordLink).mock.invocationCallOrder[0]).toBeLessThan(
+        sendEmailMock.mock.invocationCallOrder[0] ?? 0,
       );
 
-      // The send failed (shown to the admin) or SMTP is off: spending it proves nothing.
-      vi.mocked(recordResetLinkMailed).mockClear();
+      // When SMTP send fails, a fresh unmarked private link replaces the unsent mailed link.
+      vi.mocked(createSetPasswordLink).mockClear();
       sendEmailMock.mockRejectedValueOnce(new Error("smtp down"));
       const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
       expect(
         (await client.invite({ locale: "en-US", email: "b@example.com", name: "B" })).emailSent,
       ).toBe(false);
+      expect(createSetPasswordLink).toHaveBeenNthCalledWith(1, {
+        userId: "new-user-id",
+        locale: "en-US",
+        mailedToEmail: "b@example.com",
+      });
+      expect(createSetPasswordLink).toHaveBeenNthCalledWith(2, {
+        userId: "new-user-id",
+        locale: "en-US",
+      });
+
+      // When SMTP is off, only a private link (no mailedToEmail) is created.
+      vi.mocked(createSetPasswordLink).mockClear();
       vi.mocked(isEmailConfigured).mockReturnValueOnce(false);
       expect(
         (await client.invite({ locale: "en-US", email: "c@example.com", name: "C" })).emailSent,
       ).toBe(false);
-      expect(recordResetLinkMailed).not.toHaveBeenCalled();
+      expect(createSetPasswordLink).toHaveBeenCalledExactlyOnceWith({
+        userId: "new-user-id",
+        locale: "en-US",
+      });
       warn.mockRestore();
-    });
-
-    it("keeps an invite emailed when the mailed record fails, and never logs the link", async () => {
-      const { recordResetLinkMailed } = await import("@ws-model-proxy/auth/password-reset-links");
-      vi.mocked(recordResetLinkMailed).mockRejectedValueOnce(
-        new TypeError("db down reset-password/INVITE"),
-      );
-      authApi.api.createUser.mockResolvedValue({ user: { id: "new-user-id" } });
-      sendEmailMock.mockResolvedValue(undefined);
-      const error = vi.spyOn(console, "error").mockImplementation(() => {});
-      const client = createRouterClient(usersRouter, { context: buildContext() });
-      await expect(
-        client.invite({ locale: "en-US", email: "new@example.com", name: "New" }),
-      ).resolves.toEqual({ userId: "new-user-id", emailSent: true });
-      expect(error).toHaveBeenCalledWith(
-        "[users.invite] failed to record the mailed invite link: TypeError",
-      );
-      expect(JSON.stringify(error.mock.calls)).not.toContain("INVITE");
-      error.mockRestore();
     });
 
     it("returns emailSent=false when SMTP throws but the user was still created", async () => {
@@ -594,7 +587,11 @@ describe("usersRouter", () => {
         userId: "pending",
         emailSent: true,
       });
-      expect(createSetPasswordLink).toHaveBeenCalledWith({ userId: "pending", locale: "es-MX" });
+      expect(createSetPasswordLink).toHaveBeenCalledWith({
+        userId: "pending",
+        locale: "es-MX",
+        mailedToEmail: "invitee@example.test",
+      });
       const { markAdminInvited } = await import("../lib/set-password-link");
       expect(markAdminInvited).not.toHaveBeenCalled();
       expect(sendEmailMock).toHaveBeenCalledTimes(1);
@@ -1084,12 +1081,15 @@ describe("user access removal guard and role auditing", () => {
   describe("impersonation session revocation", () => {
     const tx = {
       user: { findUnique: vi.fn(), update: vi.fn() },
-      session: { deleteMany: vi.fn() },
+      session: { findMany: vi.fn(), deleteMany: vi.fn() },
       apiKey: { updateMany: vi.fn() },
-      oauthAccessToken: { deleteMany: vi.fn() },
-      oauthRefreshToken: { deleteMany: vi.fn() },
+      mcpGrant: { updateMany: vi.fn() },
+      oauthAccessToken: { updateMany: vi.fn(), deleteMany: vi.fn() },
+      oauthRefreshToken: { updateMany: vi.fn(), deleteMany: vi.fn() },
       oauthConsent: { deleteMany: vi.fn() },
       deviceCode: { deleteMany: vi.fn() },
+      queuedNodeCommand: { updateMany: vi.fn() },
+      claimReleaseRequest: { updateMany: vi.fn() },
       auditEvent: { create: vi.fn() },
       $queryRaw: vi.fn(),
     };
@@ -1097,7 +1097,13 @@ describe("user access removal guard and role auditing", () => {
     beforeEach(() => {
       tx.user.findUnique.mockReset().mockResolvedValue(target);
       tx.user.update.mockReset().mockResolvedValue({});
+      tx.session.findMany.mockReset().mockResolvedValue([{ id: "imp-sess-1", userId: "victim-1" }]);
       tx.session.deleteMany.mockReset().mockResolvedValue({ count: 2 });
+      tx.mcpGrant.updateMany.mockReset().mockResolvedValue({ count: 1 });
+      tx.oauthAccessToken.updateMany.mockReset().mockResolvedValue({ count: 1 });
+      tx.oauthRefreshToken.updateMany.mockReset().mockResolvedValue({ count: 1 });
+      tx.queuedNodeCommand.updateMany.mockReset().mockResolvedValue({ count: 1 });
+      tx.claimReleaseRequest.updateMany.mockReset().mockResolvedValue({ count: 1 });
       tx.auditEvent.create.mockReset().mockResolvedValue({});
       tx.$queryRaw.mockReset().mockResolvedValue([{ count: 2 }]);
       // Deliberately distinct from prisma: assertions must detect unscoped writes.
@@ -1113,6 +1119,18 @@ describe("user access removal guard and role auditing", () => {
       expect(tx.apiKey.updateMany).toHaveBeenCalledWith({
         where: { userId: target.id, kind: "OAUTH", revokedAt: null },
         data: { revokedAt: expect.any(Date) },
+      });
+      expect(tx.mcpGrant.updateMany).toHaveBeenCalledWith({
+        where: { userId: target.id, revokedAt: null },
+        data: { revokedAt: expect.any(Date) },
+      });
+      expect(tx.queuedNodeCommand.updateMany).toHaveBeenCalledWith({
+        where: { userId: target.id, state: "QUEUED" },
+        data: expect.objectContaining({ state: "EXPIRED", outcome: "credential_revoked" }),
+      });
+      expect(tx.claimReleaseRequest.updateMany).toHaveBeenCalledWith({
+        where: { userId: target.id, state: "PENDING" },
+        data: expect.objectContaining({ state: "CLEARED", pendingRankId: null }),
       });
       expect(tx.oauthRefreshToken.deleteMany).toHaveBeenCalledWith({
         where: { userId: target.id, clientId: "cockpit-code" },
@@ -1132,9 +1150,17 @@ describe("user access removal guard and role auditing", () => {
       "demotes %s and revokes only impersonated sessions through the transaction client",
       async (role) => {
         tx.user.findUnique.mockResolvedValue({ ...target, role });
-        await expect(client().setRole({ userId: target.id, role: "user" })).resolves.toEqual({
-          success: true,
+        const ended: string[] = [];
+        const off = onSessionEnded((session) => {
+          ended.push(session.id);
         });
+        try {
+          await expect(client().setRole({ userId: target.id, role: "user" })).resolves.toEqual({
+            success: true,
+          });
+        } finally {
+          off();
+        }
         expect(tx.user.update).toHaveBeenCalledExactlyOnceWith({
           where: { id: target.id },
           data: { role: "user" },
@@ -1142,6 +1168,7 @@ describe("user access removal guard and role auditing", () => {
         expect(tx.session.deleteMany).toHaveBeenCalledExactlyOnceWith({
           where: { impersonatedBy: target.id },
         });
+        expect(ended).toEqual(["imp-sess-1"]);
         expect(tx.auditEvent.create).toHaveBeenCalledOnce();
         expect(db.user.update).not.toHaveBeenCalled();
         expect(db.session.deleteMany).not.toHaveBeenCalled();

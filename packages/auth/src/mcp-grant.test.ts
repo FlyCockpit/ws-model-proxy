@@ -6,10 +6,27 @@ const mcpGrantTable = vi.hoisted(() => ({
   findUnique: vi.fn(),
   findFirst: vi.fn(),
   create: vi.fn(),
+  updateMany: vi.fn(async () => ({ count: 1 })),
 }));
 
 const tx = vi.hoisted(() => ({
   mcpGrant: mcpGrantTable,
+  user: {
+    findUnique: vi.fn(
+      async (): Promise<Record<string, unknown> | null> => ({
+        banned: false,
+        banExpires: null,
+        deletionRequestedAt: null,
+        twoFactorEnabled: false,
+      }),
+    ),
+  },
+  appSetting: {
+    findUnique: vi.fn(async (): Promise<{ value: string } | null> => null),
+  },
+  oauthRefreshToken: { updateMany: vi.fn(async () => ({ count: 1 })) },
+  oauthAccessToken: { updateMany: vi.fn(async () => ({ count: 1 })) },
+  oauthConsent: { deleteMany: vi.fn(async () => ({ count: 1 })) },
   $executeRaw: vi.fn(async () => 1),
   $queryRaw: vi.fn(async () => [{ acquired: true }]),
   session: { findFirst: vi.fn(async (): Promise<{ id: string } | null> => ({ id: "session_1" })) },
@@ -37,7 +54,9 @@ import {
   MCP_CONSENT_REFERENCE_LENGTH,
   MCP_GRANT_ID_CLAIM,
   McpGrantError,
+  onMcpGrantRevoked,
   resolveMcpGrantDecision,
+  revokeMcpGrantByReference,
 } from "./mcp-grant";
 
 const SECRET = "unit-test-secret";
@@ -63,6 +82,14 @@ function grantRow(overrides: Partial<{ id: string; revokedAt: Date | null }> = {
 beforeEach(() => {
   vi.clearAllMocks();
   tx.session.findFirst.mockResolvedValue({ id: SESSION });
+  tx.user.findUnique.mockResolvedValue({
+    banned: false,
+    banExpires: null,
+    deletionRequestedAt: null,
+    twoFactorEnabled: false,
+  });
+  tx.appSetting.findUnique.mockResolvedValue(null);
+  mcpGrantTable.updateMany.mockResolvedValue({ count: 1 });
 });
 
 describe("deriveMcpConsentReferenceId", () => {
@@ -481,5 +508,111 @@ describe("isMcpGrantGenerationTombstoned (shouldRedirect decision)", () => {
     await expect(
       isMcpGrantGenerationTombstoned({ userId: USER, clientId: CLIENT, referenceId: REFERENCE }),
     ).resolves.toBe(false);
+  });
+});
+
+describe("MCP grant account eligibility and provider revocation", () => {
+  it("refuses refresh and introspection when user is banned or force2fa is unmet", async () => {
+    mcpGrantTable.findUnique.mockResolvedValue(grantRow());
+    tx.user.findUnique.mockResolvedValueOnce({
+      banned: true,
+      banExpires: null,
+      deletionRequestedAt: null,
+      twoFactorEnabled: true,
+    });
+    await expect(
+      issueMcpGrantClaims({
+        grantType: "refresh_token",
+        userId: USER,
+        clientId: CLIENT,
+        referenceId: REFERENCE,
+        secret: SECRET,
+      }),
+    ).rejects.toBeInstanceOf(McpGrantError);
+
+    tx.user.findUnique.mockResolvedValueOnce({
+      banned: false,
+      banExpires: null,
+      deletionRequestedAt: null,
+      twoFactorEnabled: false,
+    });
+    tx.appSetting.findUnique.mockResolvedValueOnce({ value: "true" });
+    await expect(
+      issueMcpGrantClaims({
+        grantType: undefined,
+        userId: USER,
+        clientId: CLIENT,
+        referenceId: REFERENCE,
+        secret: SECRET,
+      }),
+    ).rejects.toBeInstanceOf(McpGrantError);
+  });
+
+  it("revokeMcpGrantByReference tombstones the generation, revokes scoped tokens, and notifies listeners", async () => {
+    mcpGrantTable.findUnique.mockResolvedValueOnce(grantRow());
+    const listener = vi.fn();
+    const unsub = onMcpGrantRevoked(listener);
+    try {
+      const revoked = await revokeMcpGrantByReference({
+        userId: USER,
+        clientId: CLIENT,
+        referenceId: REFERENCE,
+      });
+      expect(revoked).toBe(true);
+      expect(mcpGrantTable.updateMany).toHaveBeenCalledWith({
+        where: { id: "grant_1", userId: USER, revokedAt: null },
+        data: { revokedAt: expect.any(Date) },
+      });
+      expect(tx.oauthRefreshToken.updateMany).toHaveBeenCalledWith({
+        where: { userId: USER, clientId: CLIENT, referenceId: REFERENCE, revoked: null },
+        data: { revoked: expect.any(Date) },
+      });
+      expect(tx.oauthConsent.deleteMany).toHaveBeenCalledWith({
+        where: { userId: USER, clientId: CLIENT, referenceId: REFERENCE },
+      });
+      expect(listener).toHaveBeenCalledExactlyOnceWith({
+        userId: USER,
+        grantId: "grant_1",
+        clientId: CLIENT,
+      });
+    } finally {
+      unsub();
+    }
+  });
+
+  it("revokeMcpGrantByReference plants a tombstone when no grant row exists yet", async () => {
+    mcpGrantTable.findUnique.mockResolvedValueOnce(null);
+    mcpGrantTable.create.mockResolvedValueOnce({
+      id: "grant_tombstone",
+      revokedAt: new Date(),
+    });
+    const listener = vi.fn();
+    const unsub = onMcpGrantRevoked(listener);
+    try {
+      const revoked = await revokeMcpGrantByReference({
+        userId: USER,
+        clientId: CLIENT,
+        referenceId: REFERENCE,
+      });
+      expect(revoked).toBe(true);
+      expect(mcpGrantTable.create).toHaveBeenCalledWith({
+        data: {
+          userId: USER,
+          clientId: CLIENT,
+          referenceId: REFERENCE,
+          scopes: ["READ"],
+          allNodes: true,
+          revokedAt: expect.any(Date),
+        },
+        select: { id: true, revokedAt: true },
+      });
+      expect(listener).toHaveBeenCalledExactlyOnceWith({
+        userId: USER,
+        grantId: "grant_tombstone",
+        clientId: CLIENT,
+      });
+    } finally {
+      unsub();
+    }
   });
 });

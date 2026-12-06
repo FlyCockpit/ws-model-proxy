@@ -415,4 +415,21 @@ describe("checkDashboardSession", () => {
     vi.mocked(isForceTwoFactorRequired).mockResolvedValueOnce(true);
     expect(await check()).toBe("ok");
   });
+
+  it("evaluates forced 2FA against the impersonating actor rather than the target user", async () => {
+    const findUser = vi.mocked(prisma.user.findUnique);
+    findUnique.mockResolvedValueOnce(
+      row({ impersonatedBy: "admin-1" }, { twoFactorEnabled: false }) as never,
+    );
+    findUser.mockResolvedValueOnce({ twoFactorEnabled: true } as never);
+    vi.mocked(isForceTwoFactorRequired).mockResolvedValueOnce(true);
+    expect(await check()).toBe("ok");
+
+    findUnique.mockResolvedValueOnce(
+      row({ impersonatedBy: "admin-1" }, { twoFactorEnabled: true }) as never,
+    );
+    findUser.mockResolvedValueOnce({ twoFactorEnabled: false } as never);
+    vi.mocked(isForceTwoFactorRequired).mockResolvedValueOnce(true);
+    expect(await check()).toBe("two_factor_required");
+  });
 });

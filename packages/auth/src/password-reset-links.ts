@@ -44,6 +44,23 @@ function mailedIdentifier(token: string): string {
   return `${MAILED_IDENTIFIER_PREFIX}${createHash("sha256").update(token).digest("base64url")}`;
 }
 
+/**
+ * Builds the `Verification` row payload marking a reset/invite token as mailed
+ * to `email`, for atomic insertion alongside the `reset-password:<token>` row.
+ */
+export function resetLinkMailedRecord(input: {
+  token: string;
+  userId: string;
+  email: string;
+  expiresAt: Date;
+}): { identifier: string; value: string; expiresAt: Date } {
+  return {
+    identifier: mailedIdentifier(input.token),
+    value: JSON.stringify({ userId: input.userId, email: input.email }),
+    expiresAt: input.expiresAt,
+  };
+}
+
 /** Better Auth's id for an email/password account (`Account.providerId`). */
 export const CREDENTIAL_PROVIDER_ID = "credential";
 

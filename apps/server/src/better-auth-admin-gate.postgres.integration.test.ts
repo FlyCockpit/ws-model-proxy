@@ -652,7 +652,7 @@ integration("saved admin restoration (Better Auth + PostgreSQL)", () => {
     ).toBeNull();
   });
 
-  it("checks forced 2FA on the original actor", async () => {
+  it("lets a live verified admin exit impersonation under forced 2FA and enforces 2FA on restored session", async () => {
     const flow = await begin();
     const previous = await fixtures.appSetting.findUnique({ where: { key: "force2fa" } });
     const { invalidateForceTwoFactorPolicyCache } = await import(
@@ -665,7 +665,15 @@ integration("saved admin restoration (Better Auth + PostgreSQL)", () => {
         update: { value: "true" },
       });
       invalidateForceTwoFactorPolicyCache();
-      await refused(flow);
+      // Stopping impersonation restores the admin's own session so they can complete 2FA setup.
+      const stopped = await request("/admin/stop-impersonating", flow.jar);
+      expect(stopped.status).toBe(200);
+      apply(flow.jar, stopped);
+      // Once back on their own session without 2FA, admin endpoints remain gated by forced 2FA.
+      const reImpersonate = await request("/admin/impersonate-user", flow.jar, {
+        userId: flow.target.id,
+      });
+      expect(reImpersonate.status).toBe(403);
     } finally {
       if (previous)
         await fixtures.appSetting.update({
