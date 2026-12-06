@@ -264,18 +264,32 @@ impl ControlServer {
                             return false;
                         }
                         client.buffer.extend_from_slice(&chunk[..count]);
+                        if client.buffer.contains(&b'\n') {
+                            break;
+                        }
                     }
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
                     Err(_) => return false,
                 }
             }
-            if now >= client.deadline {
-                return false;
+            let newline = client.buffer.iter().position(|&byte| byte == b'\n');
+            if newline.is_none() && !eof {
+                return now < client.deadline;
             }
-            if !eof {
-                return true;
-            }
-            let Ok(body) = std::str::from_utf8(&client.buffer) else {
+            let body_bytes = match newline {
+                Some(pos) => {
+                    if client.buffer[pos + 1..]
+                        .iter()
+                        .any(|byte| !byte.is_ascii_whitespace())
+                    {
+                        return false;
+                    }
+                    &client.buffer[..pos]
+                }
+                None => &client.buffer,
+            };
+            let Ok(body) = std::str::from_utf8(body_bytes) else {
                 return false;
             };
             let Ok(request) = serde_json::from_str(body) else {
@@ -439,16 +453,58 @@ pub fn request(command: ControlCommand) -> Result<serde_json::Value> {
 fn exchange(mut stream: UnixStream, command: ControlCommand) -> Result<serde_json::Value> {
     stream.set_read_timeout(Some(answer_timeout(&command)))?;
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
-    serde_json::to_writer(&mut stream, &ControlRequest { command })?;
-    stream.shutdown(Shutdown::Write)?;
-    let mut body = String::new();
-    (&mut stream)
-        .take(CONTROL_MAX_RESPONSE_BYTES as u64 + 1)
-        .read_to_string(&mut body)?;
-    if body.len() > CONTROL_MAX_RESPONSE_BYTES {
-        anyhow::bail!("control response exceeded maximum size");
+    // Write a single newline-delimited frame so Unix peers (and macOS XNU,
+    // where a write+shutdown(SHUT_WR) sequence can miss an active reader's EOF
+    // wakeup) can complete without relying on half-close EOF, while still
+    // shutting down the write half for legacy EOF-framed servers.
+    let mut payload = serde_json::to_vec(&ControlRequest { command })?;
+    payload.push(b'\n');
+    stream.write_all(&payload)?;
+    // On macOS/BSD, a newline-framed peer can read the line, write its reply,
+    // and close its socket before `shutdown(SHUT_WR)` runs, making `shutdown`
+    // return `ENOTCONN` even though the complete reply is already buffered for
+    // reading. Ignore peer-closed errors here and let `read_unix_response`
+    // validate the reply.
+    match stream.shutdown(Shutdown::Write) {
+        Ok(()) => {}
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotConnected
+                    | std::io::ErrorKind::BrokenPipe
+                    | std::io::ErrorKind::ConnectionReset
+            ) => {}
+        Err(error) => return Err(error.into()),
     }
+    let body = read_unix_response(&mut stream)?;
     serde_json::from_str(&body).context("parsing control response")
+}
+
+#[cfg(unix)]
+fn read_unix_response(stream: &mut UnixStream) -> Result<String> {
+    let mut body = Vec::new();
+    let mut chunk = [0_u8; 4096];
+    loop {
+        let count = match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(count) => count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error.into()),
+        };
+        let slice = &chunk[..count];
+        if let Some(pos) = slice.iter().position(|&byte| byte == b'\n') {
+            if body.len().saturating_add(pos) > CONTROL_MAX_RESPONSE_BYTES {
+                anyhow::bail!("control response exceeded maximum size");
+            }
+            body.extend_from_slice(&slice[..pos]);
+            break;
+        }
+        if body.len().saturating_add(count) > CONTROL_MAX_RESPONSE_BYTES {
+            anyhow::bail!("control response exceeded maximum size");
+        }
+        body.extend_from_slice(slice);
+    }
+    String::from_utf8(body).context("control response is not valid UTF-8")
 }
 #[cfg(windows)]
 pub use windows::{ControlServer, PendingRequest, request, request_if_running, respond};
@@ -1127,5 +1183,138 @@ mod tests {
             r#"{"ok":true,"state":"running","connection":"connected","node":"spark-1","trust":"full"}"#
         );
         assert!(serialized.len() <= CONTROL_MAX_RESPONSE_BYTES);
+    }
+
+    fn drain_one(server: &mut ControlServer) -> PendingRequest {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let mut pending = server.drain().expect("drain control server");
+            if let Some(request) = pending.pop() {
+                return request;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "control request did not arrive before deadline"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn unix_control_completes_newline_requests_without_half_close_eof() {
+        let dir = tempfile::tempdir().expect("state dir");
+        let mut server = ControlServer::bind_in(dir.path()).expect("bind control server");
+        let mut client =
+            UnixStream::connect(dir.path().join("relay-control.sock")).expect("connect");
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("read timeout");
+        // Write a newline-terminated request WITHOUT calling shutdown(Shutdown::Write).
+        client
+            .write_all(br#"{"command":"status"}"#)
+            .expect("write json");
+        client.write_all(b"\n").expect("write newline");
+
+        let pending = drain_one(&mut server);
+        assert!(matches!(pending.request.command, ControlCommand::Status));
+        respond(
+            pending,
+            &ControlResponse {
+                ok: true,
+                state: "running",
+                message: None,
+                connection: None,
+                access: None,
+                server_protocol_version: None,
+                protocol_version: None,
+                node: None,
+                trust: None,
+            },
+        )
+        .expect("respond");
+
+        let body = read_unix_response(&mut client).expect("read response");
+        let value: serde_json::Value = serde_json::from_str(&body).expect("json response");
+        assert_eq!(value["ok"], true);
+        assert_eq!(value["state"], "running");
+    }
+
+    #[test]
+    fn unix_control_still_accepts_legacy_eof_framed_requests_without_newline() {
+        let dir = tempfile::tempdir().expect("state dir");
+        let mut server = ControlServer::bind_in(dir.path()).expect("bind control server");
+        let mut client =
+            UnixStream::connect(dir.path().join("relay-control.sock")).expect("connect");
+        client
+            .write_all(br#"{"command":"status"}"#)
+            .expect("write legacy json");
+        client.shutdown(Shutdown::Write).expect("shutdown write");
+
+        let pending = drain_one(&mut server);
+        assert!(matches!(pending.request.command, ControlCommand::Status));
+    }
+
+    #[test]
+    fn unix_exchange_sends_newline_frame_and_returns_on_newline_response() {
+        use std::io::{BufRead, BufReader};
+
+        let dir = tempfile::tempdir().expect("state dir");
+        let path = dir.path().join("relay-control.sock");
+        let listener = UnixListener::bind(&path).expect("bind");
+        let (hold_tx, hold_rx) = std::sync::mpsc::channel::<()>();
+        let peer = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).expect("line");
+            assert!(
+                line.ends_with('\n'),
+                "expected newline-framed request: {line:?}"
+            );
+            let parsed: serde_json::Value = serde_json::from_str(line.trim()).expect("json");
+            assert_eq!(parsed["command"], "status");
+            stream
+                .write_all(b"{\"ok\":true,\"state\":\"running\"}\n")
+                .expect("write");
+            // Keep the server stream open until the client finishes reading to prove
+            // `exchange` returns on the newline without waiting for EOF.
+            hold_rx
+                .recv_timeout(Duration::from_secs(2))
+                .expect("client must return on newline before peer closes");
+        });
+
+        let stream = UnixStream::connect(&path).expect("connect");
+        let value = exchange(stream, ControlCommand::Status).expect("exchange");
+        assert_eq!(value["ok"], true);
+        assert_eq!(value["state"], "running");
+        let _ = hold_tx.send(());
+        peer.join().expect("peer joins");
+    }
+
+    #[test]
+    fn unix_exchange_reads_reply_even_when_peer_replies_and_closes_immediately() {
+        use std::io::{BufRead, BufReader};
+
+        let dir = tempfile::tempdir().expect("state dir");
+        let path = dir.path().join("relay-control.sock");
+        let listener = UnixListener::bind(&path).expect("bind");
+        let peer = std::thread::spawn(move || {
+            for _ in 0..25 {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).expect("line");
+                stream
+                    .write_all(b"{\"ok\":true,\"state\":\"running\"}\n")
+                    .expect("write");
+                // Drop immediately so the peer can close before the client's shutdown(SHUT_WR).
+            }
+        });
+
+        for _ in 0..25 {
+            let stream = UnixStream::connect(&path).expect("connect");
+            let value = exchange(stream, ControlCommand::Status).expect("exchange");
+            assert_eq!(value["ok"], true);
+            assert_eq!(value["state"], "running");
+        }
+        peer.join().expect("peer joins");
     }
 }

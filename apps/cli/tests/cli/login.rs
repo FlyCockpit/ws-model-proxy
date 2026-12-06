@@ -7,7 +7,7 @@ use predicates::prelude::*;
 use serde_json::{Value, json};
 use std::fs;
 #[cfg(unix)]
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Write};
 #[cfg(unix)]
 use std::thread;
 
@@ -243,8 +243,12 @@ fn a_fresh_enrollment_clears_a_leftover_lowering_only_when_full_is_chosen() {
         let relay = thread::spawn(move || {
             let (mut stream, _) = listener.accept().expect("control request");
             let mut request = String::new();
-            stream.read_to_string(&mut request).expect("read request");
-            stream.write_all(br#"{"ok":true}"#).expect("answer");
+            BufReader::new(&stream)
+                .read_line(&mut request)
+                .expect("read request");
+            let parsed: Value = serde_json::from_str(request.trim()).expect("json request");
+            assert_eq!(parsed["command"], "status");
+            stream.write_all(b"{\"ok\":true}\n").expect("answer");
         });
         let (value, stderr) = login(&["--trust", "full"]);
         relay.join().unwrap();
