@@ -12,15 +12,17 @@
 //! std Child::kill; dropping the job closes its handles without waiting.
 
 use std::io;
+use std::os::windows::io::BorrowedHandle;
 use std::process::{ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use process_wrap::tokio::{
-    ChildWrapper as TokioChildWrapper, CommandWrap as TokioCommandWrap, CreationFlags, JobObject,
-    KillOnDrop,
+    ChildWrapper as TokioChildWrapper, CommandWrap as TokioCommandWrap, CommandWrapper,
+    CreationFlags, KillOnDrop,
 };
+use windows::Win32::System::Threading::{CREATE_SUSPENDED, PROCESS_CREATION_FLAGS};
 
 const LOCK_GRACE: Duration = Duration::from_millis(200);
 const POLL: Duration = Duration::from_millis(5);
@@ -101,8 +103,8 @@ impl Child {
     }
 
     pub(crate) fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
-        // JobObjectChild::try_wait uses a zero-duration completion-port poll,
-        // then returns the root status. Root exit must not wait for helpers.
+        // `AssignedJobChild::try_wait` delegates directly to the root child
+        // without waiting for descendants in the job (and associates no IOCP).
         lock_until(&self.job.child, Instant::now())?.try_wait()
     }
 
@@ -173,6 +175,112 @@ impl Drop for Child {
     }
 }
 
+fn child_process_handle(child: &dyn TokioChildWrapper) -> Option<BorrowedHandle<'_>> {
+    child
+        .process_handle()
+        .or_else(|| child.try_inner_child().and_then(|c| c.process_handle()))
+}
+
+/// Spawns the root suspended, assigns it to an anonymous [`wsmp_windows::ChildJob`]
+/// (with no I/O completion port), and resumes its threads.
+///
+/// Unlike `process_wrap::tokio::JobObject`, this never associates a completion
+/// port (preventing unbounded kernel notification buildup in long-lived
+/// terminals) and lets `try_wait()` observe root exit immediately even while
+/// descendants remain in the job.
+#[derive(Clone, Copy, Debug)]
+struct AssignedJob;
+
+impl CommandWrapper for AssignedJob {
+    fn pre_spawn(
+        &mut self,
+        command: &mut tokio::process::Command,
+        core: &TokioCommandWrap,
+    ) -> io::Result<()> {
+        let user_flags = core
+            .get_wrap::<CreationFlags>()
+            .map_or(PROCESS_CREATION_FLAGS(0), |flags| flags.0);
+        command.creation_flags((user_flags | CREATE_SUSPENDED).0);
+        Ok(())
+    }
+
+    fn wrap_child(
+        &mut self,
+        mut inner: Box<dyn TokioChildWrapper>,
+        core: &TokioCommandWrap,
+    ) -> io::Result<Box<dyn TokioChildWrapper>> {
+        let kill_on_drop = core.has_wrap::<KillOnDrop>();
+        let resume_after_assignment = !core
+            .get_wrap::<CreationFlags>()
+            .is_some_and(|flags| flags.0.contains(CREATE_SUSPENDED));
+
+        let job = {
+            match child_process_handle(inner.as_ref()) {
+                None => Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "child wrapper does not expose a Windows process handle",
+                )),
+                Some(handle) => wsmp_windows::ChildJob::create_and_assign(handle, kill_on_drop)
+                    .and_then(|job| {
+                        if resume_after_assignment
+                            && let Err(error) = wsmp_windows::resume_process_threads(handle)
+                        {
+                            let _ = job.terminate(1);
+                            return Err(error);
+                        }
+                        Ok(job)
+                    }),
+            }
+        };
+
+        let job = match job {
+            Ok(job) => job,
+            Err(error) => {
+                let _ = inner.start_kill();
+                return Err(error);
+            }
+        };
+
+        Ok(Box::new(AssignedJobChild { inner, job }))
+    }
+}
+
+#[derive(Debug)]
+struct AssignedJobChild {
+    inner: Box<dyn TokioChildWrapper>,
+    job: wsmp_windows::ChildJob,
+}
+
+impl TokioChildWrapper for AssignedJobChild {
+    fn inner(&self) -> &dyn TokioChildWrapper {
+        self.inner.as_ref()
+    }
+
+    fn inner_mut(&mut self) -> &mut dyn TokioChildWrapper {
+        self.inner.as_mut()
+    }
+
+    fn into_inner(self: Box<Self>) -> Box<dyn TokioChildWrapper> {
+        let Self { inner, job } = *self;
+        // Leak the job handle if unwrapped so closing it does not kill the
+        // child when `KillOnDrop` was set; `job_tree` never calls `into_inner`.
+        std::mem::forget(job);
+        inner
+    }
+
+    fn process_handle(&self) -> Option<BorrowedHandle<'_>> {
+        child_process_handle(self.inner.as_ref())
+    }
+
+    fn start_kill(&mut self) -> io::Result<()> {
+        self.job.terminate(1)
+    }
+
+    fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        self.inner.try_wait()
+    }
+}
+
 pub(crate) fn spawn(command: Command) -> io::Result<Child> {
     spawn_with(command, |_| {})
 }
@@ -194,10 +302,10 @@ fn spawn_with(
 ) -> io::Result<Child> {
     let mut command = TokioCommandWrap::from(tokio::process::Command::from(command));
     configure(&mut command);
-    // process-wrap creates the root suspended, assigns it, then resumes it.
-    // Its failure paths terminate the suspended root; there is no bare-spawn
-    // fallback if job creation, assignment, or resume fails.
-    let mut wrapped = command.wrap(JobObject).wrap(KillOnDrop).spawn()?;
+    // `AssignedJob` creates the root suspended, assigns it to a kill-on-close
+    // job without a completion port, then resumes it. Its failure paths
+    // terminate the suspended root; there is no bare-spawn fallback.
+    let mut wrapped = command.wrap(AssignedJob).wrap(KillOnDrop).spawn()?;
     let Some(pid) = wrapped.id() else {
         let _ = wrapped.start_kill();
         return Err(io::Error::other("job child has no process ID"));
@@ -238,7 +346,6 @@ fn spawn_with(
 mod tests {
     use super::*;
     use crate::windows_test_tree::{Tree, assert_dead, process_exists};
-    use process_wrap::tokio::CommandWrapper;
     use std::sync::atomic::{AtomicU32, Ordering};
 
     #[derive(Debug)]
@@ -522,6 +629,148 @@ mod tests {
             .expect("synchronous stderr read");
         assert_eq!(stdout.trim(), "stdout");
         assert_eq!(stderr.trim(), "stderr");
+    }
+
+    #[test]
+    fn root_exit_is_observed_and_cached_while_a_grandchild_stays_in_the_job() {
+        let tree = Tree::new();
+        let mut command = Command::new("cmd");
+        command.args(tree.command("success"));
+        let mut child = spawn(command).expect("job spawn without a runtime");
+        let grandchild = tree.read_marker().parse().expect("grandchild PID");
+        let until = Instant::now() + Duration::from_secs(5);
+        let status = loop {
+            if let Some(status) = child.try_wait().expect("root status") {
+                break status;
+            }
+            assert!(Instant::now() < until, "root did not exit");
+            thread::sleep(POLL);
+        };
+        assert!(status.success(), "unexpected root exit status: {status}");
+        assert!(
+            process_exists(grandchild),
+            "grandchild exited before job termination"
+        );
+        assert_eq!(
+            child.try_wait().expect("cached root status"),
+            Some(status),
+            "cached root exit status must remain observable while descendants live"
+        );
+        child.job().terminate().expect("terminate surviving job");
+        assert_dead(grandchild);
+    }
+
+    #[test]
+    fn repeated_descendant_churn_keeps_root_polling_and_termination_responsive() {
+        let dir = tempfile::tempdir().expect("churn dir");
+        let done = dir.path().join("churn.done");
+        let script = r#"import pathlib, subprocess, sys, time
+done = pathlib.Path(sys.argv[1])
+for _ in range(20):
+    subprocess.run([sys.executable, '-c', 'pass'], check=True)
+done.write_text('ok')
+time.sleep(60)
+"#;
+        let script_path = dir.path().join("churn.py");
+        std::fs::write(&script_path, script).expect("churn script");
+        let mut command = Command::new("python");
+        command.arg(&script_path).arg(&done);
+        let mut child = spawn(command).expect("job spawn");
+        let until = Instant::now() + Duration::from_secs(30);
+        while !done.exists() {
+            assert!(
+                child.try_wait().expect("root status").is_none(),
+                "root exited during descendant churn"
+            );
+            assert!(Instant::now() < until, "descendant churn did not finish");
+            thread::sleep(POLL);
+        }
+        assert!(child.try_wait().expect("root still alive").is_none());
+        let started = Instant::now();
+        child.job().terminate().expect("terminate after churn");
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "terminate stalled after descendant churn"
+        );
+        assert_dead(child.id());
+    }
+
+    #[test]
+    fn tree_drop_leaves_an_unrelated_process_alone_on_pid_reuse() {
+        struct Guard(std::process::Child);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let unrelated = Guard(
+            Command::new("python")
+                .args(["-c", "import time; time.sleep(60)"])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("unrelated child"),
+        );
+        let pid = unrelated.0.id();
+        {
+            let tree = Tree::new();
+            std::fs::write(&tree.root, pid.to_string()).expect("fake recycled root pid");
+            std::fs::write(&tree.marker, pid.to_string()).expect("fake recycled marker pid");
+        }
+        assert!(
+            process_exists(pid),
+            "Tree::drop must not terminate an unrelated process whose PID was reused"
+        );
+        drop(unrelated);
+    }
+
+    #[test]
+    fn tree_drop_cleans_up_relative_launch_root_and_grandchild() {
+        struct Guard(std::process::Child);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let tree = Tree::new();
+        let rel = tree.relative_command("hang");
+        let parts: Vec<&str> = rel.split_whitespace().collect();
+        let mut root = Guard(
+            Command::new(parts[0])
+                .args(&parts[1..])
+                .current_dir(tree.cwd())
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("relative tree root"),
+        );
+        let grandchild_pid: u32 = tree.read_marker().parse().expect("grandchild PID");
+        let root_pid: u32 = std::fs::read_to_string(&tree.root)
+            .expect("root PID")
+            .trim()
+            .parse()
+            .expect("root PID");
+        assert!(process_exists(root_pid), "root not running");
+        assert!(process_exists(grandchild_pid), "grandchild not running");
+        drop(tree);
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            if root.0.try_wait().expect("root status").is_some() {
+                break;
+            }
+            assert!(
+                Instant::now() < until,
+                "Tree::drop did not terminate relative-launch root"
+            );
+            thread::sleep(POLL);
+        }
+        drop(root);
+        assert_dead(root_pid);
+        assert_dead(grandchild_pid);
     }
 
     #[test]

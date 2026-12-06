@@ -130,7 +130,7 @@ impl HostJob {
     }
 }
 
-fn set_kill_on_close(job: &OwnedHandle) -> io::Result<()> {
+pub(crate) fn set_kill_on_close(job: &OwnedHandle) -> io::Result<()> {
     // SAFETY: an all-zero JOBOBJECT_EXTENDED_LIMIT_INFORMATION is a valid
     // value (no limits); only the flag below is set.
     let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };

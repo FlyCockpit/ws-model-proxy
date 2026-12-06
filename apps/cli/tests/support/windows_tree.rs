@@ -3,20 +3,29 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+static NEXT_TAG: AtomicU64 = AtomicU64::new(0);
 
 pub struct Tree {
     // Cleanup runs before the directory (and its PID markers) is removed.
     dir: tempfile::TempDir,
+    tag: String,
     pub marker: PathBuf,
     pub root: PathBuf,
 }
 
 impl Tree {
     pub fn new() -> Self {
+        let seq = NEXT_TAG.fetch_add(1, Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let tag = format!("wsmptree-{}-{seq}-{nanos}", std::process::id());
         let dir = tempfile::Builder::new()
-            .prefix("wsmp tree ")
+            .prefix(&format!("wsmp tree {tag} "))
             .tempdir()
             .expect("tree fixture");
         let marker = dir.path().join("grandchild.pid");
@@ -25,7 +34,7 @@ impl Tree {
         std::fs::write(
             &script,
             r#"import os, pathlib, subprocess, sys, time
-marker, root, mode = sys.argv[1:]
+marker, root, mode = sys.argv[1:4]
 pathlib.Path(root).write_text(str(os.getpid()))
 flags = 0
 stdio = {}
@@ -37,7 +46,7 @@ elif mode in ('success', 'eof'):
 elif mode == 'breakaway':
     flags = subprocess.CREATE_BREAKAWAY_FROM_JOB
 try:
-    p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], creationflags=flags, **stdio)
+    p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)', os.path.abspath(marker)], creationflags=flags, **stdio)
 except OSError as e:
     if mode != 'breakaway' or e.winerror != 5:
         raise
@@ -55,7 +64,19 @@ elif mode not in ('success', 'root-exit', 'detach-exit'):
 "#,
         )
         .expect("tree script");
-        Self { dir, marker, root }
+        Self {
+            dir,
+            tag,
+            marker,
+            root,
+        }
+    }
+
+    /// Relative-path invocation for tests running with `cwd = self.cwd()`,
+    /// carrying `self.tag` so failure cleanup matches the root process too.
+    #[allow(dead_code)]
+    pub fn relative_command(&self, mode: &str) -> String {
+        format!("python tree.py grandchild.pid root.pid {mode} {}", self.tag)
     }
 
     pub fn command(&self, mode: &str) -> [String; 6] {
@@ -104,18 +125,21 @@ impl Drop for Utility {
 }
 
 fn utility(program: &str, args: &[String]) -> Option<Output> {
+    utility_with_env(program, args, &[])
+}
+
+fn utility_with_env(program: &str, args: &[String], envs: &[(&str, &str)]) -> Option<Output> {
     // File-backed output cannot fill a pipe and pin a child before exit.
     let out = tempfile::tempfile().ok()?;
     let err = tempfile::tempfile().ok()?;
-    let mut child = Utility(
-        Command::new(program)
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(out.try_clone().ok()?)
-            .stderr(err.try_clone().ok()?)
-            .spawn()
-            .ok()?,
-    );
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .envs(envs.iter().copied())
+        .stdin(Stdio::null())
+        .stdout(out.try_clone().ok()?)
+        .stderr(err.try_clone().ok()?);
+    let mut child = Utility(command.spawn().ok()?);
     let until = Instant::now() + Duration::from_secs(5);
     loop {
         if let Some(status) = child.0.try_wait().ok()? {
@@ -171,16 +195,38 @@ pub fn assert_dead(pid: u32) {
 impl Drop for Tree {
     fn drop(&mut self) {
         // A failing assertion must not leave either recorded process running.
+        // Force native process-handle acquisition BEFORE querying CommandLine
+        // so the PID cannot be recycled between the identity check and Kill().
+        let needle = self.tag.as_str();
         for marker in [&self.marker, &self.root] {
             if let Ok(text) = std::fs::read_to_string(marker)
                 && let Ok(pid) = text.trim().parse::<u32>()
+                && process_exists(pid)
             {
-                let _ = utility(
+                let pid_str = pid.to_string();
+                let _ = utility_with_env(
                     "powershell",
                     &[
                         "-NoProfile".into(),
                         "-Command".into(),
-                        format!("Stop-Process -Id {pid} -Force -ErrorAction SilentlyContinue"),
+                        concat!(
+                            "$pidVal = [int]$env:WSMP_CLEANUP_PID; ",
+                            "$needle = $env:WSMP_CLEANUP_NEEDLE; ",
+                            "$p = Get-Process -Id $pidVal -ErrorAction SilentlyContinue; ",
+                            "if ($null -ne $p) { try { ",
+                            "$h = $p.SafeHandle; ",
+                            "if ($null -ne $h -and -not $h.IsInvalid) { ",
+                            "$w = Get-CimInstance Win32_Process -Filter \"ProcessId = $pidVal\" -ErrorAction SilentlyContinue; ",
+                            "if ($null -ne $w -and $null -ne $w.CommandLine -and ",
+                            "$w.CommandLine.IndexOf($needle, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) { ",
+                            "$p.Kill(); $null = $p.WaitForExit(1000) } } ",
+                            "} catch {} finally { $p.Dispose() } }"
+                        )
+                        .into(),
+                    ],
+                    &[
+                        ("WSMP_CLEANUP_PID", pid_str.as_str()),
+                        ("WSMP_CLEANUP_NEEDLE", needle),
                     ],
                 );
             }

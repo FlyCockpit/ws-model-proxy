@@ -55,7 +55,7 @@ fn windows_exec_cancel_timeout_drop_and_forced_shutdown_kill_grandchildren() {
         // The fixture cwd lets the command use relative paths without
         // embedded quotes or Windows backslash escaping, even when the cwd
         // has spaces.
-        let command = format!("python tree.py grandchild.pid root.pid {mode}");
+        let command = tree.relative_command(mode);
         let frames = execs.start_text(
             &enabled_startup(false),
             "windows-tree",
