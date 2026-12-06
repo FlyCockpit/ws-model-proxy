@@ -101,6 +101,96 @@ pub(crate) fn signal_current(processes: &[Process], signal: Signal) {
     }
 }
 
+/// Kernel boot identifier cached once per process (Linux `/proc/sys/kernel/random/boot_id`).
+/// Immutable across wall-clock/NTP jumps; `None` on platforms without a kernel boot UUID.
+pub(crate) fn current_boot_id() -> Option<&'static str> {
+    static BOOT_ID: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    BOOT_ID
+        .get_or_init(|| {
+            #[cfg(target_os = "linux")]
+            {
+                std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+                    .ok()
+                    .map(|raw| raw.trim().to_string())
+                    .filter(|id| !id.is_empty())
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                None
+            }
+        })
+        .as_deref()
+}
+
+/// Cached start-time token for this process (`std::process::id()`).
+/// Single-flight under a mutex so concurrent callers never stampede `/bin/ps`
+/// on macOS (`PS_MAX_OUTSTANDING = 4`); only brief non-timeout slot contention
+/// is retried, never a timed-out `ps`.
+fn cached_self_started() -> std::io::Result<Option<u64>> {
+    #[cfg(test)]
+    if tests::START_READS_FAIL.get() {
+        return Err(std::io::Error::other(
+            "start times are unreadable in this test",
+        ));
+    }
+    static SELF_STARTED: std::sync::Mutex<Option<u64>> = std::sync::Mutex::new(None);
+    let mut guard = SELF_STARTED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(cached) = *guard {
+        return Ok(Some(cached));
+    }
+    let Ok(raw) = i32::try_from(std::process::id()) else {
+        return Ok(None);
+    };
+    let pid = Pid::from_raw(raw);
+    if !signallable(pid) {
+        return Ok(None);
+    }
+    let mut last_err = None;
+    for attempt in 0..8 {
+        match read_started(pid) {
+            Ok(Some(started)) => {
+                let value = started.0;
+                *guard = Some(value);
+                return Ok(Some(value));
+            }
+            Ok(None) => return Ok(None),
+            Err(error) => {
+                let timed_out = error.kind() == std::io::ErrorKind::TimedOut;
+                last_err = Some(error);
+                if timed_out || attempt == 7 {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| std::io::Error::other("start time unavailable")))
+}
+
+/// Process start-time token (`u64`) for `pid`, if readable on this OS.
+/// Used when recording a new journal owner.
+pub(crate) fn started_of(pid: u32) -> Option<u64> {
+    read_started_of(pid).ok().flatten()
+}
+
+/// Read `pid`'s start-time token, preserving transient I/O errors (`Err`) so
+/// callers never mistake an unreadable/timed-out probe for a missing process.
+pub(crate) fn read_started_of(pid: u32) -> std::io::Result<Option<u64>> {
+    if pid == std::process::id() {
+        return cached_self_started();
+    }
+    let Ok(raw) = i32::try_from(pid) else {
+        return Ok(None);
+    };
+    let pid = Pid::from_raw(raw);
+    if !signallable(pid) {
+        return Ok(None);
+    }
+    read_started(pid).map(|opt| opt.map(|started| started.0))
+}
+
 /// Not 0 or below (a process group, or every process) and not init.
 fn signallable(pid: Pid) -> bool {
     pid.as_raw() > 1

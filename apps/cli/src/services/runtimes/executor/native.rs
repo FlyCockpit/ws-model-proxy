@@ -949,7 +949,14 @@ impl Runtime for NativeRuntime {
             None,
             &[],
         );
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
+        {
+            let _ = deadline;
+            if let Ok(dir) = super::windows::hosts_dir() {
+                super::windows::forget_slice(&dir, slice);
+            }
+        }
+        #[cfg(not(any(target_os = "linux", windows)))]
         let _ = (slice, deadline);
     }
 

@@ -367,23 +367,55 @@ impl Scheduler for SystemdTimer {
             std::fs::create_dir_all(dir)
                 .with_context(|| format!("creating `{}`", dir.display()))?;
         }
-        std::fs::write(&service_file, service)
-            .with_context(|| format!("writing `{}`", service_file.display()))?;
-        std::fs::write(&timer_file, timer)
-            .with_context(|| format!("writing `{}`", timer_file.display()))?;
-        let (reloaded, output) = Self::systemctl(&["daemon-reload"])?;
-        anyhow::ensure!(
-            reloaded,
-            "`systemctl --user daemon-reload` failed: {}",
-            output.trim()
-        );
-        let timer = format!("{LINUX_UNIT}.timer");
-        let (enabled, output) = Self::systemctl(&["enable", "--now", &timer])?;
-        anyhow::ensure!(
-            enabled,
-            "`systemctl --user enable --now {timer}` failed: {}",
-            output.trim()
-        );
+        let timer_unit = format!("{LINUX_UNIT}.timer");
+        let cleanup = |disable_timer: bool| {
+            if disable_timer {
+                let _ = Self::systemctl(&["disable", "--now", &timer_unit]);
+            }
+            let _ = remove_job_file(&timer_file);
+            let _ = remove_job_file(&service_file);
+            let _ = Self::systemctl(&["daemon-reload"]);
+        };
+        if let Err(error) = std::fs::write(&service_file, service)
+            .with_context(|| format!("writing `{}`", service_file.display()))
+        {
+            let _ = remove_job_file(&service_file);
+            return Err(error);
+        }
+        if let Err(error) = std::fs::write(&timer_file, timer)
+            .with_context(|| format!("writing `{}`", timer_file.display()))
+        {
+            cleanup(false);
+            return Err(error);
+        }
+        let reloaded = match Self::systemctl(&["daemon-reload"]) {
+            Ok(result) => result,
+            Err(error) => {
+                cleanup(false);
+                return Err(error);
+            }
+        };
+        if !reloaded.0 {
+            cleanup(false);
+            anyhow::bail!(
+                "`systemctl --user daemon-reload` failed: {}",
+                reloaded.1.trim()
+            );
+        }
+        let enabled = match Self::systemctl(&["enable", "--now", &timer_unit]) {
+            Ok(result) => result,
+            Err(error) => {
+                cleanup(true);
+                return Err(error);
+            }
+        };
+        if !enabled.0 {
+            cleanup(true);
+            anyhow::bail!(
+                "`systemctl --user enable --now {timer_unit}` failed: {}",
+                enabled.1.trim()
+            );
+        }
         Ok(())
     }
     fn remove(&self) -> Result<()> {
@@ -515,12 +547,15 @@ impl Scheduler for LaunchAgent {
                 .with_context(|| format!("creating `{}`", parent.display()))?;
         }
         std::fs::write(&plist, body).with_context(|| format!("writing `{}`", plist.display()))?;
-        crate::host::service::launchd::domain::bootstrap_job(
+        if let Err(error) = crate::host::service::launchd::domain::bootstrap_job(
             &mut crate::host::service::launchd::SystemLaunchctl,
             &domain,
             &plist_arg,
             Instant::now() + Duration::from_secs(15),
-        )?;
+        ) {
+            let _ = remove_job_file(&plist);
+            return Err(error);
+        }
         Ok(())
     }
     fn remove(&self) -> Result<()> {
@@ -775,13 +810,28 @@ impl Scheduler for ScheduledTask {
         }
         std::fs::write(&file, crate::host::service::windows_task::utf16_bytes(&xml))
             .with_context(|| format!("writing `{}`", file.display()))?;
-        let name = Self::name()?;
-        let (ok, output) = Self::schtasks(&["/Create", "/TN", &name, "/XML", &file_arg, "/F"])?;
-        anyhow::ensure!(
-            ok,
-            "`schtasks /Create` refused the update dead-man: {}",
-            output.trim()
-        );
+        let name = match Self::name() {
+            Ok(name) => name,
+            Err(error) => {
+                let _ = remove_job_file(&file);
+                return Err(error);
+            }
+        };
+        let (ok, output) = match Self::schtasks(&["/Create", "/TN", &name, "/XML", &file_arg, "/F"])
+        {
+            Ok(result) => result,
+            Err(error) => {
+                let _ = remove_job_file(&file);
+                return Err(error);
+            }
+        };
+        if !ok {
+            let _ = remove_job_file(&file);
+            anyhow::bail!(
+                "`schtasks /Create` refused the update dead-man: {}",
+                output.trim()
+            );
+        }
         Ok(())
     }
     fn remove(&self) -> Result<()> {

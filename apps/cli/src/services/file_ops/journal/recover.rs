@@ -222,10 +222,23 @@ pub fn recover_dir(path: &Path, apply: bool, entry: Option<&RegistryEntry>) -> R
             slots,
         },
         Ok(Some(intent)) => {
+            let (intent_started, intent_boot_id) = intent.owner_identity();
+            let pid_started = intent_started.or_else(|| {
+                entry
+                    .filter(|e| e.summary.pid == intent.pid && e.summary.host == intent.host)
+                    .and_then(|e| e.pid_started)
+            });
+            let boot_id = intent_boot_id.or_else(|| {
+                entry
+                    .filter(|e| e.summary.pid == intent.pid && e.summary.host == intent.host)
+                    .and_then(|e| e.boot_id.as_deref())
+            });
             if let Some(report) = skip_live_pid(
                 path,
                 &intent.host,
                 intent.pid,
+                pid_started,
+                boot_id,
                 Some(intent_phase_name(intent.phase).to_string()),
                 slots.clone(),
             ) {
@@ -330,12 +343,12 @@ fn skip_live_pid(
     path: &Path,
     host: &str,
     pid: u32,
+    pid_started: Option<u64>,
+    boot_id: Option<&str>,
     phase: Option<String>,
     slots: Vec<String>,
 ) -> Option<RecoverReport> {
-    let current =
-        crate::node::hostname::reported_hostname().unwrap_or_else(|| "unknown".to_string());
-    if host != current || !pid_is_live(pid) {
+    if !registry::owner_is_live(host, pid, pid_started, boot_id) {
         return None;
     }
     Some(live_report(path, pid, phase, slots))
@@ -873,23 +886,6 @@ fn open_dir(path: &Path) -> Result<OwnedFd, String> {
     .map_err(|errno| format!("open {}: {errno}", path.display()))
 }
 
-fn pid_is_live(pid: u32) -> bool {
-    if pid == 0 {
-        return false;
-    }
-    if pid == std::process::id() {
-        return true;
-    }
-    let Ok(raw) = i32::try_from(pid) else {
-        return false;
-    };
-    match nix::sys::signal::kill(nix::unistd::Pid::from_raw(raw), None) {
-        Ok(()) => true,
-        Err(Errno::ESRCH) => false,
-        Err(_) => true,
-    }
-}
-
 fn collect_recovery(
     dir: &Path,
     reported: &mut usize,
@@ -1324,6 +1320,21 @@ mod tests {
         let report = recover_dir(&dir, true, Some(&entry));
         assert_eq!(report.action, RecoverAction::SkippedLive);
         assert!(dir.is_dir());
+    }
+
+    #[test]
+    fn recover_does_not_skip_a_reused_pid_with_mismatched_start_time() {
+        let fx = Fx::new();
+        let dir = fx.root.join(".wsmp-recover-reusedpid1");
+        std::fs::create_dir(&dir).unwrap();
+        let mut intent = Intent::delete(&fx.root.join("gone"));
+        let (recorded_started, _) = intent.owner_identity();
+        intent.set_pid_started_for_test(Some(recorded_started.unwrap_or(0).wrapping_add(1)));
+        std::fs::write(dir.join("INTENT"), serde_json::to_vec(&intent).unwrap()).unwrap();
+        let entry = registry::RegistryEntry::from_intent(&dir, &intent);
+        let report = recover_dir(&dir, true, Some(&entry));
+        assert_ne!(report.action, RecoverAction::SkippedLive);
+        assert!(!dir.is_dir());
     }
 
     #[test]

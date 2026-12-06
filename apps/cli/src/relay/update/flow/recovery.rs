@@ -54,7 +54,7 @@ pub fn deadman_spec(
 /// keeps its program, whatever it is for. The one the state still needs
 /// ([`UpdateState::needs_recovery`]: a job lost and armed again runs it) stays. Any doubt (the
 /// scheduler cannot tell, the state cannot be read) removes nothing.
-pub(super) fn sweep_recovery(update_dir: &Path, live: &Path, scheduler: Option<&dyn Scheduler>) {
+pub(crate) fn sweep_recovery(update_dir: &Path, live: &Path, scheduler: Option<&dyn Scheduler>) {
     if install::recovery_copies(live).is_empty() {
         return;
     }

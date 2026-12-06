@@ -132,7 +132,17 @@ fn raise(json: bool) -> Result<()> {
     );
     let config = Config::load_required()?;
     if crate::node::trust::effective(&config) == TrustValue::Full {
-        return report(json, TrustValue::Full, false, false);
+        // Disk may say `full` while a running relay is still latched at `relay`
+        // (for instance after a hand edit that has not yet been rewritten back).
+        match control::request_if_running(ControlCommand::Status)? {
+            None => return report(json, TrustValue::Full, false, false),
+            Some(response)
+                if response.get("trust").and_then(serde_json::Value::as_str) == Some("full") =>
+            {
+                return report(json, TrustValue::Full, false, true);
+            }
+            Some(_) => {}
+        }
     }
     let server = config.server_url.as_deref().unwrap_or("the server");
     let mut stderr = std::io::stderr();

@@ -234,8 +234,10 @@ pub fn host_alive(dir: &Path, unit: &str) -> Result<bool> {
 /// Whether anything of the unit may run: its host holds the lock, or it was
 /// just written and its host has not started yet.
 fn record_alive(dir: &Path, record: &UnitRecord) -> Result<bool> {
+    let now = unix_now();
     if record.state == UnitState::Starting
-        && unix_now().saturating_sub(record.created) < STARTING_GRACE_SECS
+        && now >= record.created
+        && now - record.created < STARTING_GRACE_SECS
     {
         return Ok(true);
     }
@@ -434,8 +436,27 @@ fn wait_gone(dir: &Path, unit: &str, deadline: Deadline) -> Result<()> {
     Ok(())
 }
 
+/// Takes the unit's exclusive lock, deletes its `.unit` record first, and only
+/// then removes its `.stop` fence and `.lock` file. Returns `Ok(false)` if a
+/// host holds the lock (leaving all files untouched).
+fn forget_unit_locked(dir: &Path, unit: &str) -> Result<bool> {
+    let lock = match open_lock(dir, unit) {
+        Ok(lock) => lock,
+        Err(error) if error.raw_os_error() == Some(SHARING_VIOLATION) => return Ok(false),
+        Err(error) => return Err(error).context("locking stopped runtime unit for cleanup"),
+    };
+    remove(&path(dir, unit, "unit")).context("forgetting the unit")?;
+    // Only clear `.stop` once `.unit` is gone so a delayed host cannot launch
+    // against a surviving record with no stop fence.
+    let _ = remove(&path(dir, unit, "stop"));
+    drop(lock);
+    let _ = remove(&path(dir, unit, "lock"));
+    Ok(true)
+}
+
 /// Stops every unit of the slice that still runs, each with `grace`, and
-/// proves them gone within `deadline`.
+/// proves them gone within `deadline`, then forgets their stopped unit files
+/// under the unit lock.
 pub fn stop_slice(dir: &Path, slice: &str, grace: Duration, deadline: Deadline) -> Result<()> {
     anyhow::ensure!(valid_name(slice), "bad slice name");
     let records = slice_records(dir, slice)?;
@@ -448,7 +469,26 @@ pub fn stop_slice(dir: &Path, slice: &str, grace: Duration, deadline: Deadline) 
         wait_gone(dir, &record.unit, deadline)
             .context("a process of the rank's units survived the stop")?;
     }
+    for record in &records {
+        anyhow::ensure!(
+            forget_unit_locked(dir, &record.unit)?,
+            "a delayed host acquired the unit lock after stop"
+        );
+    }
     Ok(())
+}
+
+/// Removes stopped unit files for `slice` best-effort once the slice is proven empty.
+pub fn forget_slice(dir: &Path, slice: &str) {
+    if !valid_name(slice) {
+        return;
+    }
+    let Ok(records) = slice_records(dir, slice) else {
+        return;
+    };
+    for record in records {
+        let _ = forget_unit_locked(dir, &record.unit);
+    }
 }
 
 fn shell_name(shell: CommandShell) -> &'static str {

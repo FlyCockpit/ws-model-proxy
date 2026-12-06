@@ -15,6 +15,7 @@ mod start;
 
 pub use installer::{record_homebrew, self_replace};
 pub use recovery::deadman_spec;
+pub(crate) use recovery::sweep_recovery;
 pub use rollback::{
     Rollback, job_removed, no_longer_due, restart_done, restart_pending, rollback_if_unconfirmed,
     settle_abandoned,

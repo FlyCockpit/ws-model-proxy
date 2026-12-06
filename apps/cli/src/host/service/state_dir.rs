@@ -184,7 +184,7 @@ pub(crate) fn installed() -> Result<Option<PathBuf>> {
     }).context("resolve the service state directory; check `systemctl --user show wsmp.service -p LoadState,Environment` and its unit file, then retry; nothing changed")
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", all(unix, test)))]
 fn macos_dir(
     loaded: Result<Option<String>>,
     disk_wrapper: impl FnOnce() -> Result<Option<String>>,
@@ -335,6 +335,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn macos_uninstall_selects_loaded_wrapper_a_and_disk_b_only_after_absence() {
         let dir = tempfile::tempdir().expect("dir");

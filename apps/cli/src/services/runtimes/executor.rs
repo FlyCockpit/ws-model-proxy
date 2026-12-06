@@ -1152,24 +1152,40 @@ impl Executor {
             admitted = true;
             self.state.records.insert(key.clone(), Record::new(job));
         }
+        let prior = (!admitted)
+            .then(|| self.state.records.get(&key).cloned())
+            .flatten();
         let record = self.state.records.get_mut(&key).context("record")?;
         record.begin_step(job);
         // Durable intent BEFORE any external effect.
         if let Err(error) = self.persist() {
             if admitted {
                 self.state.records.remove(&key);
+            } else if let Some(previous) = prior {
+                self.state.records.insert(key, previous);
             }
             return Err(error);
         }
         if runtime.cancelled() {
-            // Nothing external ran: forget a record this step created.
+            // Nothing external ran: restore the pre-step record (or remove one this step created).
             if admitted {
                 self.state.records.remove(&key);
-                let _ = self.persist();
+            } else if let Some(previous) = prior {
+                self.state.records.insert(key, previous);
             }
+            let _ = self.persist();
             return Err(fail(JobError::SessionDisconnected));
         }
-        deadline.remaining()?;
+        if let Err(error) = deadline.remaining() {
+            // Deadline expired before any external launch: undo the pending step.
+            if admitted {
+                self.state.records.remove(&key);
+            } else if let Some(previous) = prior {
+                self.state.records.insert(key, previous);
+            }
+            let _ = self.persist();
+            return Err(error);
+        }
         let outcome = match job.action {
             JobPhase::Prepare | JobPhase::Start | JobPhase::AfterJoin => {
                 if job.command.trim().is_empty() {

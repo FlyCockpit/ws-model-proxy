@@ -884,6 +884,7 @@ impl TerminalRegistry {
                 .is_some_and(|stored| stored == pending.identity)
         });
         if !approved {
+            self.pending.remove(&key);
             return vec![term_rejected(
                 terminal_id,
                 viewer_id,
@@ -1088,6 +1089,7 @@ impl TerminalRegistry {
 
     /// End the terminal now.
     pub(crate) fn close(&mut self, terminal_id: &str) -> Vec<OutboundFrame> {
+        self.pending.retain(|(id, _), _| id != terminal_id);
         let Some(session) = self.sessions.remove(terminal_id) else {
             return Vec::new();
         };

@@ -198,6 +198,64 @@ fn user_manager_reachable() -> std::result::Result<(), String> {
     })
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+const UPDATE_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Materialize and canonicalize a candidate update directory so relative paths,
+/// `..` segments, symlinks, and platform case aliases all resolve to one unique
+/// filesystem identity before acquiring update locks.
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+fn normalize_update_dir(dir: std::path::PathBuf) -> Result<std::path::PathBuf> {
+    std::fs::create_dir_all(&dir).with_context(|| format!("creating `{}`", dir.display()))?;
+    std::fs::canonicalize(&dir).with_context(|| format!("resolving `{}`", dir.display()))
+}
+
+/// Serialize service installation with any in-flight update or rollback across
+/// both the caller's state directory and (when resolvable, distinct, and present
+/// on disk) the currently installed service's state directory, refusing while a
+/// rollback is unfinished. Unreadable/broken service definitions stay repairable
+/// by `wsmp service install` (macOS background-session trial installs still fail
+/// closed in `check_macos_trial_install_dirs`).
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+fn lock_update_for_install() -> Result<Vec<crate::relay::update::state::UpdateLock>> {
+    let caller = crate::paths::state_dir()?;
+    let installed = match crate::host::service::state_dir::installed() {
+        Ok(dir) => crate::host::service::state_dir::override_dir(&caller, dir),
+        Err(error) => {
+            tracing::warn!(
+                error = %format!("{error:#}"),
+                "could not resolve installed service state directory while locking update state; locking caller state directory only so broken services stay repairable"
+            );
+            None
+        }
+    };
+    let mut dirs = vec![normalize_update_dir(caller.join("update"))?];
+    if let Some(other) = installed
+        && other.is_dir()
+    {
+        dirs.push(normalize_update_dir(other.join("update"))?);
+    }
+    dirs.sort();
+    dirs.dedup();
+    let mut locks = Vec::with_capacity(dirs.len());
+    for update_dir in dirs {
+        let lock = crate::relay::update::state::UpdateLock::wait(&update_dir, UPDATE_LOCK_WAIT)
+            .context("lock the update state before installing; nothing changed")?
+            .context("an update or its rollback is in progress; try again when it has finished")?;
+        let update = crate::relay::update::state::load(&update_dir)
+            .context("read the update state before installing")?;
+        anyhow::ensure!(
+            !update
+                .as_ref()
+                .is_some_and(|current| current.lifecycle
+                    == crate::relay::update::state::Lifecycle::RollingBack),
+            "an update rollback is unfinished; try again when it has finished"
+        );
+        locks.push(lock);
+    }
+    Ok(locks)
+}
+
 #[cfg(target_os = "linux")]
 pub fn install(to_stderr: bool) -> Result<()> {
     let server = crate::node::config::Config::load()
@@ -211,6 +269,7 @@ pub fn install(to_stderr: bool) -> Result<()> {
     ) {
         anyhow::bail!(refusal);
     }
+    let _update_locks = lock_update_for_install()?;
     let file = crate::host::service::service_file()?;
     let executable = executable()?;
     let pinned = crate::host::service::path_env::pinned_service_env()?;
@@ -284,6 +343,7 @@ fn check_macos_trial_install_dirs(
 #[cfg(target_os = "macos")]
 pub fn install(to_stderr: bool) -> Result<()> {
     use crate::host::service::MACOS_LABEL;
+    let _update_locks = lock_update_for_install()?;
     let file = crate::host::service::service_file()?;
     // Checked before anything is written: `launchctl bootstrap` is given it.
     let file_text = crate::host::service::text::path_text("the relay service", &file)?;
@@ -660,7 +720,31 @@ fn update_trial_pending() -> bool {
 }
 
 #[cfg(windows)]
+fn write_windows_task_xml_atomic(file: &std::path::Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let parent = file
+        .parent()
+        .context("the task definition path has no parent directory")?;
+    fs::create_dir_all(parent).with_context(|| format!("creating `{}`", parent.display()))?;
+    let mut temp = tempfile::Builder::new()
+        .prefix(".wsmp-task-")
+        .suffix(".tmp")
+        .tempfile_in(parent)
+        .with_context(|| format!("creating temp file beside `{}`", file.display()))?;
+    temp.write_all(bytes)
+        .with_context(|| format!("writing `{}`", file.display()))?;
+    temp.as_file()
+        .sync_all()
+        .with_context(|| format!("flushing `{}`", file.display()))?;
+    temp.persist(file)
+        .map_err(|error| error.error)
+        .with_context(|| format!("replacing `{}`", file.display()))?;
+    Ok(())
+}
+
+#[cfg(windows)]
 pub fn install(to_stderr: bool) -> Result<()> {
+    let _update_locks = lock_update_for_install()?;
     let absolute = |path: PathBuf| -> Result<String> {
         std::path::absolute(&path)
             .with_context(|| format!("resolving `{}`", path.display()))?
@@ -684,11 +768,10 @@ pub fn install(to_stderr: bool) -> Result<()> {
     let file = crate::host::service::service_file()?;
     // Checked before the file is written: `schtasks` is given it.
     let file_arg = crate::host::service::text::path_text("the task definition", &file)?.to_string();
-    if let Some(parent) = file.parent() {
-        fs::create_dir_all(parent).with_context(|| format!("creating `{}`", parent.display()))?;
-    }
-    fs::write(&file, crate::host::service::windows_task::utf16_bytes(&xml))
-        .with_context(|| format!("writing `{}`", file.display()))?;
+    write_windows_task_xml_atomic(
+        &file,
+        &crate::host::service::windows_task::utf16_bytes(&xml),
+    )?;
     let (names, account) = crate::host::service::task_scheduler::relay_task_names()?;
     // Registered under the SID name; this account's 0.4.x task, if any, is
     // ended and deleted after it (task_names::register). While an update from

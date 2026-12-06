@@ -248,29 +248,52 @@ pub fn on_start(
     }
     if current.attempts > max_starts {
         let layout = layout_of(&current)?;
-        if restore_durably(update_dir, &mut current, &layout)? == Restored::Done {
-            current.finish_rollback(false)?;
-            current.detail = Some(format!(
-                "wsmp {} started {max_starts} times without confirming",
-                running.version
-            ));
-            state::save(update_dir, &current)?;
-            if let Some(scheduler) = scheduler {
-                let _ = crate::relay::update::deadman::disarm(scheduler);
+        match restore_durably(update_dir, &mut current, &layout)? {
+            Restored::Done => {
+                current.finish_rollback(false)?;
+                current.detail = Some(format!(
+                    "wsmp {} started {max_starts} times without confirming",
+                    running.version
+                ));
+                state::save(update_dir, &current)?;
+                if let Some(scheduler) = scheduler {
+                    let _ = crate::relay::update::deadman::disarm(scheduler);
+                }
+                sweep_recovery(update_dir, &current.live_path, scheduler);
+                return Ok(OnStart::RolledBackSelf);
             }
-            sweep_recovery(update_dir, &current.live_path, scheduler);
-            return Ok(OnStart::RolledBackSelf);
+            Restored::NoCopy => {
+                current.fail(
+                    UpdateReason::Internal,
+                    format!(
+                        "wsmp {} started {max_starts} times without confirming and there is no rollback copy",
+                        running.version
+                    ),
+                )?;
+                state::save(update_dir, &current)?;
+                if let Some(scheduler) = scheduler {
+                    let _ = crate::relay::update::deadman::disarm(scheduler);
+                }
+                sweep_recovery(update_dir, &current.live_path, scheduler);
+                return Ok(if current.needs_report() {
+                    OnStart::Report(current)
+                } else {
+                    OnStart::Nothing
+                });
+            }
         }
     }
     // The window counts from this start: a dead-man that fires at the old
-    // deadline finds the update not due and waits.
-    current.deadline = current
-        .deadline
-        .max(now + u64::from(current.rollback_after_secs));
+    // deadline finds the update not due and waits. Bound to `now + window` so
+    // a backward wall-clock jump cannot leave the deadline far in the future.
+    let previous_deadline = current.deadline;
+    current.deadline = now.saturating_add(u64::from(current.rollback_after_secs));
+    let deadline_shortened = current.deadline < previous_deadline
+        || current.deadman_at.is_some_and(|at| at > current.deadline);
     current.updated_at = crate::services::file_ops::fmt::rfc3339_secs(now);
     if let Some(scheduler) = scheduler
         && current.attempts <= max_starts
-        && deadman_lost(scheduler, current.deadman_at, now)
+        && (deadman_lost(scheduler, current.deadman_at, now) || deadline_shortened)
     {
         let state_dir = update_dir
             .parent()

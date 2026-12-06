@@ -37,19 +37,32 @@ fn uninstall(
     let stopped = manager
         .stop_unload()
         .context("stop and unload the relay service before removing anything")?;
-    if let Some(current) = update.as_mut()
-        && matches!(current.lifecycle, Lifecycle::Armed | Lifecycle::Swapped)
-    {
-        // Persist the existing terminal lifecycle before ending the job. A child
-        // can outlive its console host (including a 1.0.0 recovery binary), but
-        // reads Failed as settled and neither restores files nor restarts.
-        // If a later uninstall step fails, the trial intentionally stays settled.
-        current.fail(
-            crate::wire::protocol::frames::UpdateReason::Internal,
-            "the service was uninstalled",
-        )?;
-        state::save(update_dir, current)
-            .context("settle the update before removing its dead-man")?;
+    if let Some(current) = update.as_mut() {
+        match current.lifecycle {
+            Lifecycle::Armed | Lifecycle::Swapped => {
+                // Persist the existing terminal lifecycle before ending the job. A child
+                // can outlive its console host (including a 1.0.0 recovery binary), but
+                // reads Failed as settled and neither restores files nor restarts.
+                // If a later uninstall step fails, the trial intentionally stays settled.
+                current.fail(
+                    crate::wire::protocol::frames::UpdateReason::Internal,
+                    "the service was uninstalled",
+                )?;
+                state::save(update_dir, current)
+                    .context("settle the update before removing its dead-man")?;
+            }
+            Lifecycle::RolledBack {
+                restart_pending: true,
+                ..
+            } => {
+                // A rolled-back update whose restart was still owed is settled now so
+                // recovery files are no longer held back after the dead-man is removed.
+                current.restart_done();
+                state::save(update_dir, current)
+                    .context("settle the rolled-back update before removing its dead-man")?;
+            }
+            _ => {}
+        }
     }
     let pending = scheduler
         .present()
@@ -65,6 +78,9 @@ fn uninstall(
             .with_context(|| format!("verifying update dead-man `{job}` was removed"))?,
         "update dead-man `{job}` is still present; disarm it before removing the service files"
     );
+    if let Some(current) = update.as_ref() {
+        crate::relay::update::flow::sweep_recovery(update_dir, &current.live_path, Some(scheduler));
+    }
     // Catch a dead-man that restarted after releasing its update lock.
     // A pre-removal stop alone cannot fence an updater already about to
     // restart: finish_removal stops once more after persistence is gone.
@@ -620,5 +636,40 @@ mod tests {
                 Some(flow::Rollback::Settled)
             );
         }
+    }
+
+    #[test]
+    fn uninstall_settles_rolled_back_restart_pending_and_sweeps_recovery_copy() {
+        use crate::relay::update::install;
+        let dir = tempfile::tempdir().expect("dir");
+        let update_dir = dir.path().join("update");
+        let mut current = state::sample(dir.path(), state::Phase::RolledBack);
+        current.lifecycle = Lifecycle::RolledBack {
+            restart_pending: true,
+            reported: false,
+        };
+        let layout =
+            install::Layout::beside(&current.live_path, &current.update_id).expect("layout");
+        current.recovery_path = Some(layout.recovery.clone());
+        std::fs::write(&current.live_path, "usable live binary").expect("live");
+        std::fs::write(&current.prev_path, "old binary").expect("prev");
+        install::prepare_recovery(&current.prev_path, &layout.recovery).expect("recovery");
+        state::save(&update_dir, &current).expect("save");
+        assert!(layout.recovery.exists());
+        run_at(&update_dir, "", false, Duration::ZERO)
+            .0
+            .expect("uninstall");
+        let saved = state::load(&update_dir).expect("load").expect("state");
+        assert_eq!(
+            saved.lifecycle,
+            Lifecycle::RolledBack {
+                restart_pending: false,
+                reported: false,
+            }
+        );
+        assert!(
+            !layout.recovery.exists(),
+            "recovery copy must be swept during uninstall"
+        );
     }
 }

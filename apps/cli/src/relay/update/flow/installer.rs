@@ -339,16 +339,6 @@ fn install_files(
         }
         stop(progress, phase, reason, detail)
     };
-    let failed = |current: &mut UpdateState, progress: &mut dyn Progress, detail: String| {
-        end(
-            current,
-            progress,
-            UpdatePhase::Failed,
-            UpdateReason::Internal,
-            detail,
-            false,
-        )
-    };
     if let Some(scheduler) = machine.scheduler {
         let armed = deadman_spec(
             &current,
@@ -363,10 +353,13 @@ fn install_files(
             )
         });
         if let Err(error) = armed {
-            return failed(
+            return end(
                 &mut current,
                 progress,
+                UpdatePhase::Failed,
+                UpdateReason::Internal,
                 format!("arming the rollback: {error:#}"),
+                true,
             );
         }
         progress.report(UpdatePhase::Armed, None, None);

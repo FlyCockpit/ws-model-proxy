@@ -410,7 +410,10 @@ impl StartInitialization {
         scheduler: Option<&dyn super::deadman::Scheduler>,
     ) -> Result<OnStart> {
         if let Some(current) = state::load(update_dir)? {
-            if current.in_progress() && self.own_sha256.is_none() {
+            if (current.in_progress()
+                || matches!(current.lifecycle, state::Lifecycle::RolledBack { .. }))
+                && self.own_sha256.is_none()
+            {
                 self.own_sha256 = own_sha256();
             }
             if let Some((id, attempts)) = &self.before {
@@ -418,7 +421,13 @@ impl StartInitialization {
                     id == &current.update_id,
                     "the update changed during startup initialization"
                 );
-                if current.attempts > *attempts {
+                if !current.in_progress() {
+                    if matches!(current.lifecycle, state::Lifecycle::RolledBack { .. })
+                        && current.is_new_build(version, self.own_sha256.as_deref())
+                    {
+                        return Ok(OnStart::RolledBackSelf);
+                    }
+                } else if current.attempts > *attempts {
                     // A previous call persisted its count but returned an I/O error.
                     // Resume only a valid trial, never a decided rollback.
                     return match current.lifecycle {
@@ -428,7 +437,6 @@ impl StartInitialization {
                         {
                             Ok(OnStart::AwaitConfirm(current))
                         }
-                        state::Lifecycle::RolledBack { .. } => Ok(OnStart::RolledBackSelf),
                         _ => anyhow::bail!(
                             "update startup was already counted; refusing to count it again"
                         ),

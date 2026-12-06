@@ -570,6 +570,7 @@ mod tests {
         assert!(launchd_wrapper("job = {\nprogram = /a\n}\ntrailing").is_none());
     }
 
+    #[cfg(unix)]
     #[test]
     fn macos_status_uses_loaded_wrapper_a_when_plist_now_names_b() {
         let dir = tempfile::tempdir().expect("dir");

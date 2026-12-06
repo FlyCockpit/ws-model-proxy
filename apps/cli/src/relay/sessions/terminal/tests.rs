@@ -246,6 +246,97 @@ fn approval_does_not_spawn_until_the_cli_nonce_is_signed() {
 }
 
 #[test]
+fn unapproved_auth_and_close_clear_pending_handshakes() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (tx, _rx) = channel();
+    let mut terminals = sleeping_registry(tx, Duration::from_secs(60), 30);
+    let startup = enabled_startup(true);
+    let browser = CliTerminalKey::generate().expect("browser");
+    use p256::elliptic_curve::Generate;
+    let identity = p256::ecdsa::SigningKey::try_generate().expect("identity");
+    let identity_raw = {
+        let encoded = identity.verifying_key().to_sec1_point(false);
+        let mut raw = [0_u8; 65];
+        raw.copy_from_slice(encoded.as_bytes());
+        raw
+    };
+    let identity_message = TerminalIdentity {
+        public_key: terminal_crypto::encode_b64url(&identity_raw),
+        signature: None,
+    };
+    let nonce = terminal_crypto::encode_b64url(&[5_u8; 16]);
+    let frames = terminals.open(
+        &startup,
+        Some(dir.path()),
+        TermHandshake {
+            terminal_id: "term-unapproved",
+            viewer_id: Some("viewer-1"),
+            cols: 80,
+            rows: 24,
+            browser_public_key: browser.public_b64url(),
+            browser_nonce: &nonce,
+            identity: Some(&identity_message),
+            shell: None,
+        },
+    );
+    let cli_nonce = match &frames[0] {
+        OutboundFrame::Control(NodeFrame::TermPending { cli_nonce, .. }) => cli_nonce.clone(),
+        _ => panic!("expected pending handshake"),
+    };
+    assert_eq!(terminals.pending.len(), 1);
+    let cli_nonce_raw = terminal_crypto::decode_nonce(&cli_nonce).expect("nonce");
+    let signature = terminal_crypto::sign_approval_v2(
+        &identity,
+        "term-unapproved",
+        "viewer-1",
+        browser.public_raw(),
+        &[5_u8; 16],
+        startup.terminal_public_key(),
+        &cli_nonce_raw,
+    )
+    .expect("sign");
+    // Without approval, auth must reject AND remove the pending entry.
+    let rejected = terminals.auth(
+        &startup,
+        Some(dir.path()),
+        "term-unapproved",
+        Some("viewer-1"),
+        &terminal_crypto::encode_b64url(&signature),
+    );
+    assert!(matches!(
+        &rejected[0],
+        OutboundFrame::Control(NodeFrame::TermRejected { reason, .. })
+            if reason == REASON_APPROVAL_REQUIRED
+    ));
+    assert!(
+        terminals.pending.is_empty(),
+        "unapproved auth must drop pending entry"
+    );
+
+    // Opening another pending handshake then closing its terminal_id clears pending entries.
+    let _ = terminals.open(
+        &startup,
+        Some(dir.path()),
+        TermHandshake {
+            terminal_id: "term-closed",
+            viewer_id: Some("viewer-2"),
+            cols: 80,
+            rows: 24,
+            browser_public_key: browser.public_b64url(),
+            browser_nonce: &nonce,
+            identity: Some(&identity_message),
+            shell: None,
+        },
+    );
+    assert_eq!(terminals.pending.len(), 1);
+    let _ = terminals.close("term-closed");
+    assert!(
+        terminals.pending.is_empty(),
+        "close must drop pending entries for that terminal_id"
+    );
+}
+
+#[test]
 #[cfg(unix)]
 fn pty_close_returns_while_the_slave_is_held() {
     let (tx, rx) = channel();

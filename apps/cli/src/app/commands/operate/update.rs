@@ -631,15 +631,26 @@ fn restart_after_rollback(
 fn early_run_done(update_dir: &std::path::Path) -> bool {
     #[cfg(windows)]
     {
-        let early = state::load(update_dir)
-            .ok()
-            .flatten()
-            .and_then(|current| current.deadman_at)
-            .is_some_and(|fires_at| crate::relay::update::unix_now() + 3 < fires_at);
-        if early && let Err(error) = crate::host::service::task_scheduler::kick_relay_task() {
+        let now = crate::relay::update::unix_now();
+        let loaded = state::load(update_dir).ok().flatten();
+        let early_kick = loaded.as_ref().is_some_and(|current| {
+            current
+                .deadman_at
+                .is_some_and(|fires_at| now + 3 < fires_at)
+        });
+        if early_kick && let Err(error) = crate::host::service::task_scheduler::kick_relay_task() {
             tracing::warn!(error = %format!("{error:#}"), "starting the relay task failed");
         }
-        early
+        // Only exit early when the scheduled deadline trigger is no later than the
+        // persisted deadline and still within one rollback window of `now`; after a
+        // backward clock jump, stay running so `rollback_with` clamps and rolls back on time.
+        loaded.is_some_and(|current| {
+            current.deadman_at.is_some_and(|fires_at| {
+                now + 3 < fires_at
+                    && fires_at <= current.deadline
+                    && fires_at <= now.saturating_add(u64::from(current.rollback_after_secs))
+            })
+        })
     }
     #[cfg(not(windows))]
     {

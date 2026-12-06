@@ -74,8 +74,18 @@ pub fn rollback_if_unconfirmed(
             _ => current.deadline,
         };
         // One second of slack for a timer that fires a little early.
+        // If a backward wall-clock jump left the deadline more than one rollback
+        // window in the future, clamp and persist `deadline` (leaving `deadman_at`
+        // as the scheduler's registered firing time so `on_start` still re-arms it).
         if now + 1 < due {
-            return Ok(Rollback::NotDue(Duration::from_secs(due - now)));
+            let max_due = now.saturating_add(window);
+            if due > max_due && current.deadline > max_due {
+                current.deadline = max_due;
+                current.updated_at = crate::services::file_ops::fmt::rfc3339_secs(now);
+                state::save(update_dir, &current)?;
+            }
+            let wait = (due - now).min(window.max(1));
+            return Ok(Rollback::NotDue(Duration::from_secs(wait)));
         }
     }
     let layout = layout_of(&current)?;

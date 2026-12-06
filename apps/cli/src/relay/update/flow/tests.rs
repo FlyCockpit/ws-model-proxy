@@ -232,7 +232,7 @@ fn a_good_build_is_armed_then_swapped_and_confirms() {
         Some(&node.scheduler),
         new_build(&node.live_sha()),
         3,
-        0,
+        saved.deadline.saturating_sub(80),
     )
     .expect("start");
     assert!(matches!(start, OnStart::AwaitConfirm(ref s) if s.attempts == 1));
@@ -1903,4 +1903,78 @@ fn a_confirmation_certifies_only_the_installed_new_build() {
             .phase(),
         Phase::Swapped
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn missing_rollback_copy_past_max_starts_fails_instead_of_reentering_trial() {
+    let (node, mut saved) = swapped_node();
+    let sha = node.live_sha();
+    saved.attempts = 3;
+    state::save(&node.update_dir(), &saved).expect("save");
+    std::fs::remove_file(&saved.prev_path).expect("remove rollback copy");
+    let result = on_start(
+        &node.update_dir(),
+        Some(&node.scheduler),
+        new_build(&sha),
+        3,
+        saved.deadline - 10,
+    )
+    .expect("on_start");
+    assert!(matches!(result, OnStart::Report(_)));
+    let ended = state::load(&node.update_dir())
+        .expect("load")
+        .expect("state");
+    assert_eq!(ended.phase(), Phase::Failed);
+    assert!(!node.scheduler.present().expect("present"));
+}
+
+#[cfg(unix)]
+#[test]
+fn backward_wall_clock_jump_bounds_deadline_and_not_due_sleep() {
+    let (node, mut saved) = swapped_node();
+    let sha = node.live_sha();
+    let window = u64::from(saved.rollback_after_secs);
+    // Simulate state persisted while the wall clock was 10 years ahead.
+    let far_future = saved.deadline + 10 * 365 * 86_400;
+    saved.deadline = far_future;
+    saved.deadman_at = Some(far_future);
+    state::save(&node.update_dir(), &saved).expect("save");
+    let before_regs = *node.scheduler.registrations.borrow();
+    let real_now = 1_750_000_000;
+    // Before restart, deadman NotDue sleep is bounded by the rollback window
+    // and clamps the far-future deadline persisted on disk.
+    let rollback =
+        rollback_if_unconfirmed(&node.update_dir(), &saved.update_id, real_now, None, || {
+            None
+        })
+        .expect("rollback check");
+    assert_eq!(rollback, Rollback::NotDue(Duration::from_secs(window)));
+    let clamped = state::load(&node.update_dir())
+        .expect("load")
+        .expect("state");
+    assert_eq!(clamped.deadline, real_now + window);
+    assert_eq!(
+        clamped.deadman_at,
+        Some(far_future),
+        "rollback clamp must preserve scheduler firing time so on_start still re-arms it"
+    );
+
+    // On restart right after the clamp, on_start sees deadman_at > deadline and
+    // re-arms the scheduler so it does not keep waiting for the old far-future timestamp.
+    let started = on_start(
+        &node.update_dir(),
+        Some(&node.scheduler),
+        new_build(&sha),
+        3,
+        real_now,
+    )
+    .expect("on_start");
+    assert!(matches!(started, OnStart::AwaitConfirm(_)));
+    let updated = state::load(&node.update_dir())
+        .expect("load")
+        .expect("state");
+    assert_eq!(updated.deadline, real_now + window);
+    assert_eq!(updated.deadman_at, Some(real_now + window));
+    assert_eq!(*node.scheduler.registrations.borrow(), before_regs + 1);
 }

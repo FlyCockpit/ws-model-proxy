@@ -35,14 +35,27 @@ pub struct RegistryEntry {
     pub path: String,
     pub path_bytes: String,
     pub summary: IntentSummary,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid_started: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boot_id: Option<String>,
 }
 
 impl RegistryEntry {
     pub fn from_intent(recovery: &Path, intent: &Intent) -> Self {
+        let summary = intent.summary();
+        let (recorded_started, recorded_boot) = intent.owner_identity();
+        let pid_started =
+            recorded_started.or_else(|| crate::process::process_list::started_of(summary.pid));
+        let boot_id = recorded_boot
+            .map(str::to_string)
+            .or_else(|| crate::process::process_list::current_boot_id().map(str::to_string));
         Self {
             path: recovery.to_string_lossy().into_owned(),
             path_bytes: super::intent::IntentPath::from_path(recovery).bytes,
-            summary: intent.summary(),
+            summary,
+            pid_started,
+            boot_id,
         }
     }
 
@@ -52,16 +65,16 @@ impl RegistryEntry {
         (!self.is_abandoned()).then(|| (self.summary.pid, self.summary.phase.clone()))
     }
 
-    /// Whether the creating process is gone (or belongs to another host).
+    /// Whether the creating process is gone (or belongs to another host or boot/lifetime).
     fn is_abandoned(&self) -> bool {
         // Telemetry never stats an arbitrary recovery path (possibly blocked NFS).
         // Stale rows remain visible until an explicit `recover --apply` sweep.
-        let host =
-            crate::node::hostname::reported_hostname().unwrap_or_else(|| "unknown".to_string());
-        if self.summary.host != host {
-            return true;
-        }
-        !pid_is_live(self.summary.pid)
+        !owner_is_live(
+            &self.summary.host,
+            self.summary.pid,
+            self.pid_started,
+            self.boot_id.as_deref(),
+        )
     }
 
     fn cmp_path(&self, other: &Self) -> std::cmp::Ordering {
@@ -175,6 +188,41 @@ pub fn abandoned_entries() -> Vec<RegistryEntry> {
 pub fn abandoned_count() -> Option<u32> {
     let count = abandoned_entries().len();
     (count > 0).then(|| count.min(ABANDONED_RECOVERY_WIRE_MAX as usize) as u32)
+}
+
+/// Whether the recorded owner process on `host` is still the same live process
+/// (checking hostname, kernel boot id when available, PID liveness, and process
+/// start-time token when recorded to defend against PID reuse and reboots).
+/// Transient start-time probe errors fail safe (`true`) so an overloaded host
+/// never abandons a live recovery directory.
+pub(super) fn owner_is_live(
+    host: &str,
+    pid: u32,
+    pid_started: Option<u64>,
+    boot_id: Option<&str>,
+) -> bool {
+    let current_host =
+        crate::node::hostname::reported_hostname().unwrap_or_else(|| "unknown".to_string());
+    if host != current_host {
+        return false;
+    }
+    if let (Some(recorded_boot), Some(current_boot)) =
+        (boot_id, crate::process::process_list::current_boot_id())
+        && recorded_boot != current_boot
+    {
+        return false;
+    }
+    if !pid_is_live(pid) {
+        return false;
+    }
+    if let Some(recorded_started) = pid_started {
+        match crate::process::process_list::read_started_of(pid) {
+            Ok(Some(current_started)) if current_started != recorded_started => return false,
+            Ok(None) => return false,
+            Ok(Some(_)) | Err(_) => {}
+        }
+    }
+    true
 }
 
 fn pid_is_live(pid: u32) -> bool {
@@ -362,5 +410,39 @@ mod tests {
         create_dir_synced(&dir).expect("mkdir");
         std::fs::write(dir.join("deadbeef.json"), "{not json").unwrap();
         assert!(list_entries().is_empty());
+    }
+
+    #[test]
+    fn pid_reuse_and_reboot_mark_live_pid_entry_abandoned() {
+        let recovery = PathBuf::from("/tmp/wsmp-recover-pid-reuse");
+        let intent = Intent::delete(&recovery.join("gone"));
+        let mut entry = RegistryEntry::from_intent(&recovery, &intent);
+        assert!(
+            entry.live_holder().is_some(),
+            "current process entry must be live"
+        );
+
+        // Simulated PID reuse: same PID, different process start token.
+        let mut reused = entry.clone();
+        reused.pid_started = Some(entry.pid_started.unwrap_or(0).wrapping_add(1));
+        assert!(
+            reused.live_holder().is_none(),
+            "mismatched pid_started must treat entry as abandoned"
+        );
+
+        // Simulated host reboot: same PID, different kernel boot_id (on Linux).
+        let mut rebooted = entry.clone();
+        rebooted.boot_id = Some("00000000-0000-0000-0000-000000000000".to_string());
+        if crate::process::process_list::current_boot_id().is_some() {
+            assert!(
+                rebooted.live_holder().is_none(),
+                "mismatched boot_id must treat entry as abandoned"
+            );
+        }
+
+        // Legacy entry without start/boot metadata remains backward compatible.
+        entry.pid_started = None;
+        entry.boot_id = None;
+        assert!(entry.live_holder().is_some());
     }
 }

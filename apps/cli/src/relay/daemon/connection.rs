@@ -102,6 +102,7 @@ pub(super) fn run_relay_session(
     auth_value: HeaderValue,
     control: &mut ControlServer,
     link: &mut NodeLink,
+    config_watch: &mut ConfigWatch,
     progress: &mut ConnectProgress,
 ) -> RelaySessionResult<()> {
     let mut request = ws_url
@@ -146,8 +147,6 @@ pub(super) fn run_relay_session(
     // Created before hello so an early `?` still drops (and kills) every child.
     let worker_tx = link.worker_tx.clone();
     let worker_rx = &link.worker_rx;
-    // The watch starts before the pre-hello reload: no edit falls between.
-    let mut config_watch = ConfigWatch::new();
     let mut session = Session {
         worker_tx: worker_tx.clone(),
         requests: RelayRequests::new(),
@@ -197,8 +196,12 @@ pub(super) fn run_relay_session(
         .map_err(RelaySessionError::Fatal)?;
     // Any edit made while connecting (a hand-written `relay`) applies before
     // the hello reports trust.
+    let before_reload = ConfigWatch::snapshot();
     match reload_config(startup) {
-        Ok(changes) => apply_node_changes(&mut socket, startup, &mut session, &changes)?,
+        Ok(changes) => {
+            config_watch.mark_seen(before_reload);
+            apply_node_changes(&mut socket, startup, &mut session, &changes)?;
+        }
         Err(error) => tracing::warn!(
             error = %format!("{error:#}"),
             "reloading the config failed"
@@ -298,7 +301,7 @@ pub(super) fn run_relay_session(
             node_slug,
             session.phase.connection(),
             session.access.server_protocol_version(),
-            &mut config_watch,
+            config_watch,
         ) {
             Ok(changes) => changes,
             Err(error) => break Err(RelaySessionError::Fatal(error)),
@@ -373,8 +376,10 @@ pub(super) fn run_relay_session(
     drop(session.telemetry.take());
     let killed = session.terminals.kill_all();
     let _ = emit(&mut socket, &mut session, FrameClass::SessionScoped, killed);
-    // Commands outlive a reconnect; a shutdown ends them (interrupted).
-    if crate::process::shutdown::requested().is_some() {
+    // Commands outlive a reconnect; a shutdown or update restart ends them (interrupted).
+    if crate::process::shutdown::requested().is_some()
+        || matches!(result, Err(RelaySessionError::RestartForUpdate))
+    {
         let killed = session.execs.kill_all();
         let _ = emit(&mut socket, &mut session, FrameClass::Command, killed);
     }

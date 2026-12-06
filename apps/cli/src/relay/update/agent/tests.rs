@@ -247,6 +247,49 @@ fn startup_initialization_resumes_a_persisted_count_without_replaying_on_start()
 }
 
 #[test]
+fn startup_initialization_reconciles_externally_settled_states_on_retry() {
+    let dir = tempfile::tempdir().expect("dir");
+    // 1. Externally RolledBack while running the new build -> RolledBackSelf (even when attempts rose).
+    let mut rolled = state::sample(dir.path(), state::Phase::RolledBack);
+    rolled.attempts = 2;
+    state::save(dir.path(), &rolled).expect("save");
+    let mut init_new = StartInitialization {
+        before: Some((rolled.update_id.clone(), 1)),
+        own_sha256: rolled.to_sha256.clone(),
+    };
+    assert!(matches!(
+        init_new.attempt_at(dir.path(), &rolled.to_version, None),
+        Ok(OnStart::RolledBackSelf)
+    ));
+
+    // 2. Externally Confirmed -> Report (instead of trapping in "already counted").
+    let mut confirmed = state::sample(dir.path(), state::Phase::Confirmed);
+    confirmed.attempts = 2;
+    state::save(dir.path(), &confirmed).expect("save");
+    let mut init_confirmed = StartInitialization {
+        before: Some((confirmed.update_id.clone(), 1)),
+        own_sha256: confirmed.to_sha256.clone(),
+    };
+    assert!(matches!(
+        init_confirmed.attempt_at(dir.path(), &confirmed.to_version, None),
+        Ok(OnStart::Report(_))
+    ));
+
+    // 3. Externally Failed -> Report (instead of trapping in "already counted").
+    let mut failed = state::sample(dir.path(), state::Phase::Failed);
+    failed.attempts = 2;
+    state::save(dir.path(), &failed).expect("save");
+    let mut init_failed = StartInitialization {
+        before: Some((failed.update_id.clone(), 1)),
+        own_sha256: failed.to_sha256.clone(),
+    };
+    assert!(matches!(
+        init_failed.attempt_at(dir.path(), &failed.to_version, None),
+        Ok(OnStart::Report(_))
+    ));
+}
+
+#[test]
 fn startup_initialization_rollback_requests_a_restart_after_retry() {
     let mut tracker = tracker();
     let (tx, rx) = mpsc::channel();

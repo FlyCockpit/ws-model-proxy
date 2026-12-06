@@ -142,6 +142,34 @@ impl ConfigWatch {
         self.seen = now;
         changed
     }
+
+    /// Snapshot `config.json`'s current mtime before an unconditional reload so
+    /// edits made during or after the reload are never masked.
+    pub(super) fn snapshot() -> Option<SystemTime> {
+        Self::mtime()
+    }
+
+    /// Record a pre-reload mtime snapshot so the next poll triggers on any edit
+    /// written after that snapshot.
+    pub(super) fn mark_seen(&mut self, seen: Option<SystemTime>) {
+        self.seen = seen;
+        self.next = Instant::now() + CONFIG_POLL_INTERVAL;
+    }
+}
+
+/// Reconcile local config/trust immediately before opening a connection so any
+/// edit made while disconnected or between retries is applied without waiting
+/// for the next poll interval.
+pub(super) fn reconcile_before_connect(startup: &TerminalStartup, watch: &mut ConfigWatch) {
+    let before = ConfigWatch::snapshot();
+    if let Err(error) = reload_config(startup) {
+        tracing::warn!(
+            error = %format!("{error:#}"),
+            "reconciling config before reconnect failed"
+        );
+    } else {
+        watch.mark_seen(before);
+    }
 }
 
 const CONFIG_POLL_INTERVAL: Duration = Duration::from_secs(2);

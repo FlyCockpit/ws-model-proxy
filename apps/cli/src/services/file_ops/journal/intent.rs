@@ -191,6 +191,10 @@ pub struct Intent {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub slots: BTreeMap<String, IntentSlot>,
     pub pid: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pid_started: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    boot_id: Option<String>,
     pub host: String,
     pub created_at: String,
     pub cli_version: String,
@@ -214,6 +218,8 @@ impl Intent {
             published: None,
             slots,
             pid: std::process::id(),
+            pid_started: crate::process::process_list::started_of(std::process::id()),
+            boot_id: crate::process::process_list::current_boot_id().map(str::to_string),
             host: crate::node::hostname::reported_hostname()
                 .unwrap_or_else(|| "unknown".to_string()),
             created_at: crate::time::now_rfc3339(),
@@ -242,6 +248,16 @@ impl Intent {
         let mut slots = BTreeMap::new();
         slots.insert("slot-1".to_string(), IntentSlot::planned(path));
         Self::new(IntentOp::Create, None, path, None, slots)
+    }
+
+    /// Process-lifetime identity captured when this intent was created.
+    pub(super) fn owner_identity(&self) -> (Option<u64>, Option<&str>) {
+        (self.pid_started, self.boot_id.as_deref())
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_pid_started_for_test(&mut self, value: Option<u64>) {
+        self.pid_started = value;
     }
 
     /// The object this operation publishes, recorded before any public

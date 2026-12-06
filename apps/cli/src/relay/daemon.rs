@@ -46,7 +46,7 @@ use backoff::{AttemptEnd, ConnectProgress, ReconnectBackoff, retry_floor};
 use connection::run_relay_session;
 use handshake::{stop_on_unusable_credential, websocket_url};
 use link::NodeLink;
-use local::{ConfigWatch, local_changes, take_lowering};
+use local::{ConfigWatch, local_changes, reconcile_before_connect, take_lowering};
 use wire::RelaySessionError;
 
 /// Stop the relay after a shutdown signal. `main` maps this to the signal's
@@ -82,8 +82,14 @@ pub fn connect_foreground() -> Result<()> {
     )?;
     let mut backoff = ReconnectBackoff::new();
     let mut credential_pairing = CredentialPairing::default();
+    let mut config_watch = ConfigWatch::new();
     loop {
         check_shutdown()?;
+        reconcile_before_connect(&startup, &mut config_watch);
+        if take_lowering(&mut link.lowerings_applied, &startup) {
+            let interrupted = link.execs.interrupt_all();
+            link.deferred.extend(interrupted);
+        }
         let node_slug = ensure_cli_slug(&mut config)?;
         let mut progress = ConnectProgress::Connecting;
         let wait = match credential_pairing.resolve_credential(
@@ -127,6 +133,7 @@ pub fn connect_foreground() -> Result<()> {
                     auth_value,
                     &mut control,
                     &mut link,
+                    &mut config_watch,
                     &mut progress,
                 );
                 let now = Instant::now();
@@ -183,7 +190,14 @@ pub fn connect_foreground() -> Result<()> {
                 }
             }
         };
-        wait_for_reconnect(&mut control, &startup, &node_slug, wait, &mut link)?;
+        wait_for_reconnect(
+            &mut control,
+            &startup,
+            &node_slug,
+            wait,
+            &mut link,
+            &mut config_watch,
+        )?;
         // Every retry re-reads the config, a credential retry included: a
         // `wsmp login` meanwhile changes the server URL and node slug, and
         // endpoint edits apply on reconnect.
@@ -226,9 +240,9 @@ fn wait_for_reconnect(
     node_slug: &str,
     delay: Duration,
     link: &mut NodeLink,
+    watch: &mut ConfigWatch,
 ) -> Result<()> {
     let deadline = Instant::now() + delay;
-    let mut watch = ConfigWatch::new();
     while Instant::now() < deadline {
         check_shutdown()?;
         link.drain_offline();
@@ -237,6 +251,7 @@ fn wait_for_reconnect(
         // (Offline, its progress frames stay queued; the new build reports.)
         let (_, restart) = link.update.poll(startup.full_control());
         if restart {
+            let _ = link.execs.kill_all();
             tracing::info!("restarting into the installed update");
             return Err(
                 anyhow::anyhow!("restarting into the installed update").context(
@@ -247,14 +262,7 @@ fn wait_for_reconnect(
         // Trust and features changed while disconnected reach the next hello;
         // only the commands outlive the connection, so a lowering here ends
         // them (the next session starts with no terminal or file op).
-        let _ = local_changes(
-            control,
-            startup,
-            node_slug,
-            "reconnecting",
-            None,
-            &mut watch,
-        )?;
+        let _ = local_changes(control, startup, node_slug, "reconnecting", None, watch)?;
         if take_lowering(&mut link.lowerings_applied, startup) {
             let interrupted = link.execs.interrupt_all();
             link.deferred.extend(interrupted);
