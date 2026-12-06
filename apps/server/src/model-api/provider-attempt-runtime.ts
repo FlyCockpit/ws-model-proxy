@@ -43,6 +43,12 @@ export async function heartbeatProviderAttempt(input: {
   attemptId: string;
   fencingToken: bigint;
   extensionMs: number;
+  /**
+   * Whether this attempt claimed a half-open health trial (`healthClaim === "HALF_OPEN"`).
+   * When `false`, the attempt was admitted while the target was healthy: renew its attempt lease
+   * without failing if a sibling attempt later starts a half-open trial.
+   */
+  ownsHalfOpenTrial?: boolean;
 }): Promise<boolean> {
   return prisma.$transaction(async (tx) => {
     // One attempt pipeline (lane B4): a cloud attempt is an `attempt` row of kind CLOUD.
@@ -51,6 +57,22 @@ export async function heartbeatProviderAttempt(input: {
       select: { userId: true, providerAccountId: true, providerModelId: true },
     });
     if (!row?.providerAccountId || !row.providerModelId) return false;
+    if (input.ownsHalfOpenTrial === false) {
+      const now = new Date();
+      const updated = await tx.attempt.updateMany({
+        where: {
+          id: input.attemptId,
+          fencingToken: input.fencingToken,
+          state: "ACTIVE",
+          expiresAt: { gt: now },
+        },
+        data: {
+          heartbeatAt: now,
+          expiresAt: new Date(now.getTime() + Math.max(1_000, input.extensionMs)),
+        },
+      });
+      return updated.count === 1;
+    }
     const attempt = {
       userId: row.userId,
       providerAccountId: row.providerAccountId,
@@ -75,6 +97,7 @@ export async function heartbeatProviderAttempt(input: {
     const owns = (health: typeof accountHealth) =>
       providerTrialOwnedBy(health, input.attemptId, input.fencingToken);
     const ownsHalfOpen = owns(accountHealth) && owns(modelHealth);
+    if (input.ownsHalfOpenTrial === true && !ownsHalfOpen) return false;
     if (
       !ownsHalfOpen &&
       !(providerTrialUnclaimed(accountHealth) && providerTrialUnclaimed(modelHealth))

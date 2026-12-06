@@ -589,4 +589,75 @@ describe("provider attempt failure policy", () => {
       },
     });
   });
+
+  it("renews a non-trial READY attempt without aborting when a sibling owns a half-open trial", async () => {
+    const tx = {
+      $queryRaw: vi.fn(),
+      attempt: {
+        findUnique: vi.fn().mockResolvedValue({
+          userId: "owner",
+          providerAccountId: "account",
+          providerModelId: "model",
+        }),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+      providerAccount: { findUniqueOrThrow: vi.fn(), updateMany: vi.fn() },
+      providerModel: { findUniqueOrThrow: vi.fn(), updateMany: vi.fn() },
+    };
+    db.$transaction.mockImplementationOnce(async (callback: (client: typeof tx) => unknown) =>
+      callback(tx),
+    );
+
+    await expect(
+      heartbeatProviderAttempt({
+        attemptId: "ready-attempt",
+        fencingToken: 5n,
+        extensionMs: 900_000,
+        ownsHalfOpenTrial: false,
+      }),
+    ).resolves.toBe(true);
+    expect(tx.attempt.updateMany).toHaveBeenCalledTimes(1);
+    expect(tx.providerAccount.findUniqueOrThrow).not.toHaveBeenCalled();
+  });
+
+  it("rejects a half-open trial heartbeat if its trial was already cleared", async () => {
+    const tx = {
+      $queryRaw: vi.fn().mockResolvedValue([]),
+      attempt: {
+        findUnique: vi.fn().mockResolvedValue({
+          userId: "owner",
+          providerAccountId: "account",
+          providerModelId: "model",
+        }),
+        updateMany: vi.fn(),
+      },
+      providerAccount: {
+        findUniqueOrThrow: vi.fn().mockResolvedValue({
+          healthHalfOpenAttemptId: null,
+          healthHalfOpenFencingToken: null,
+        }),
+        updateMany: vi.fn(),
+      },
+      providerModel: {
+        findUniqueOrThrow: vi.fn().mockResolvedValue({
+          healthHalfOpenAttemptId: null,
+          healthHalfOpenFencingToken: null,
+        }),
+        updateMany: vi.fn(),
+      },
+    };
+    db.$transaction.mockImplementationOnce(async (callback: (client: typeof tx) => unknown) =>
+      callback(tx),
+    );
+
+    await expect(
+      heartbeatProviderAttempt({
+        attemptId: "trial-attempt",
+        fencingToken: 7n,
+        extensionMs: 900_000,
+        ownsHalfOpenTrial: true,
+      }),
+    ).resolves.toBe(false);
+    expect(tx.attempt.updateMany).not.toHaveBeenCalled();
+  });
 });

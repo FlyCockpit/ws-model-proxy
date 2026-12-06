@@ -292,4 +292,24 @@ describe("live transcription usage rows", () => {
     expect(audioInputMsFromBytes(23)).toBe(0);
     expect(audioInputMsFromBytes(-5)).toBe(0);
   });
+
+  it("finalizes immediately if ended() fires before opened() creates the row", async () => {
+    const { db, updates } = fakeDb();
+    const meter = new RealtimeSessionMeter(
+      requester,
+      db as never,
+      clock("2026-12-06T00:00:00.000Z", "2026-12-06T00:00:00.000Z"),
+    );
+    meter.ended({
+      candidate: null,
+      closeCode: 1011,
+      errorCode: "server_error",
+      sentAudioBytes: 0,
+    });
+    meter.opened(candidate());
+    await flushRealtimeMetering();
+    expect(db.relayRequest.create).toHaveBeenCalledTimes(1);
+    expect(db.$transaction).toHaveBeenCalledTimes(1);
+    expect(updates).toHaveLength(1);
+  });
 });

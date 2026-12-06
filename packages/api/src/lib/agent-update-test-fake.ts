@@ -71,7 +71,14 @@ export function createAgentUpdateDb() {
   const note = (op: string) => operations.push({ tx: open.at(-1) ?? null, op });
 
   function delegate(name: keyof typeof tables, tx: number | null = null) {
-    const list = () => tables[name];
+    const list = () => {
+      if (name === "nodeAgentUpdateBatch") {
+        for (const row of tables[name]) {
+          if (row.revision === undefined) row.revision = 0;
+        }
+      }
+      return tables[name];
+    };
     const log = (method: string) => operations.push({ tx, op: `${name}.${method}` });
     return {
       findFirst: async (args: { where?: unknown; orderBy?: unknown } = {}) => {
@@ -125,11 +132,27 @@ export function createAgentUpdateDb() {
       updateMany: async (args: { where?: unknown; data: Row }) => {
         log("updateMany");
         let count = 0;
-        for (const row of list())
+        for (const row of list()) {
+          if (name === "nodeAgentUpdateBatch" && row.revision === undefined) row.revision = 0;
           if (matches(row, args.where)) {
-            Object.assign(row, args.data, { updatedAt: stamp() });
+            for (const [key, value] of Object.entries(args.data)) {
+              if (
+                value &&
+                typeof value === "object" &&
+                "increment" in value &&
+                typeof (value as { increment?: unknown }).increment === "number"
+              ) {
+                row[key] =
+                  (typeof row[key] === "number" ? row[key] : 0) +
+                  (value as { increment: number }).increment;
+              } else {
+                row[key] = value;
+              }
+            }
+            row.updatedAt = stamp();
             count += 1;
           }
+        }
         return { count };
       },
       deleteMany: async (args: { where?: unknown } = {}) => {
@@ -160,6 +183,7 @@ export function createAgentUpdateDb() {
       return {
         state: "RUNNING",
         position: 0,
+        revision: 0,
         currentNodeId: null,
         currentUpdateId: null,
         skippedNodeIds: [],

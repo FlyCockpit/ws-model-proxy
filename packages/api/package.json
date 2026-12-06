@@ -90,6 +90,9 @@
     "./nodes/enroll-exchange": {
       "default": "./src/nodes/enroll-exchange.ts"
     },
+    "./nodes/temporary-sweep": {
+      "default": "./src/nodes/temporary-sweep.ts"
+    },
     "./contracts": {
       "default": "./src/contracts/index.ts"
     },

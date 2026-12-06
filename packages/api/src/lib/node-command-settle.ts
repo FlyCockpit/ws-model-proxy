@@ -96,7 +96,7 @@ export async function settleNodeCommand(
   state: NodeCommandEndState,
   exitCode: number | null | undefined,
   finishedAtHint: Date | undefined,
-  audit?: { outcome: "failed"; reason: string },
+  audit?: { outcome: "failed"; reason: string; cancelRequestedAt?: Date },
 ): Promise<NodeCommandRow> {
   const finishedAt = new Date(
     Math.max(row.startedAt.getTime(), (finishedAtHint ?? new Date()).getTime()),
@@ -111,10 +111,30 @@ export async function settleNodeCommand(
       : null;
   // The state change and its audit event commit together, exactly once.
   const settledHere = await prisma.$transaction(async (tx) => {
-    const settled = await tx.nodeCommand.updateMany({
-      where: { id: row.id, state: "RUNNING" },
-      data: { state, exitCode: storedExit, finishedAt },
-    });
+    let settled: { count: number };
+    if (audit?.cancelRequestedAt) {
+      // Preserve any already-recorded cancelRequestedAt (schema-hardening forbids changing it).
+      settled = await tx.nodeCommand.updateMany({
+        where: { id: row.id, state: "RUNNING", cancelRequestedAt: null },
+        data: {
+          state,
+          exitCode: storedExit,
+          finishedAt,
+          cancelRequestedAt: audit.cancelRequestedAt,
+        },
+      });
+      if (settled.count === 0) {
+        settled = await tx.nodeCommand.updateMany({
+          where: { id: row.id, state: "RUNNING", cancelRequestedAt: { not: null } },
+          data: { state, exitCode: storedExit, finishedAt },
+        });
+      }
+    } else {
+      settled = await tx.nodeCommand.updateMany({
+        where: { id: row.id, state: "RUNNING" },
+        data: { state, exitCode: storedExit, finishedAt },
+      });
+    }
     if (settled.count !== 1) return false;
     const { outcome, reason } = audit ?? AUDIT_OUTCOME[state];
     await tx.nodeAuditEvent.create({

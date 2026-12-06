@@ -77,6 +77,8 @@ describe("reasoningOnlyTurnedOff", () => {
     expect(
       reasoningOnlyTurnedOff({ reasoning_effort: "none", thinking: { type: "disabled" } }),
     ).toBe(true);
+    expect(reasoningOnlyTurnedOff({ output_config: { effort: "none" } })).toBe(true);
+    expect(reasoningOnlyTurnedOff({ effort: "none" })).toBe(true);
   });
 
   it("is false when reasoning is asked for, or not mentioned", () => {
@@ -91,6 +93,8 @@ describe("reasoningOnlyTurnedOff", () => {
     expect(
       reasoningOnlyTurnedOff({ reasoning_effort: "none", output_config: { effort: "high" } }),
     ).toBe(false);
+    expect(reasoningOnlyTurnedOff({ output_config: { effort: "high" } })).toBe(false);
+    expect(reasoningOnlyTurnedOff({ effort: "high" })).toBe(false);
     expect(reasoningOnlyTurnedOff({ reasoning_effort: "none", effort: "high" })).toBe(false);
     expect(reasoningOnlyTurnedOff({ thinking: { type: "disabled" } })).toBe(false);
   });

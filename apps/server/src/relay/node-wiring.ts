@@ -3,6 +3,7 @@
  * hands them to procedures (`Context.services`), `index.ts` installs the frame handlers and
  * starts the lifecycle engine once the server starts.
  */
+import { sweepExpiredTemporaryNodes } from "@ws-model-proxy/api/nodes/temporary-sweep";
 import { RuntimeLifecycle } from "../runtimes/lifecycle.js";
 import { createRuntimeStepServices } from "../runtimes/operator-steps.js";
 import { createAgentUpdates } from "./agent-updates.js";
@@ -75,6 +76,7 @@ const nodeRelay = createNodeRelayServices(
   {
     ...relay,
     requestTrustLower: (nodeId) => relaySessionManager.requestTrustLower(nodeId),
+    openBrowserTerminalCount: (nodeId) => relaySessionManager.openBrowserTerminalCount(nodeId),
     closeSessionsForNodes: (nodeIds) => relaySessionManager.closeSessionsForNodes(nodeIds),
     closeSessionsForRevokedCredentials: (revoked) =>
       relaySessionManager.closeSessionsForRevokedCredentials(revoked),
@@ -87,6 +89,13 @@ const nodeRelay = createNodeRelayServices(
 );
 
 export const nodeServices = nodeRelay.services;
+
+export function sweepTemporaryNodes(): Promise<number> {
+  return sweepExpiredTemporaryNodes({
+    disconnect: nodeServices.disconnect,
+    definitionChanged: nodeServices.definitionChanged,
+  });
+}
 
 /** wsmp self-update: `Context.services.agentUpdates` and its deadline/batch tick. */
 const agentUpdates = createAgentUpdates(relay);

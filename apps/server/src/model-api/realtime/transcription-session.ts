@@ -303,6 +303,10 @@ function realOpenFailure(result: Extract<SttAttachResult, { status: "failed" }>)
  * wrong realtime claim in a recipe must not push the member out of HTTP
  * routing.
  */
+function relayEnded(relay: Pick<SttRelaySession, "status">): boolean {
+  return relay.status === "ended";
+}
+
 export function openFailureMarksMember(
   result: Extract<SttAttachResult, { status: "failed" }>,
 ): boolean {
@@ -411,8 +415,14 @@ export class RealtimeTranscriptionSession {
   private readonly items = new Map<number, ItemRecord>();
   private lastItemId: string | null = null;
 
-  /** Language/prompt updates received while routing, applied once open (review L1). */
-  private readonly heldUpdates: { patch: RealtimeSessionPatch; eventId: string | undefined }[] = [];
+  /**
+   * Ordered pre-open queue once a language/prompt `session.update` is held while routing:
+   * preserves relative arrival order of subsequent updates, audio appends, commits and clears
+   * until the member opens and accepts or rejects the update.
+   */
+  private readonly preOpenQueue: RealtimeClientEvent[] = [];
+  private preOpenHeldUpdates = 0;
+  private preOpenAudioBytes = 0;
   /** The candidate the session opened on (reported when it ends). */
   private openedOn: RealtimeCandidate | null = null;
 
@@ -521,6 +531,10 @@ export class RealtimeTranscriptionSession {
 
   private apply(event: RealtimeClientEvent) {
     if (this.status === "closed") return;
+    if (this.status === "routing" && this.preOpenQueue.length > 0) {
+      this.enqueuePreOpen(event);
+      return;
+    }
     switch (event.type) {
       case "session.update":
         this.applyPatch(event.patch, event.eventId);
@@ -535,6 +549,39 @@ export class RealtimeTranscriptionSession {
         this.clear(event.eventId);
         return;
     }
+  }
+
+  private enqueuePreOpen(event: RealtimeClientEvent) {
+    if (event.type === "session.update") {
+      if (this.preOpenHeldUpdates >= REALTIME_HELD_UPDATES_MAX) {
+        this.clientError({
+          code: "rate_limited",
+          message: "Too many pending updates.",
+          eventId: event.eventId,
+        });
+        return;
+      }
+      this.preOpenHeldUpdates += 1;
+      this.preOpenQueue.push(event);
+      return;
+    }
+    const nonUpdateCount = this.preOpenQueue.length - this.preOpenHeldUpdates;
+    if (
+      nonUpdateCount >= REALTIME_DEFERRED_EVENTS_MAX ||
+      (event.type === "input_audio_buffer.append" &&
+        this.preOpenAudioBytes + event.audio.byteLength > REALTIME_DEFERRED_AUDIO_MAX_BYTES)
+    ) {
+      this.fail(REALTIME_CLOSE_CODES.policy, {
+        type: "invalid_request_error",
+        code: "rate_limited",
+        message: "Too many buffered events while connecting.",
+      });
+      return;
+    }
+    if (event.type === "input_audio_buffer.append") {
+      this.preOpenAudioBytes += event.audio.byteLength;
+    }
+    this.preOpenQueue.push(event);
   }
 
   private applyPatch(patch: RealtimeSessionPatch, eventId: string | undefined) {
@@ -553,11 +600,7 @@ export class RealtimeTranscriptionSession {
     if ((languageChanged || promptChanged) && this.status === "routing") {
       // Whether the member takes a language or prompt is known only once it
       // opens; answer then (session.updated or an error), never before.
-      if (this.heldUpdates.length >= REALTIME_HELD_UPDATES_MAX) {
-        this.clientError({ code: "rate_limited", message: "Too many pending updates.", eventId });
-        return;
-      }
-      this.heldUpdates.push({ patch, eventId });
+      this.enqueuePreOpen({ type: "session.update", patch, eventId });
       return;
     }
     if ((languageChanged || promptChanged) && this.relaySession) {
@@ -813,7 +856,7 @@ export class RealtimeTranscriptionSession {
       // Awaited directly (review L2): `opened` is seen before any `onEnd`.
       const outcome = pending.outcome ? await pending.outcome : null;
       const trialRelease = outcome ? "inconclusive" : "unused";
-      if (!this.stillRouting(signal) || outcome?.status === "ended") {
+      if (!this.stillRouting(signal) || outcome?.status === "ended" || relay.status === "ended") {
         attempt.end({ kind: "release", outcome: trialRelease });
         return;
       }
@@ -822,7 +865,7 @@ export class RealtimeTranscriptionSession {
         // Never left open unauthorized, whatever the claim did with `abort`.
         if (outcome?.status === "opened") relay.cancelOpening();
         attempt.end();
-        if (relay.status === "ended") return;
+        if (relayEnded(relay)) return;
         if (!authorized.ok && authorized.denial === "requester") {
           this.fail(REALTIME_CLOSE_CODES.policy, {
             type: "invalid_request_error",
@@ -840,6 +883,23 @@ export class RealtimeTranscriptionSession {
         continue; // this member is unavailable now; never a health failure
       }
       if (outcome.status === "opened") {
+        // If the held leg disconnected before authorization committed (nothing was sent),
+        // fail over to the next candidate instead of ending the session.
+        if (relay.status !== "open") {
+          const lost = relay.consumeHeldFailure?.() ?? {
+            reason: "disconnected" as const,
+            failure: "disconnected" as const,
+          };
+          tried += 1;
+          if (openWasAttempted(lost.reason)) attempts += 1;
+          if (lost.failure === "rate_limited") sawCapacity = true;
+          if (openFailureMarksMember({ status: "failed", ...lost })) {
+            attempt.end({ kind: "member_failed", failure: lost.failure });
+          } else {
+            attempt.end({ kind: "release", outcome: "inconclusive" });
+          }
+          continue;
+        }
         this.opened(attempt, outcome);
         relay.releaseHold();
         return;
@@ -933,11 +993,14 @@ export class RealtimeTranscriptionSession {
         lease: this.deps.hooks?.admit ? attempt.lease : null,
       }),
     );
-    // Updates held while routing are answered now, in order.
-    const held = this.heldUpdates.splice(0);
-    for (const { patch, eventId } of held) {
+    // Pre-open events queued behind a held update are replayed now in exact arrival order.
+    const queued = this.preOpenQueue.splice(0);
+    this.preOpenHeldUpdates = 0;
+    this.preOpenAudioBytes = 0;
+    for (const event of queued) {
       if (this.status === "closed") return;
-      this.applyPatch(patch, eventId);
+      if (this.backlogged || this.deferred.length > 0) this.defer(event);
+      else this.apply(event);
     }
   }
 
@@ -1231,7 +1294,9 @@ export class RealtimeTranscriptionSession {
     const attempt = phase.kind === "routing" || phase.kind === "open" ? phase.attempt : null;
     this.deferred.length = 0;
     this.deferredAudioBytes = 0;
-    this.heldUpdates.length = 0;
+    this.preOpenQueue.length = 0;
+    this.preOpenHeldUpdates = 0;
+    this.preOpenAudioBytes = 0;
     this.items.clear();
     // A session that ends (a client hang-up, a policy close) proves nothing about the target:
     // the trial goes back for the next session at once.

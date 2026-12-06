@@ -3574,7 +3574,12 @@ export async function dispatchPublicOverflow(
       destroyAttempt?.(error);
     };
     const heartbeatTimer = setInterval(() => {
-      void heartbeatProviderAttempt({ attemptId, fencingToken, extensionMs: 15 * 60_000 })
+      void heartbeatProviderAttempt({
+        attemptId,
+        fencingToken,
+        extensionMs: 15 * 60_000,
+        ownsHalfOpenTrial: healthClaim === "HALF_OPEN",
+      })
         .then((alive) => {
           if (!alive) loseOwnership(new Error("provider attempt lease expired"));
         })

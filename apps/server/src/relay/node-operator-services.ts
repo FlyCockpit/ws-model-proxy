@@ -424,14 +424,14 @@ export function createNodeOperatorServices(
         entry.resolve(started);
         return;
       }
-      // Recorded once, on the row of this node's running command (the hardening keeps it).
+      // Recorded once, on the row of this node's command (first-time fill is allowed even if
+      // exec.status settled the row ahead of exec.started; schema-hardening preserves it).
       try {
         const recorded = await prisma.nodeCommand.updateMany({
           where: {
             id: frame.commandId,
             nodeId: node.nodeId,
             userId: node.userId,
-            state: "RUNNING",
             ranMode: null,
           },
           data: { ranMode: ranWith.mode, ranShell: ranWith.shell },

@@ -4,6 +4,7 @@ import {
   openAiCapabilitiesFromCoarse,
 } from "@ws-model-proxy/api/lib/openai-compatible-capabilities";
 import {
+  mergeReasoningConfigFields,
   parseReasoningConfigOverride,
   type ReasoningConfig,
   type ReasoningConfigOverride,
@@ -37,10 +38,10 @@ function mergeSurfaceFeature<
     } as T;
   }
   const overrideConfig = resolveEffectiveReasoningConfig({ override, detected: null, surface });
-  const effectiveConfig =
-    overrideConfig ??
+  const baseConfig =
     feature.reasoningConfig ??
     resolveEffectiveReasoningConfig({ override: null, detected, surface });
+  const effectiveConfig = mergeReasoningConfigFields(baseConfig, overrideConfig);
   const effectiveReasoning = reasoning === true ? true : effectiveConfig ? true : feature.reasoning;
   const { reasoningConfig: _prev, ...withoutConfig } = feature;
   return {

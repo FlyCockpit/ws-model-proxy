@@ -477,4 +477,49 @@ describe("reasoningConfigOverride schemas and effective resolution", () => {
     ).toBeUndefined();
     expect(anthropicBudgetToReasoningLevel(5555)).toBeUndefined();
   });
+
+  it("preserves detected encoding and supportedLevels when layering partial or all-surfaces overrides", () => {
+    const detected = {
+      openaiChatCompletions: {
+        supportedLevels: ["low", "medium", "high"] as const,
+        defaultLevel: "medium" as const,
+        encoding: { kind: "openai_reasoning_object" as const },
+      },
+    };
+    // All-surfaces levels override keeps detected encoding and drops excluded defaultLevel.
+    expect(
+      resolveEffectiveReasoningConfig({
+        override: { supportedLevels: ["low", "high"] },
+        detected: {
+          openaiChatCompletions: {
+            supportedLevels: [...detected.openaiChatCompletions.supportedLevels],
+            defaultLevel: detected.openaiChatCompletions.defaultLevel,
+            encoding: detected.openaiChatCompletions.encoding,
+          },
+        },
+        surface: "openaiChatCompletions",
+      }),
+    ).toEqual({
+      supportedLevels: ["low", "high"],
+      encoding: { kind: "openai_reasoning_object" },
+    });
+    // Default-only override preserves detected supportedLevels and encoding.
+    expect(
+      resolveEffectiveReasoningConfig({
+        override: { defaultLevel: "high" },
+        detected: {
+          openaiChatCompletions: {
+            supportedLevels: [...detected.openaiChatCompletions.supportedLevels],
+            defaultLevel: detected.openaiChatCompletions.defaultLevel,
+            encoding: detected.openaiChatCompletions.encoding,
+          },
+        },
+        surface: "openaiChatCompletions",
+      }),
+    ).toEqual({
+      supportedLevels: ["low", "medium", "high"],
+      defaultLevel: "high",
+      encoding: { kind: "openai_reasoning_object" },
+    });
+  });
 });

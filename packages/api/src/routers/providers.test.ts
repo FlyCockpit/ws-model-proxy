@@ -459,11 +459,13 @@ describe("provider review follow-ups", () => {
 
   it("a future price retires the current one only when it starts", async () => {
     const start = new Date(Date.now() + 86_400_000);
-    db.providerPricingVersion.findFirst.mockResolvedValue({
-      id: "pv-2",
-      providerModelId: "pm-1",
-      effectiveAt: start,
-    } as never);
+    db.providerPricingVersion.findFirst
+      .mockResolvedValueOnce({
+        id: "pv-2",
+        providerModelId: "pm-1",
+        effectiveAt: start,
+      } as never)
+      .mockResolvedValueOnce(null);
     db.providerPricingVersion.update.mockResolvedValue({
       id: "pv-2",
       providerModelId: "pm-1",
@@ -773,6 +775,36 @@ describe("provider review follow-ups", () => {
     model(null, 4_096);
     await client().models.update({ modelId: "pm-1", enabled: true, contextWindow: 32_768 });
     expect(db.providerModel.update).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses clearing limits on an already-enabled LLM and refuses duplicate equal-effectiveAt active prices", async () => {
+    db.providerModel.findFirst.mockResolvedValue({
+      id: "pm-1",
+      providerAccountId: "acc-1",
+      type: "LLM",
+      enabled: true,
+      upstreamModelId: "vendor/model",
+      contextWindow: 32_768,
+      maxOutputTokens: 4_096,
+      Account: { providerType: "generic" },
+    } as never);
+    expect(await codeOf(client().models.update({ modelId: "pm-1", contextWindow: null }))).toBe(
+      "BAD_REQUEST",
+    );
+    expect(db.providerModel.update).not.toHaveBeenCalled();
+
+    const effectiveAt = new Date("2027-01-01T00:00:00.000Z");
+    db.providerPricingVersion.findFirst
+      .mockResolvedValueOnce({
+        id: "pv-2",
+        providerModelId: "pm-1",
+        effectiveAt,
+      } as never)
+      .mockResolvedValueOnce({ id: "pv-1" } as never);
+    db.providerModel.count.mockResolvedValue(1);
+    db.providerPricingVersion.count.mockResolvedValue(1);
+    expect(await codeOf(client().pricing.activate({ versionId: "pv-2" }))).toBe("CONFLICT");
+    expect(db.providerPricingVersion.update).not.toHaveBeenCalled();
   });
 
   it("attempt rows name why a member was skipped or failed, not a plain outcome", async () => {

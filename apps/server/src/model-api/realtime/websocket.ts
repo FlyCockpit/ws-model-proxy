@@ -284,12 +284,15 @@ export function realtimeSocketEvents(
   deps: RealtimeEndpointDeps,
 ): WSEvents<WebSocketLike> {
   let session: RealtimeTranscriptionSession | null = null;
-  let opened = false;
+  let handoff: "pending" | "opened" | "timed_out" = "pending";
   let keepalive: ReturnType<typeof setInterval> | null = null;
   // The handshake can fail after the middleware admitted it (the client
-  // vanished, the server is closing): onOpen then never runs.
+  // vanished, the server is closing): onOpen then never runs. An atomic
+  // handoff latch guarantees a late onOpen cannot run after admission release.
   const guard = setTimeout(() => {
-    if (!opened) auth.admission.release();
+    if (handoff !== "pending") return;
+    handoff = "timed_out";
+    auth.admission.release();
   }, REALTIME_OPEN_GUARD_MS);
   guard.unref?.();
   const stopKeepalive = () => {
@@ -407,8 +410,16 @@ export function realtimeSocketEvents(
 
   return {
     onOpen(_event, ws) {
-      opened = true;
       clearTimeout(guard);
+      if (handoff !== "pending") {
+        try {
+          ws.close(REALTIME_CLOSE_CODES.tryAgainLater, "open_timeout");
+        } catch {
+          // Already closed.
+        }
+        return;
+      }
+      handoff = "opened";
       try {
         openSession(ws);
       } catch (error) {

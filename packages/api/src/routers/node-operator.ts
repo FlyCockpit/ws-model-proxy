@@ -185,6 +185,17 @@ async function pollAndSettle(
     );
     return commandView(settled, live);
   }
+  // If live polling returned nothing or still running, reconcile against the durable row in case
+  // an unsolicited exec.status already settled it while the poll was in flight or failed.
+  if (row.state === "RUNNING") {
+    const refreshed = await prisma.nodeCommand.findUnique({
+      where: { id: row.id },
+      select: nodeCommandSelect,
+    });
+    if (refreshed && refreshed.state !== "RUNNING") {
+      return commandView(refreshed, live, false);
+    }
+  }
   // The node has not reported the end yet (or is offline: it gets the cancel when it is back).
   return commandView(row, live, cancel);
 }
@@ -322,12 +333,25 @@ const commands = {
         timeoutMs,
       });
     } catch (error) {
+      const nodeReason = nodeRefusal(error);
+      const startErrorCode =
+        typeof error === "object" &&
+        error !== null &&
+        "code" in error &&
+        typeof error.code === "string"
+          ? error.code
+          : null;
+      // Ambiguous start failure (disconnect or timeout before exec.started): the node may have
+      // started the command, so record cancelRequestedAt atomically with FAILED so reconnects
+      // and sweeps replay exec.cancel even across server restarts.
+      const ambiguousStart =
+        !(error instanceof ORPCError) && nodeReason === null && startErrorCode !== "not_delivered";
       await settleNodeCommand(row, "FAILED", null, undefined, {
         outcome: "failed",
         reason: "start_failed",
+        ...(ambiguousStart ? { cancelRequestedAt: new Date() } : {}),
       });
       if (error instanceof ORPCError) throw error;
-      const nodeReason = nodeRefusal(error);
       if (nodeReason === "bad_cwd") {
         throw refuseAbout(
           "bad_cwd",
@@ -517,33 +541,6 @@ async function withdrawQueued(
 
 // ── Browser terminals ──
 
-async function appendTerminalAudit(args: {
-  userId: string;
-  nodeId: string;
-  terminalId: string;
-  kind: "browser_terminal" | "command_queued_for_user";
-  outcome: "opened" | "accepted" | "declined" | "refused" | "expired";
-  subject?: string;
-  reason?: string;
-  agentTokenId?: string | null;
-}): Promise<void> {
-  const now = new Date();
-  await prisma.nodeAuditEvent.create({
-    data: {
-      userId: args.userId,
-      nodeId: args.nodeId,
-      actor: "USER",
-      agentTokenId: null,
-      kind: args.kind,
-      subject: args.subject ?? `terminal:${args.terminalId}`,
-      outcome: args.outcome,
-      reason: args.reason ?? null,
-      startedAt: now,
-      finishedAt: now,
-    },
-  });
-}
-
 const terminals = {
   openTicket: contractProcedure(c.terminals.openTicket).handler(async ({ context, input }) => {
     const userId = userIdOf(context);
@@ -581,6 +578,7 @@ const queuedSelect = {
   createdAt: true,
   expiresAt: true,
   decidedAt: true,
+  decidedBy: true,
   outcome: true,
 } as const;
 
@@ -595,6 +593,7 @@ type QueuedRow = {
   createdAt: Date;
   expiresAt: Date;
   decidedAt: Date | null;
+  decidedBy?: string | null;
   outcome: string | null;
 };
 
@@ -614,29 +613,110 @@ function queuedView(row: QueuedRow, now = new Date()): QueuedCommandView {
   };
 }
 
-/** Settles a QUEUED row once; false when someone else decided it first. */
+type QueuedDecisionAudit = {
+  nodeId: string;
+  outcome: "accepted" | "declined" | "refused" | "expired";
+  subject: string;
+  reason?: string;
+};
+
+/**
+ * Settles a QUEUED row once inside a single transaction (with optional audit row and live
+ * credential recheck). Non-expiry decisions fence on `expiresAt > now` so a deadline crossed
+ * during authorization or ticket creation can never commit RUN/DISMISSED/REFUSED.
+ */
 async function decideQueued(
   id: string,
   userId: string,
   state: "RUN" | "DISMISSED" | "EXPIRED" | "REFUSED",
   outcome: string | null,
-): Promise<boolean> {
-  const decided = await prisma.queuedNodeCommand.updateMany({
-    where: { id, userId, state: "QUEUED" },
-    data: {
-      state,
-      decidedAt: new Date(),
-      decidedBy: state === "EXPIRED" ? null : userId,
-      outcome,
-    },
+  options?: {
+    audit?: QueuedDecisionAudit;
+    recheckCredential?: QueuedRow;
+  },
+): Promise<"decided" | "already_decided" | "credential_revoked"> {
+  return prisma.$transaction(async (tx) => {
+    if (options?.recheckCredential) {
+      // Lock the originating credential/grant row FOR SHARE so revocation/narrowing serializes
+      // with this decision instead of committing between the read and QUEUED -> RUN.
+      if (options.recheckCredential.agentTokenId !== null && typeof tx.$queryRaw === "function") {
+        await tx.$queryRaw`SELECT id FROM agent_token WHERE id = ${options.recheckCredential.agentTokenId} AND "userId" = ${userId} FOR SHARE`;
+        await tx.$queryRaw`SELECT g.id FROM mcp_grant g JOIN agent_token t ON t."grantId" = g.id WHERE t.id = ${options.recheckCredential.agentTokenId} AND t."userId" = ${userId} FOR SHARE`;
+      } else if (
+        options.recheckCredential.mcpGrantId !== null &&
+        typeof tx.$queryRaw === "function"
+      ) {
+        await tx.$queryRaw`SELECT id FROM mcp_grant WHERE id = ${options.recheckCredential.mcpGrantId} AND "userId" = ${userId} FOR SHARE`;
+      }
+      const checkAt = new Date();
+      const stillLive = await queuedCredentialStillLive(
+        userId,
+        options.recheckCredential,
+        tx,
+        checkAt,
+      );
+      if (!stillLive) {
+        await tx.queuedNodeCommand.updateMany({
+          where: { id, userId, state: "QUEUED" },
+          data: {
+            state: "EXPIRED",
+            decidedAt: checkAt,
+            decidedBy: null,
+            outcome: "credential_revoked",
+          },
+        });
+        return "credential_revoked";
+      }
+    }
+    // Lock the queued row FOR UPDATE before sampling `decideAt` so waiting on a concurrent
+    // withdrawal/decision transaction that holds the row past `expiresAt` cannot commit late.
+    if (typeof tx.$queryRaw === "function") {
+      await tx.$queryRaw`SELECT id FROM queued_node_command WHERE id = ${id} AND "userId" = ${userId} FOR UPDATE`;
+    }
+    // Capture timestamp AFTER all row locks & credential checks.
+    const decideAt = new Date();
+    const decided = await tx.queuedNodeCommand.updateMany({
+      where: {
+        id,
+        userId,
+        state: "QUEUED",
+        ...(state !== "EXPIRED" ? { expiresAt: { gt: decideAt } } : {}),
+      },
+      data: {
+        state,
+        decidedAt: decideAt,
+        decidedBy: state === "EXPIRED" ? null : userId,
+        outcome,
+      },
+    });
+    if (decided.count !== 1) return "already_decided";
+    if (options?.audit) {
+      await tx.nodeAuditEvent.create({
+        data: {
+          userId,
+          nodeId: options.audit.nodeId,
+          actor: "USER",
+          kind: "command_queued_for_user",
+          subject: options.audit.subject,
+          outcome: options.audit.outcome,
+          reason: options.audit.reason ?? null,
+          startedAt: decideAt,
+          finishedAt: decideAt,
+        },
+      });
+    }
+    return "decided";
   });
-  return decided.count === 1;
 }
 
-async function queuedCredentialStillLive(userId: string, row: QueuedRow): Promise<boolean> {
-  const now = new Date();
+async function queuedCredentialStillLive(
+  userId: string,
+  row: QueuedRow,
+  db: Pick<typeof prisma, "agentToken" | "mcpGrant"> = prisma,
+  now = new Date(),
+): Promise<boolean> {
   if (row.agentTokenId !== null) {
-    const token = await prisma.agentToken.findFirst({
+    const token = await db.agentToken.findFirst({
       where: {
         id: row.agentTokenId,
         userId,
@@ -654,7 +734,7 @@ async function queuedCredentialStillLive(userId: string, row: QueuedRow): Promis
     );
   }
   if (row.mcpGrantId !== null) {
-    const grant = await prisma.mcpGrant.findFirst({
+    const grant = await db.mcpGrant.findFirst({
       where: {
         id: row.mcpGrantId,
         userId,
@@ -798,7 +878,50 @@ const queued = {
 
   run: contractProcedure(c.queued.run).handler(async ({ context, input }) => {
     const userId = userIdOf(context);
-    const row = await pendingQueued(userId, input.queuedCommandId);
+    const existing = await prisma.queuedNodeCommand.findFirst({
+      where: { id: input.queuedCommandId, userId },
+      select: queuedSelect,
+    });
+    if (!existing) throw notFound("That node or command does not exist.");
+    const now = new Date();
+    // Session-bound idempotent ticket reissue within the 60 s handoff window when a response
+    // was lost or reload failed right after RUN committed (codex SM-05 / agy SM-22).
+    if (
+      existing.state === "RUN" &&
+      existing.decidedBy === userId &&
+      existing.decidedAt !== null &&
+      now.getTime() - existing.decidedAt.getTime() <= 60_000
+    ) {
+      if (!(await queuedCredentialStillLive(userId, existing))) {
+        throw new ORPCError("CONFLICT", {
+          message: "The credential that queued this command is no longer active.",
+        });
+      }
+      const node = await fullControlNode(context, userId, existing.nodeId);
+      const ticket = await services(context).openTerminalTicket({
+        userId,
+        sessionId: context.session.session.id,
+        impersonatedBy: context.session.session.impersonatedBy ?? null,
+        nodeId: node.id,
+        cols: input.cols,
+        rows: input.rows,
+        typedCommand: existing.command,
+      });
+      return {
+        item: queuedView(existing, new Date()),
+        ticket: ticket.ticket,
+        terminalId: ticket.terminalId,
+        expiresAt: ticket.expiresAt.toISOString(),
+      };
+    }
+    if (existing.state !== "QUEUED") {
+      throw new ORPCError("CONFLICT", { message: "This command was already decided." });
+    }
+    if (existing.expiresAt <= now) {
+      await decideQueued(existing.id, userId, "EXPIRED", null);
+      throw new ORPCError("CONFLICT", { message: "This queued command expired." });
+    }
+    const row = existing;
     if (!(await queuedCredentialStillLive(userId, row))) {
       await decideQueued(row.id, userId, "EXPIRED", "credential_revoked");
       throw new ORPCError("CONFLICT", {
@@ -818,17 +941,14 @@ const queued = {
           ? error.data.reason
           : null;
       if (reason === "trust_relay" || reason === "node_offline") {
-        if (await decideQueued(row.id, userId, "REFUSED", reason)) {
-          await appendTerminalAudit({
-            userId,
+        await decideQueued(row.id, userId, "REFUSED", reason, {
+          audit: {
             nodeId: row.nodeId,
-            terminalId: "none",
-            kind: "command_queued_for_user",
             outcome: "refused",
             subject: commandAuditSubject(row.command),
             reason,
-          });
-        }
+          },
+        });
       }
       throw error;
     }
@@ -841,17 +961,22 @@ const queued = {
       rows: input.rows,
       typedCommand: row.command,
     });
-    if (!(await decideQueued(row.id, userId, "RUN", ticket.terminalId))) {
+    const decision = await decideQueued(row.id, userId, "RUN", ticket.terminalId, {
+      recheckCredential: row,
+      audit: {
+        nodeId: node.id,
+        outcome: "accepted",
+        subject: commandAuditSubject(row.command),
+      },
+    });
+    if (decision === "credential_revoked") {
+      throw new ORPCError("CONFLICT", {
+        message: "The credential that queued this command is no longer active.",
+      });
+    }
+    if (decision !== "decided") {
       throw new ORPCError("CONFLICT", { message: "This command was already decided." });
     }
-    await appendTerminalAudit({
-      userId,
-      nodeId: node.id,
-      terminalId: ticket.terminalId,
-      kind: "command_queued_for_user",
-      outcome: "accepted",
-      subject: commandAuditSubject(row.command),
-    });
     return {
       item: queuedView(await reloadQueued(row.id), new Date()),
       ticket: ticket.ticket,
@@ -863,17 +988,16 @@ const queued = {
   dismiss: contractProcedure(c.queued.dismiss).handler(async ({ context, input }) => {
     const userId = userIdOf(context);
     const row = await pendingQueued(userId, input.queuedCommandId);
-    if (!(await decideQueued(row.id, userId, "DISMISSED", null))) {
+    const decision = await decideQueued(row.id, userId, "DISMISSED", null, {
+      audit: {
+        nodeId: row.nodeId,
+        outcome: "declined",
+        subject: commandAuditSubject(row.command),
+      },
+    });
+    if (decision !== "decided") {
       throw new ORPCError("CONFLICT", { message: "This command was already decided." });
     }
-    await appendTerminalAudit({
-      userId,
-      nodeId: row.nodeId,
-      terminalId: "none",
-      kind: "command_queued_for_user",
-      outcome: "declined",
-      subject: commandAuditSubject(row.command),
-    });
     return queuedView(await reloadQueued(row.id), new Date());
   }),
 };

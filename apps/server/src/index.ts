@@ -42,6 +42,7 @@ import {
   installNodeFrameHandlers,
   startAgentUpdates,
   startRuntimeLifecycle,
+  sweepTemporaryNodes,
 } from "./relay/node-wiring.js";
 import { RELAY_WS_MAX_PAYLOAD_BYTES } from "./relay/protocol.js";
 import { flushRuntimeLoadRollup, stopRuntimeLoadRollup } from "./relay/runtime-load-rollup.js";
@@ -228,6 +229,7 @@ const stopRelayMaintenance = startRelayMaintenance({
   relaySessions: relaySessionManager,
   sweepExpiredNodeCommands,
   sweepExpiredFileOps,
+  sweepExpiredTemporaryNodes: sweepTemporaryNodes,
   terminalHub: terminalBrowserHub,
   realtimeSessions: realtimeSessionRegistry,
   nodeEvents: { recheckSessions: () => nodeEventHub.recheckSessions(checkDashboardSession) },

@@ -299,12 +299,12 @@ export function targetNoTrialInFlightWhere(now: Date) {
   };
 }
 
-/** SQL form of "degraded or open, and due" (what a recovery probe may claim). */
+/**
+ * SQL form of "due for a recovery probe" (what a recovery probe may claim): degraded or open
+ * and past its retry time, or half-open with no live trial lease (released or expired).
+ */
 export function targetDueWhere(now: Date) {
-  return {
-    health: { in: ["DEGRADED" as const, "UNHEALTHY" as const] },
-    nextRetryAt: { lte: now },
-  };
+  return targetHalfOpenClaimableWhere(now, true);
 }
 
 /** SQL form of "open (UNHEALTHY) and still cooling down" (not due). */

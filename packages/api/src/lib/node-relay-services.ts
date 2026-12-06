@@ -42,6 +42,8 @@ export type NodeRelayServices = {
   rescan?: (nodeId: string) => Promise<void>;
   /** A person lowered trust: send `trust.lower` now if the node is online. */
   lowerTrust?: (nodeId: string) => Promise<void>;
+  /** Live interactive browser terminals currently open on `nodeId` (excluding operator step terminals). */
+  openBrowserTerminalCount?: (nodeId: string) => number;
   /** Close the node's relay session (deleted node). */
   disconnect?: (nodeId: string, reason: "node_deleted" | "credential_revoked") => Promise<void>;
   /** Close only relay sessions authenticated with the given revoked credential id(s). */

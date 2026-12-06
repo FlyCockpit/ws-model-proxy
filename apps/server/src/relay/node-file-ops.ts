@@ -97,6 +97,8 @@ type FileOpRecord = TrackedFileOp & {
   /** The caller stopped waiting (MCP abort); the record stays until the node answers or the deadline. */
   callerGone: boolean;
   deadlineTimer: ReturnType<typeof setTimeout> | null;
+  /** Removes the caller's AbortSignal listener when the op settles. */
+  abortCleanup: (() => void) | null;
   /** A `file.result` whose text field follows as `file.data`. */
   awaitingData: FileResultFrame | null;
   resolve(outcome: FileOpOutcome): void;
@@ -346,6 +348,8 @@ function settle(record: FileOpRecord, outcome: FileOpOutcome): void {
   record.settled = true;
   if (record.deadlineTimer) clearTimeout(record.deadlineTimer);
   record.deadlineTimer = null;
+  record.abortCleanup?.();
+  record.abortCleanup = null;
   pendingById.delete(record.opId);
   relaySessionManager.forgetFileOp(record.nodeId, record.opId);
   recordFileAudit(record.audit, outcome);
@@ -453,6 +457,7 @@ function newRecord(input: {
     settled: false,
     callerGone: false,
     deadlineTimer: null,
+    abortCleanup: null,
     awaitingData: null,
     resolve: input.resolve,
     markResult(frame) {
@@ -727,7 +732,11 @@ async function runFileOpChecked(input: RunFileOpInput, audit: FileAudit): Promis
       record.deadlineTimer.unref?.();
     };
     if (input.signal?.aborted) onAbort();
-    else input.signal?.addEventListener("abort", onAbort, { once: true });
+    else if (input.signal) {
+      const signal = input.signal;
+      signal.addEventListener("abort", onAbort, { once: true });
+      record.abortCleanup = () => signal.removeEventListener("abort", onAbort);
+    }
   });
 }
 

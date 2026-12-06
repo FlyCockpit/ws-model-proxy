@@ -247,7 +247,39 @@ export function reasoningConfigForSurface(
   return isPerSurfaceReasoningConfig(override) ? override[surface] : override;
 }
 
-/** Effective reasoningConfig for one surface: override if set, else node-declared. */
+/** Merge a field-level reasoning override onto a base/detected config for one surface. */
+export function mergeReasoningConfigFields(
+  base: ReasoningConfig | undefined,
+  override: ReasoningConfig | undefined,
+): ReasoningConfig | undefined {
+  if (!override) return base;
+  if (!base) return override;
+  const rawSupportedLevels = override.supportedLevels ?? base.supportedLevels;
+  const encoding = override.encoding ?? base.encoding;
+  const defaultLevel =
+    override.defaultLevel !== undefined
+      ? override.defaultLevel
+      : base.defaultLevel !== undefined &&
+          (!rawSupportedLevels || rawSupportedLevels.includes(base.defaultLevel))
+        ? base.defaultLevel
+        : undefined;
+  // Never emit a schema-invalid config where an explicit override defaultLevel falls outside
+  // inherited base supportedLevels.
+  const supportedLevels =
+    override.supportedLevels === undefined &&
+    defaultLevel !== undefined &&
+    rawSupportedLevels !== undefined &&
+    !rawSupportedLevels.includes(defaultLevel)
+      ? undefined
+      : rawSupportedLevels;
+  return {
+    ...(supportedLevels !== undefined ? { supportedLevels } : {}),
+    ...(defaultLevel !== undefined ? { defaultLevel } : {}),
+    ...(encoding !== undefined ? { encoding } : {}),
+  };
+}
+
+/** Effective reasoningConfig for one surface: override fields layered over node-declared config. */
 export function resolveEffectiveReasoningConfig({
   override,
   detected,
@@ -257,12 +289,13 @@ export function resolveEffectiveReasoningConfig({
   detected?: ReasoningConfigOverride | null;
   surface: ReasoningContractSurface;
 }): ReasoningConfig | undefined {
-  return (
-    reasoningConfigForSurface(override, surface) ?? reasoningConfigForSurface(detected, surface)
+  return mergeReasoningConfigFields(
+    reasoningConfigForSurface(detected, surface),
+    reasoningConfigForSurface(override, surface),
   );
 }
 
-/** Effective reasoningConfig across all surfaces (for views): override per surface, else node-declared. */
+/** Effective reasoningConfig across all surfaces (for views): override layered over node-declared. */
 export function effectiveReasoningConfigOverride({
   override,
   detected,
@@ -271,12 +304,20 @@ export function effectiveReasoningConfigOverride({
   detected?: ReasoningConfigOverride | null;
 }): ReasoningConfigOverride | null {
   if (!override) return detected ?? null;
-  if (!isPerSurfaceReasoningConfig(override)) return override;
   if (!detected) return override;
   const merged: Partial<Record<ReasoningContractSurface, ReasoningConfig>> = {};
   for (const surface of reasoningContractSurfaces) {
     const effective = resolveEffectiveReasoningConfig({ override, detected, surface });
     if (effective) merged[surface] = effective;
+  }
+  if (!isPerSurfaceReasoningConfig(override)) {
+    const entries = Object.values(merged);
+    if (
+      entries.length === reasoningContractSurfaces.length &&
+      entries.every((entry) => JSON.stringify(entry) === JSON.stringify(override))
+    ) {
+      return override;
+    }
   }
   return Object.keys(merged).length > 0 ? merged : null;
 }

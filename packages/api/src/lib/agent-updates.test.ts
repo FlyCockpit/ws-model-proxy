@@ -102,6 +102,8 @@ describe("phases", () => {
     expect(progressAllowed("timed_out", "confirmed")).toBe(true);
     expect(progressAllowed("timed_out", "rolled_back")).toBe(true);
     expect(progressAllowed("timed_out", "downloading")).toBe(false);
+    expect(progressAllowed("failed", "rolled_back")).toBe(true);
+    expect(progressAllowed("failed", "confirmed")).toBe(false);
   });
 
   it("sets the server deadline per phase (rollbackAfterSecs + 120 s around the restart)", () => {

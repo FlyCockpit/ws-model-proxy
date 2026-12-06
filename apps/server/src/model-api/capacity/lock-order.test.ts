@@ -278,6 +278,8 @@ const GRAPH_WRITERS: Record<string, string> = {
     "H status: node features secret names after a confirmed secret write (one owner-guarded compare-and-set statement on an unfenced column)",
   "packages/api/src/nodes/procedures.ts":
     "M: node definition, trust and fabrics under graphWrite (owner fence); node delete under graphDelete (fenceParentDelete)",
+  "packages/api/src/nodes/temporary-sweep.ts":
+    "M: expired temporary-node sweep under graphDelete (fenceParentDelete), removing profile items pinning its always-on runtimes before deleting the offline node",
   "packages/api/src/profiles/procedures.ts":
     "M: profile save and apply under graphWrite (owner fence); profile delete under graphDelete (fenceParentDelete)",
   "packages/api/src/routers/access.ts":

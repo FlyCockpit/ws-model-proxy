@@ -450,4 +450,17 @@ describe("realtime socket events", () => {
     expect(calls).toContain("terminate");
     events.onClose?.(new CloseEvent("close"), ws);
   });
+
+  it("refuses a late onOpen after the open guard already released admission", () => {
+    vi.useFakeTimers();
+    const t = deps();
+    const auth = admitted(t);
+    const events = realtimeSocketEvents(auth, t.deps);
+    vi.advanceTimersByTime(REALTIME_OPEN_GUARD_MS + 1);
+    const { raw } = fakeRawSocket();
+    const { ws, closes } = fakeWs(raw);
+    events.onOpen?.(new Event("open"), ws);
+    expect(closes).toEqual([{ code: 1013, reason: "open_timeout" }]);
+    expect(t.deps.registry.size).toBe(0);
+  });
 });

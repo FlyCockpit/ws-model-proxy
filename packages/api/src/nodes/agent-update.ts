@@ -428,7 +428,12 @@ export const agentUpdateProcedures = {
     const userId = assertOwnSession(context);
     await prisma.nodeAgentUpdateBatch.updateMany({
       where: { id: input.batchId, userId, state: "RUNNING" },
-      data: { state: "STOPPED", stoppedReason: "stopped", endedAt: new Date() },
+      data: {
+        state: "STOPPED",
+        stoppedReason: "stopped",
+        endedAt: new Date(),
+        revision: { increment: 1 },
+      },
     });
     const row = await prisma.nodeAgentUpdateBatch.findFirst({
       where: { id: input.batchId, userId },

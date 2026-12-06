@@ -933,6 +933,10 @@ const SQL_ELSEWHERE: Record<string, [number, string]> = {
     "Best-effort pg_notify revocation signal after credential revocation.",
   ],
   "packages/api/src/profiles/procedures.ts | raw-other": [2, "Profile row locks."],
+  "packages/api/src/routers/node-operator.ts | raw-other": [
+    4,
+    "Locks agent_token/mcp_grant FOR SHARE and queued_node_command FOR UPDATE during queued-command decisions; no run table.",
+  ],
   "packages/auth/src/credential-revocation.ts | raw-other": [
     1,
     "Best-effort pg_notify revocation signal after recovery or quarantine revokes machine credentials.",

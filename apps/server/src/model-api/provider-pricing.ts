@@ -130,7 +130,7 @@ export async function resolveActiveProviderPricing(input: {
       effectiveAt: { lte: at },
       OR: [{ retiredAt: null }, { retiredAt: { gt: at } }],
     },
-    orderBy: [{ effectiveAt: "desc" }, { createdAt: "desc" }],
+    orderBy: [{ effectiveAt: "desc" }, { activatedAt: "desc" }, { createdAt: "desc" }],
   });
   return row ? parsePricingSchedule(row) : undefined;
 }

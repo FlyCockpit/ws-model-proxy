@@ -102,9 +102,10 @@ export class NodeCommandTracker {
   }
 
   /**
-   * Ends one command: `exec.cancel` to the node's live session, whichever it is (the node
-   * keeps its commands across reconnects). Remembered, so an offline node gets it again when
-   * it is back. True when a frame went out now.
+   * Ends one command: persists durable `cancelRequestedAt` intent and sends `exec.cancel` to
+   * the node's live session, whichever it is (the node keeps its commands across reconnects).
+   * Remembered in memory and in Postgres, so an offline node or restarted server sends it again
+   * when the node is back (`nodeReady` / `sweep`). True when a frame went out now.
    */
   cancel(entry: { commandId: string; nodeId: string; userId: string; endsBy: number }): boolean {
     const tracked = this.byId.get(entry.commandId);
@@ -112,6 +113,7 @@ export class NodeCommandTracker {
       return false;
     if (tracked) tracked.cancelRequested = true;
     else this.byId.set(entry.commandId, { ...entry, cancelRequested: true });
+    this.persistCancelRequested(entry);
     return this.relay.sendToNode(
       entry.nodeId,
       { type: "exec.cancel", commandId: entry.commandId },
@@ -120,16 +122,68 @@ export class NodeCommandTracker {
     );
   }
 
-  /** A node session is ready: cancels it could not get before go out now. */
+  private persistCancelRequested(entry: {
+    commandId: string;
+    nodeId: string;
+    userId: string;
+  }): void {
+    const requestedAt = new Date(this.now());
+    void prisma.nodeCommand
+      .updateMany({
+        where: {
+          id: entry.commandId,
+          nodeId: entry.nodeId,
+          userId: entry.userId,
+          state: "RUNNING",
+          cancelRequestedAt: null,
+        },
+        data: { cancelRequestedAt: requestedAt },
+      })
+      .catch((error) => {
+        console.error("[relay] persisting node command cancel intent failed", errorName(error));
+      });
+  }
+
+  /** A node session is ready: cancels it could not get before (in-memory or durable) go out now. */
   nodeReady(nodeId: string): void {
+    const sent = new Set<string>();
     for (const entry of this.byId.values()) {
       if (entry.nodeId !== nodeId || !entry.cancelRequested) continue;
+      sent.add(entry.commandId);
       this.relay.sendToNode(
         nodeId,
         { type: "exec.cancel", commandId: entry.commandId },
         { userId: entry.userId, ownerCheck: "command_cancel" },
       );
     }
+    void prisma.nodeCommand
+      .findMany({
+        where: {
+          nodeId,
+          state: { in: ["RUNNING", "FAILED"] },
+          cancelRequestedAt: { not: null },
+          endsBy: { gt: new Date(this.now()) },
+        },
+        select: runningRowSelect,
+        orderBy: { id: "asc" },
+        take: NODE_COMMAND_SWEEP_PAGE,
+      })
+      .then((rows) => {
+        for (const row of rows) {
+          if (sent.has(row.id)) continue;
+          const existing = this.byId.get(row.id);
+          if (existing) existing.cancelRequested = true;
+          else this.byId.set(row.id, { ...this.entryOf(row), cancelRequested: true });
+          this.relay.sendToNode(
+            nodeId,
+            { type: "exec.cancel", commandId: row.id },
+            { userId: row.userId, ownerCheck: "command_cancel" },
+          );
+        }
+      })
+      .catch((error) => {
+        console.error("[relay] replaying durable node command cancels failed", errorName(error));
+      });
   }
 
   /**
@@ -196,8 +250,16 @@ export class NodeCommandTracker {
     // Paged by id, so a large backlog never loads at once.
     for (;;) {
       const rows = await prisma.nodeCommand.findMany({
-        where: { state: "RUNNING", endsBy: { gt: new Date(now) } },
-        select: { ...runningRowSelect, agentTokenId: true, mcpGrantId: true },
+        where: {
+          endsBy: { gt: new Date(now) },
+          OR: [{ state: "RUNNING" }, { state: "FAILED", cancelRequestedAt: { not: null } }],
+        },
+        select: {
+          ...runningRowSelect,
+          agentTokenId: true,
+          mcpGrantId: true,
+          cancelRequestedAt: true,
+        },
         orderBy: { id: "asc" },
         take: NODE_COMMAND_SWEEP_PAGE,
         ...(cursor !== undefined ? { cursor: { id: cursor }, skip: 1 } : {}),
@@ -240,7 +302,13 @@ export class NodeCommandTracker {
 
   /** One page of RUNNING rows: those whose credential or owner is no longer live end. */
   private async sweepPage(
-    rows: Array<RunningRow & { agentTokenId: string | null; mcpGrantId: string | null }>,
+    rows: Array<
+      RunningRow & {
+        agentTokenId: string | null;
+        mcpGrantId: string | null;
+        cancelRequestedAt?: Date | null;
+      }
+    >,
     now: number,
   ): Promise<number> {
     if (rows.length === 0) return 0;
@@ -308,6 +376,19 @@ export class NodeCommandTracker {
         (row.mcpGrantId !== null &&
           (grantLive.get(row.mcpGrantId)?.userId !== row.userId ||
             !allowsNode(grantLive.get(row.mcpGrantId), row.nodeId)));
+      if (row.cancelRequestedAt != null) {
+        // Durable cancel intent survives server restarts and offline windows: replay until ended.
+        const existing = this.byId.get(row.id);
+        if (existing) existing.cancelRequested = true;
+        else this.byId.set(row.id, { ...this.entryOf(row), cancelRequested: true });
+        this.relay.sendToNode(
+          row.nodeId,
+          { type: "exec.cancel", commandId: row.id },
+          { userId: row.userId, ownerCheck: "command_cancel" },
+        );
+        cancelled += 1;
+        continue;
+      }
       if (!ended) continue;
       // Sent again on every pass while the row runs: a repeat is a no-op on the node.
       this.cancel(this.entryOf(row));

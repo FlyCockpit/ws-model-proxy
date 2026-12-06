@@ -47,6 +47,7 @@ type RelayPort = {
     relayAccess?: "full" | "update_only";
   } | null;
   requestTrustLower(nodeId: string): Promise<void>;
+  openBrowserTerminalCount?(nodeId: string): number;
   closeSessionsForNodes(nodeIds: readonly string[]): Promise<void>;
   closeSessionsForRevokedCredentials?(revoked: { ids: readonly string[] }): Promise<void>;
 };
@@ -166,6 +167,7 @@ export function createNodeRelayServices(
     lowerTrust: async (nodeId) => {
       await relay.requestTrustLower(nodeId);
     },
+    openBrowserTerminalCount: (nodeId) => relay.openBrowserTerminalCount?.(nodeId) ?? 0,
     disconnect: async (nodeId) => {
       await relay.closeSessionsForNodes([nodeId]);
     },

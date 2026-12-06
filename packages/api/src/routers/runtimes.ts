@@ -40,7 +40,9 @@ import {
   hasDetectedReasoningForInput,
   mergeReasoningConfigOverride,
   parseReasoningConfigOverride,
+  reasoningConfigForSurface,
   reasoningConfigInputSetsAnyConfig,
+  reasoningContractSurfaces,
 } from "../lib/reasoning-contract";
 import {
   isForeignKeyViolation,
@@ -1245,6 +1247,22 @@ export const runtimesRouter = {
               }
             }
             const merged = mergeReasoningConfigOverride(current, input.reasoningConfig);
+            if (merged && detected) {
+              for (const surface of reasoningContractSurfaces) {
+                const overrideSurface = reasoningConfigForSurface(merged, surface);
+                const detectedSurface = reasoningConfigForSurface(detected, surface);
+                if (
+                  overrideSurface?.defaultLevel !== undefined &&
+                  overrideSurface.supportedLevels === undefined &&
+                  detectedSurface?.supportedLevels !== undefined &&
+                  !detectedSurface.supportedLevels.includes(overrideSurface.defaultLevel)
+                ) {
+                  throw new ORPCError("BAD_REQUEST", {
+                    message: "defaultLevel must be included in supportedLevels.",
+                  });
+                }
+              }
+            }
             nextReasoningConfig =
               merged === null ? Prisma.DbNull : (merged as Prisma.InputJsonValue);
             nextReasoningConfigAudit = merged;

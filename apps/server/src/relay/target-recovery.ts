@@ -9,6 +9,7 @@
  * the shared ones in `@ws-model-proxy/api/lib/pool-routing`; this module only decides which
  * targets this process can probe and builds the probe.
  */
+import type { OpenAiCompatibleCapabilities } from "@ws-model-proxy/api/lib/openai-compatible-capabilities";
 import {
   abandonTargetRecoveryTrial,
   claimTargetRecoveryTrial,
@@ -16,6 +17,8 @@ import {
   targetDueWhere,
 } from "@ws-model-proxy/api/lib/pool-routing";
 import prisma from "@ws-model-proxy/db";
+import { recoveryProbeRequest } from "../model-api/probe-settings.js";
+import { servedModelCapabilities } from "../model-api/served-model-capabilities.js";
 import { createSerialTask, type SerialTask } from "../serial-task.js";
 
 export const TARGET_RECOVERY_PROBE_TIMEOUT_MS = 20_000;
@@ -29,8 +32,10 @@ export type RecoveryTarget = {
   handle: string;
   upstreamModelId: string;
   api: "OPENAI" | "ANTHROPIC";
-  /** LLM: a one-token chat (or messages) request; EMBEDDINGS: a one-word embedding. */
+  /** LLM: a one-token chat/responses/messages request; EMBEDDINGS: a one-word embedding. */
   type: "LLM" | "EMBEDDINGS";
+  /** Effective capabilities when known, so recovery probes pick a supported surface & reasoning level. */
+  capabilities?: OpenAiCompatibleCapabilities;
 };
 
 type Timer = ReturnType<typeof setTimeout>;
@@ -40,9 +45,11 @@ export type TargetRecoverySchedulerDependencies = {
   listDueTargets(nodeIds: string[], now: Date): Promise<RecoveryTarget[]>;
   /**
    * `"superseded"`: the connection the probe ran on was replaced or lost, so the result says
-   * nothing about the target (never recorded as a failure).
+   * nothing about the target (never recorded as a failure) and a rescan runs immediately.
+   * `"unsupported"`: the target refused the probe surface (e.g. 404/405/501) or has no safe
+   * probe; abandon inconclusively without failing health or immediately re-spinning.
    */
-  probe(target: RecoveryTarget): Promise<boolean | "superseded">;
+  probe(target: RecoveryTarget): Promise<boolean | "superseded" | "unsupported">;
   now?(): Date;
   setTimer?(callback: () => void, ms: number): Timer;
   clearTimer?(timer: Timer): void;
@@ -65,6 +72,8 @@ export type TargetRecoverySchedulerDependencies = {
 export class TargetRecoveryScheduler {
   private readonly now: () => Date;
   private readonly task: SerialTask;
+  /** Quiet window for targets whose probe surface returned unsupported, preventing 1 s spin loops. */
+  private readonly unsupportedUntil = new Map<string, number>();
 
   constructor(private readonly dependencies: TargetRecoverySchedulerDependencies) {
     this.now = dependencies.now ?? (() => new Date());
@@ -110,11 +119,16 @@ export class TargetRecoveryScheduler {
   private async run() {
     const ownedIds = this.ownedNodeIds();
     if (ownedIds.length === 0) return;
+    const nowMs = this.now().getTime();
+    for (const [id, until] of this.unsupportedUntil) {
+      if (until <= nowMs) this.unsupportedUntil.delete(id);
+    }
     const targets = await this.dependencies.listDueTargets(ownedIds, this.now());
     for (const target of targets) {
       // A session can be replaced after the query: never probe or write health for a target
       // whose socket this process no longer owns.
       if (!this.owns(target.nodeId)) continue;
+      if ((this.unsupportedUntil.get(target.id) ?? 0) > this.now().getTime()) continue;
       const claim =
         this.dependencies.claim ??
         ((executionTargetId: string, now: Date) =>
@@ -130,10 +144,14 @@ export class TargetRecoveryScheduler {
         });
       try {
         const healthy = await this.dependencies.probe(target).catch(() => false);
-        if (healthy === "superseded" || !this.owns(target.nodeId)) {
+        if (healthy === "superseded" || healthy === "unsupported" || !this.owns(target.nodeId)) {
           await abandon();
-          // The result said nothing about the target: scan again right after this pass.
-          if (healthy === "superseded") void this.task.trigger();
+          if (healthy === "unsupported") {
+            this.unsupportedUntil.set(target.id, this.now().getTime() + 60_000);
+          } else if (healthy === "superseded") {
+            // The connection changed: scan again right after this pass.
+            void this.task.trigger();
+          }
           continue;
         }
         await (this.dependencies.settle ?? settleTargetRecoveryTrial)({
@@ -193,7 +211,20 @@ export async function listDueOwnedTargetRecoveries(
     },
     select: {
       id: true,
-      RuntimeModel: { select: { upstreamModelId: true, type: true } },
+      RuntimeModel: {
+        select: {
+          upstreamModelId: true,
+          type: true,
+          detectedCapabilities: true,
+          capabilities: true,
+          capabilitiesOverridden: true,
+          declaredTools: true,
+          declaredReasoning: true,
+          detectedReasoningConfig: true,
+          declaredReasoningConfig: true,
+          embeddingContract: true,
+        },
+      },
       Instance: {
         select: {
           handle: true,
@@ -212,6 +243,23 @@ export async function listDueOwnedTargetRecoveries(
     if (model.type === "TRANSCRIPTION") return [];
     // An embeddings probe is an OpenAI request.
     if (model.type === "EMBEDDINGS" && instance.Version.api !== "OPENAI") return [];
+    const effectiveCoarse = model.capabilitiesOverridden
+      ? model.capabilities
+      : model.detectedCapabilities.length > 0
+        ? model.detectedCapabilities
+        : model.type === "LLM"
+          ? (["TEXT_GENERATION"] as const)
+          : (["EMBEDDINGS"] as const);
+    const capabilities = servedModelCapabilities({
+      capabilities: effectiveCoarse,
+      api: instance.Version.api,
+      type: model.type,
+      tools: model.declaredTools,
+      reasoning: model.declaredReasoning,
+      detectedReasoningConfig: model.detectedReasoningConfig,
+      reasoningConfig: model.declaredReasoningConfig,
+      embeddingContract: model.embeddingContract,
+    });
     return [
       {
         id: row.id,
@@ -220,18 +268,19 @@ export async function listDueOwnedTargetRecoveries(
         upstreamModelId: model.upstreamModelId,
         api: instance.Version.api,
         type: model.type,
+        capabilities,
       },
     ];
   });
 }
 
-/** The smallest request that proves the instance answers (no reasoning, one token). */
+/** The smallest request that proves the instance answers on a surface it actually supports. */
 export function recoveryProbe(target: RecoveryTarget): {
-  family: "chat.completions" | "messages" | "embeddings";
+  family: "chat.completions" | "responses" | "messages" | "embeddings";
   path: string;
   headers: Record<string, string>;
   body: Uint8Array;
-} {
+} | null {
   const encode = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
   if (target.type === "EMBEDDINGS") {
     return {
@@ -239,6 +288,19 @@ export function recoveryProbe(target: RecoveryTarget): {
       path: "/v1/embeddings",
       headers: { "content-type": "application/json" },
       body: encode({ model: target.upstreamModelId, input: "ping" }),
+    };
+  }
+  if (target.capabilities) {
+    const request = recoveryProbeRequest(target.upstreamModelId, target.capabilities);
+    if (!request) return null;
+    return {
+      family: request.family,
+      path: request.path,
+      headers:
+        request.family === "messages"
+          ? { "content-type": "application/json", "anthropic-version": "2023-06-01" }
+          : { "content-type": "application/json" },
+      body: encode(request.body),
     };
   }
   if (target.api === "ANTHROPIC") {

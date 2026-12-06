@@ -1096,3 +1096,37 @@ it.each(UPDATE_ACCESS_CASES)(
     expect(db.nodeCommand.create).toHaveBeenCalledTimes(live && !updateOnly ? 1 : 0);
   },
 );
+
+it("reissues a session-bound terminal ticket within 60 s after RUN and rejects after the window", async () => {
+  const ops = operator();
+  const decidedAt = new Date(Date.now() - 10_000);
+  db.queuedNodeCommand.findFirst.mockResolvedValue({
+    ...queuedRow,
+    state: "RUN",
+    decidedAt,
+    decidedBy: "owner",
+    outcome: "term-1",
+  } as never);
+  db.agentToken.findFirst.mockResolvedValue({ id: "tok1", expiresAt: null } as never);
+  db.node.findFirst.mockResolvedValue(fullNode as never);
+
+  const reissued = await client(PERSON, ops).queued.run({
+    queuedCommandId: "q1",
+    cols: 80,
+    rows: 24,
+  });
+  expect(reissued).toMatchObject({ terminalId: "term-1", item: { state: "RUN" } });
+  expect(db.queuedNodeCommand.updateMany).not.toHaveBeenCalled();
+
+  // Outside the 60 s handoff window, retries are refused with CONFLICT.
+  db.queuedNodeCommand.findFirst.mockResolvedValue({
+    ...queuedRow,
+    state: "RUN",
+    decidedAt: new Date(Date.now() - 90_000),
+    decidedBy: "owner",
+    outcome: "term-1",
+  } as never);
+  await expect(
+    client(PERSON, ops).queued.run({ queuedCommandId: "q1", cols: 80, rows: 24 }),
+  ).rejects.toMatchObject({ code: "CONFLICT" });
+});

@@ -262,8 +262,10 @@ function resumeStream(
 export async function peekStream(
   body: ReadableStream<Uint8Array>,
   max: number,
+  options?: { onReader?: (reader: ReadableStreamDefaultReader<Uint8Array>) => void },
 ): Promise<{ prefix: Uint8Array; complete: boolean; body: ReadableStream<Uint8Array> }> {
   const reader = body.getReader();
+  options?.onReader?.(reader);
   const held: Uint8Array[] = [];
   let size = 0;
   let complete = false;
@@ -311,11 +313,22 @@ export function normalizeNativeResponse(input: {
     return input.body.pipeThrough(createSseNormalizer(surface, options, input.estimate));
   if (!type.startsWith("application/json")) return input.body;
   let innerReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+  let peekReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+  let cancelled = false;
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
       try {
         if (!innerReader) {
-          const peeked = await peekStream(input.body, MAX_NORMALIZED_JSON_BYTES);
+          const peeked = await peekStream(input.body, MAX_NORMALIZED_JSON_BYTES, {
+            onReader: (reader) => {
+              peekReader = reader;
+            },
+          });
+          peekReader = null;
+          if (cancelled) {
+            await peeked.body.cancel().catch(() => undefined);
+            return;
+          }
           if (peeked.complete) {
             controller.enqueue(normalizeJsonBody(peeked.prefix, surface, options, input.estimate));
             controller.close();
@@ -328,12 +341,15 @@ export function normalizeNativeResponse(input: {
         if (next.done) controller.close();
         else controller.enqueue(next.value);
       } catch (error) {
-        controller.error(error);
+        if (!cancelled) controller.error(error);
       }
     },
     async cancel(reason) {
-      // Before the first pull the body is still ours to cancel; during it, its reader is.
-      if (innerReader) await innerReader.cancel(reason);
+      cancelled = true;
+      // Before the first pull the body is still ours to cancel; during peek or streaming, the
+      // active reader owns the lock and must be cancelled directly.
+      if (innerReader) await innerReader.cancel(reason).catch(() => undefined);
+      else if (peekReader) await peekReader.cancel(reason).catch(() => undefined);
       else await input.body.cancel(reason).catch(() => undefined);
     },
   });

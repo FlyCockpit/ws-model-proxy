@@ -35,6 +35,7 @@ describe("index.ts relay maintenance wiring", () => {
     );
     expect(options).toMatch(/\bsweepExpiredNodeCommands\b/);
     expect(options).toMatch(/\bsweepExpiredFileOps\b/);
+    expect(options).toMatch(/\bsweepExpiredTemporaryNodes:\s*sweepTemporaryNodes\b/);
   });
 
   it("passes the real audit flush to the shutdown, after the relay close", () => {

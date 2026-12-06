@@ -796,6 +796,7 @@ export const providersRouter = {
           id: true,
           providerAccountId: true,
           type: true,
+          enabled: true,
           upstreamModelId: true,
           contextWindow: true,
           maxOutputTokens: true,
@@ -803,18 +804,26 @@ export const providersRouter = {
         },
       });
       if (!model) throw notFound("That provider model does not exist.");
-      if (input.enabled === true && model.type === "LLM") {
+      const checkLlmBounds = (state: {
+        type: string;
+        enabled?: boolean;
+        contextWindow: number | null;
+        maxOutputTokens: number | null;
+      }) => {
+        const nextEnabled = input.enabled !== undefined ? input.enabled : state.enabled === true;
+        if (!nextEnabled || state.type !== "LLM") return;
         const contextWindow =
-          input.contextWindow !== undefined ? input.contextWindow : model.contextWindow;
+          input.contextWindow !== undefined ? input.contextWindow : state.contextWindow;
         const maxOutputTokens =
-          input.maxOutputTokens !== undefined ? input.maxOutputTokens : model.maxOutputTokens;
+          input.maxOutputTokens !== undefined ? input.maxOutputTokens : state.maxOutputTokens;
         // Cloud requests are bounded (and their spend reserved) by both limits: without them
         // the model would be on and refuse every request.
         if (contextWindow === null || maxOutputTokens === null)
           throw new ORPCError("BAD_REQUEST", {
             message: "Set the model's context window and maximum output tokens before using it.",
           });
-      }
+      };
+      checkLlmBounds(model);
       const nativeCapabilities =
         input.surfaces === undefined
           ? undefined
@@ -834,6 +843,17 @@ export const providersRouter = {
         [userId],
         async (tx) => {
           await assertModelLive(tx, userId, model.id);
+          const liveModel = await tx.providerModel.findFirst({
+            where: { id: model.id, userId, deletedAt: null },
+            select: {
+              type: true,
+              enabled: true,
+              contextWindow: true,
+              maxOutputTokens: true,
+            },
+          });
+          if (!liveModel) throw notFound("That provider model does not exist.");
+          checkLlmBounds(liveModel);
           await tx.providerModel.update({
             where: { id: model.id },
             data: {
@@ -964,6 +984,20 @@ export const providersRouter = {
           // One active price per model: the previous one retires when this one starts, so a
           // future draft leaves no gap without a price.
           const handover = draft.effectiveAt > now ? draft.effectiveAt : now;
+          const sameEffective = await tx.providerPricingVersion.findFirst({
+            where: {
+              providerModelId: draft.providerModelId,
+              userId,
+              status: "ACTIVE",
+              effectiveAt: draft.effectiveAt,
+            },
+            select: { id: true },
+          });
+          if (sameEffective) {
+            throw new ORPCError("CONFLICT", {
+              message: "An active price already takes effect at that time.",
+            });
+          }
           await tx.providerPricingVersion.updateMany({
             where: {
               providerModelId: draft.providerModelId,

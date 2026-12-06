@@ -158,7 +158,11 @@ export function requestedThinkingBudgetTokens(payload: JsonObject): number | und
  * to a member declared without reasoning.
  */
 export function reasoningOnlyTurnedOff(payload: JsonObject): boolean {
-  if (!reasoningRequested(payload)) return false;
+  const outputEffort = object(payload.output_config)?.effort;
+  const hasEffortField =
+    (outputEffort !== undefined && outputEffort !== null) ||
+    (payload.effort !== undefined && payload.effort !== null);
+  if (!reasoningRequested(payload) && !hasEffortField) return false;
   const effort = payload.reasoning_effort;
   if (effort !== undefined && effort !== null && !isNoneEffort(effort)) return false;
   if (payload.reasoning !== undefined && payload.reasoning !== null) {
@@ -172,7 +176,6 @@ export function reasoningOnlyTurnedOff(payload: JsonObject): boolean {
   if (payload.thinking !== undefined && payload.thinking !== null) {
     if (normalizedType(object(payload.thinking)?.type) !== "disabled") return false;
   }
-  const outputEffort = object(payload.output_config)?.effort;
   if (outputEffort !== undefined && outputEffort !== null && !isNoneEffort(outputEffort)) {
     return false;
   }

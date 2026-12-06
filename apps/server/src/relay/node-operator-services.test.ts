@@ -189,7 +189,7 @@ describe("node operator services: commands", () => {
       ranWith: { shell: "pwsh", mode: "shell" },
     });
     expect(db.client.nodeCommand.updateMany).toHaveBeenCalledWith({
-      where: { id: COMMAND, nodeId: "node-1", userId: "user-1", state: "RUNNING", ranMode: null },
+      where: { id: COMMAND, nodeId: "node-1", userId: "user-1", ranMode: null },
       data: { ranMode: "shell", ranShell: "pwsh" },
     });
   });
@@ -1073,6 +1073,58 @@ describe("command output credential prefixes", () => {
   it("equal the product credential prefixes, so every minted secret is removed", () => {
     expect([...CLI_OUTPUT_CREDENTIAL_PREFIXES].sort()).toEqual(
       Object.values(PRODUCT_CREDENTIAL_PREFIXES).sort(),
+    );
+  });
+});
+
+describe("durable node command cancel replay", () => {
+  it("persists cancelRequestedAt and replays durable cancels on nodeReady after restart", async () => {
+    const sent: Array<{ nodeId: string; frame: unknown }> = [];
+    const relay = {
+      sendToNode: vi.fn((nodeId: string, frame: unknown) => {
+        sent.push({ nodeId, frame });
+        return true;
+      }),
+    };
+    const tracker = new NodeCommandTracker(relay, () => Date.parse("2026-12-06T00:00:00.000Z"));
+    tracker.cancel({
+      commandId: "cmd-durable-1",
+      nodeId: "node-1",
+      userId: "user-1",
+      endsBy: Date.parse("2026-12-06T00:05:00.000Z"),
+    });
+    expect(db.client.nodeCommand.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          id: "cmd-durable-1",
+          nodeId: "node-1",
+          userId: "user-1",
+          state: "RUNNING",
+          cancelRequestedAt: null,
+        }),
+        data: { cancelRequestedAt: new Date("2026-12-06T00:00:00.000Z") },
+      }),
+    );
+
+    // Fresh tracker after restart replays durable RUNNING + cancelRequestedAt rows on nodeReady.
+    const freshTracker = new NodeCommandTracker(relay, () =>
+      Date.parse("2026-12-06T00:01:00.000Z"),
+    );
+    db.client.nodeCommand.findMany.mockResolvedValueOnce([
+      {
+        id: "cmd-durable-1",
+        nodeId: "node-1",
+        userId: "user-1",
+        endsBy: new Date("2026-12-06T00:05:00.000Z"),
+      },
+    ]);
+    sent.length = 0;
+    freshTracker.nodeReady("node-1");
+    await vi.waitFor(() =>
+      expect(sent).toContainEqual({
+        nodeId: "node-1",
+        frame: { type: "exec.cancel", commandId: "cmd-durable-1" },
+      }),
     );
   });
 });

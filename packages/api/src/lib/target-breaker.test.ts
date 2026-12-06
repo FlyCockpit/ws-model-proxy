@@ -157,7 +157,8 @@ describe("target breaker SQL forms match the derivation", () => {
     for (const row of rows) {
       const state = targetBreakerState(row, now);
       expect(matches(row, targetDueWhere(now))).toBe(
-        (state.kind === "degraded" || state.kind === "open") && state.due,
+        ((state.kind === "degraded" || state.kind === "open") && state.due) ||
+          (state.kind === "half_open" && !targetTrialInFlight(state)),
       );
     }
   });

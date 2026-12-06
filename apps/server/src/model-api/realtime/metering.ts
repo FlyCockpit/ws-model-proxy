@@ -125,6 +125,7 @@ export class RealtimeSessionMeter {
   private usageKnown = false;
   private transcriptBytes = 0;
   private finalized = false;
+  private closedBeforeOpen: { outcome: RealtimeSessionOutcome; completedAt: Date } | null = null;
 
   constructor(
     private readonly requester: {
@@ -140,7 +141,7 @@ export class RealtimeSessionMeter {
 
   /** The session opened on `candidate`: its row is created now. */
   opened(candidate: RealtimeCandidate) {
-    if (this.row) return;
+    if (this.row || this.finalized) return;
     const openedAt = this.now();
     this.openedAt = openedAt;
     const route = candidate.route;
@@ -166,6 +167,11 @@ export class RealtimeSessionMeter {
     this.row = track(
       this.db.relayRequest.create({ data, select: { id: true } }).then((row) => row.id),
     );
+    if (this.closedBeforeOpen) {
+      const { outcome, completedAt } = this.closedBeforeOpen;
+      this.closedBeforeOpen = null;
+      this.finalizeRow(outcome, completedAt);
+    }
   }
 
   /** One item finished: only counts are kept. */
@@ -180,10 +186,19 @@ export class RealtimeSessionMeter {
 
   /** The session ended: its row is finalized with the session totals. */
   ended(outcome: RealtimeSessionOutcome) {
+    if (this.finalized) return;
+    const completedAt = this.now();
+    if (!this.row || !this.openedAt) {
+      // A synchronous lease-loss abort can run `ended()` before `opened()` reaches `meter.opened()`.
+      this.closedBeforeOpen = { outcome, completedAt };
+      return;
+    }
+    this.finalizeRow(outcome, completedAt);
+  }
+
+  private finalizeRow(outcome: RealtimeSessionOutcome, completedAt: Date) {
     if (this.finalized || !this.row || !this.openedAt) return;
     this.finalized = true;
-    // Timestamped here, in the hook, not when the write gets to run.
-    const completedAt = this.now();
     const openedAt = this.openedAt;
     const terminal = realtimeTerminal(outcome);
     const usageKnown = this.usageKnown;

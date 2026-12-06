@@ -546,6 +546,7 @@ export class SttRelaySession {
   ): Promise<SttAttachResult> {
     if (this.state.kind === "ended") return Promise.resolve({ status: "ended" });
     if (this.state.kind !== "detached") throw new Error("The session is already attached.");
+    this.heldOpenFailure = null;
     if (this.remainingSessionMs() < STT_MAX_SESSION_MS_MIN) {
       // A failover this late would open a session the CLI must end at once.
       this.finish({ cause: "expired", failure: "timeout" }, null);
@@ -737,6 +738,30 @@ export class SttRelaySession {
     return { ok: true };
   }
 
+  /**
+   * True once a leg opened with `holdUntilReleased` was lost before `releaseHold()` could run
+   * (no audio or control frames were ever sent), so the router can fail over to the next candidate.
+   */
+  private heldOpenFailure: {
+    reason: SttOpenFailureReason;
+    failure: RelayFailure;
+    message?: string;
+  } | null = null;
+
+  /** Reads and clears the reason a held-open leg detached before authorization committed. */
+  consumeHeldFailure() {
+    const failure = this.heldOpenFailure;
+    this.heldOpenFailure = null;
+    return failure;
+  }
+
+  /** Whether the leg is open, still held awaiting send authorization, and has sent nothing yet. */
+  private isHeldBeforeSend(): boolean {
+    return (
+      this.state.kind === "open" && this.state.held && this.seq === 0 && this.controlsSent === 0
+    );
+  }
+
   /** The send claim committed: what queued while held goes out now. */
   releaseHold() {
     const open = this.openState();
@@ -813,9 +838,23 @@ export class SttRelaySession {
     }
     switch (message.type) {
       case "stt.opened":
+        if (this.isHeldBeforeSend()) {
+          this.detach(leg, "protocol_error");
+          this.heldOpenFailure = { reason: "protocol_error", failure: "protocol_error" };
+          return;
+        }
         this.protocolError();
         return;
       case "stt.error":
+        if (this.isHeldBeforeSend()) {
+          this.detach(leg, null);
+          this.heldOpenFailure = {
+            reason: "refused",
+            failure: message.failure,
+            ...(message.message !== undefined ? { message: message.message } : {}),
+          };
+          return;
+        }
         this.finish(
           {
             cause: "upstream_error",
@@ -826,12 +865,27 @@ export class SttRelaySession {
         );
         return;
       case "stt.closed":
+        if (this.isHeldBeforeSend()) {
+          this.detach(leg, null);
+          this.heldOpenFailure = { reason: "refused", failure: "unknown" };
+          return;
+        }
         this.finish({ cause: "upstream_closed", failure: "unknown" }, null);
         return;
       case "stt.audio.ack":
+        if (this.isHeldBeforeSend()) {
+          this.detach(leg, "protocol_error");
+          this.heldOpenFailure = { reason: "protocol_error", failure: "protocol_error" };
+          return;
+        }
         this.ack(message.bytes);
         return;
       case "stt.event":
+        if (this.isHeldBeforeSend()) {
+          this.detach(leg, "protocol_error");
+          this.heldOpenFailure = { reason: "protocol_error", failure: "protocol_error" };
+          return;
+        }
         this.event(message.event);
         return;
     }
@@ -846,6 +900,9 @@ export class SttRelaySession {
         { reason: "protocol_error", failure: "protocol_error" },
         "protocol_error",
       );
+    } else if (this.isHeldBeforeSend()) {
+      this.detach(leg, "protocol_error");
+      this.heldOpenFailure = { reason: "protocol_error", failure: "protocol_error" };
     } else {
       this.protocolError();
     }
@@ -856,6 +913,9 @@ export class SttRelaySession {
     if (this.leg !== leg) return;
     if (this.state.kind === "opening") {
       this.openFailed(leg, { reason: "disconnected", failure: "disconnected" }, null);
+    } else if (this.isHeldBeforeSend()) {
+      this.detach(leg, null);
+      this.heldOpenFailure = { reason: "disconnected", failure: "disconnected" };
     } else {
       this.finish({ cause: "disconnected", failure: "disconnected" }, null);
     }
@@ -866,6 +926,9 @@ export class SttRelaySession {
     if (this.leg !== leg) return;
     if (this.state.kind === "opening") {
       this.openFailed(leg, { reason: "endpoint_unavailable", failure: "not_found" }, "not_found");
+    } else if (this.isHeldBeforeSend()) {
+      this.detach(leg, "not_found");
+      this.heldOpenFailure = { reason: "endpoint_unavailable", failure: "not_found" };
     } else {
       this.finish({ cause: "endpoint_unavailable", failure: "not_found" }, "not_found");
     }

@@ -321,19 +321,18 @@ export const nodeProcedures = {
     });
     if (!node) throw notFound("That node does not exist.");
     const frozen = await frozenParts(userId, node.id, node.heldDefinitions, node.metricCommands);
-    const [openBrowserTerminals, queuedCommandsRefused, runningCommands] = await Promise.all([
-      prisma.nodeAuditEvent.count({
-        where: {
-          userId,
-          nodeId: node.id,
-          kind: "browser_terminal",
-          outcome: "opened",
-          finishedAt: null,
-        },
-      }),
-      prisma.queuedNodeCommand.count({ where: { userId, nodeId: node.id, state: "QUEUED" } }),
+    const now = new Date();
+    const activeQueuedWhere = {
+      userId,
+      nodeId: node.id,
+      state: "QUEUED" as const,
+      expiresAt: { gt: now },
+    };
+    const [queuedCommandsRefused, runningCommands] = await Promise.all([
+      prisma.queuedNodeCommand.count({ where: activeQueuedWhere }),
       prisma.nodeCommand.count({ where: { userId, nodeId: node.id, state: "RUNNING" } }),
     ]);
+    const openBrowserTerminals = relay(context)?.openBrowserTerminalCount?.(node.id) ?? 0;
     return {
       frozenRuntimes: frozen.runtimes,
       frozenMetricCommands: frozen.metricCommands,
@@ -384,8 +383,12 @@ export const nodeProcedures = {
       if (requested.count === 1) {
         trustColumns = { ...node, trustLowerRequestedAt: now, trustLowerRequestedBy: userId };
         await tx.queuedNodeCommand.updateMany({
-          where: { userId, nodeId: node.id, state: "QUEUED" },
+          where: { userId, nodeId: node.id, state: "QUEUED", expiresAt: { gt: now } },
           data: { state: "REFUSED", decidedAt: now, decidedBy: userId, outcome: "trust_relay" },
+        });
+        await tx.queuedNodeCommand.updateMany({
+          where: { userId, nodeId: node.id, state: "QUEUED", expiresAt: { lte: now } },
+          data: { state: "EXPIRED", decidedAt: now, decidedBy: null, outcome: null },
         });
         await tx.nodeAuditEvent.create({
           data: {

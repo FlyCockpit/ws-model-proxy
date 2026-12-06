@@ -176,8 +176,9 @@ export function agentUpdateDeadline(
 export function progressAllowed(current: AgentUpdatePhase, next: AgentUpdateNodePhase): boolean {
   if (AGENT_UPDATE_TERMINAL_PHASES.has(current))
     return (
-      current === "timed_out" &&
-      (next === "confirmed" || next === "rolled_back" || next === "failed")
+      (current === "timed_out" &&
+        (next === "confirmed" || next === "rolled_back" || next === "failed")) ||
+      (current === "failed" && next === "rolled_back")
     );
   if (next === "waiting_idle" && (current === "downloading" || current === "verifying"))
     return true;
@@ -571,7 +572,7 @@ export function agentUpdateRefusalMessage(reason: RefusalReason, slug: string): 
 export type StartOutcome =
   /** `connectionGeneration`: the connection the frame went out on (what its STOP is bound to). */
   | { kind: "started"; updateId: string; connectionGeneration: number }
-  | { kind: "refused"; reason: RefusalReason; message: string }
+  | { kind: "refused"; reason: RefusalReason; message: string; batchRevision?: number }
   | { kind: "not_found" }
   /** A batch step whose run was pinned to another release than the server offers now. */
   | { kind: "release_changed" };
@@ -661,6 +662,7 @@ export async function startAgentUpdate(
     batch?: {
       id: string;
       position: number;
+      revision?: number;
       targetVersion?: string | null;
       targetDigest?: string | null;
     };
@@ -675,13 +677,14 @@ export async function startAgentUpdate(
   if (!row) return { kind: "not_found" };
   const active = await activeUpdate(input.userId, row.id);
   const live = port.liveNode(row.id);
-  const refused = (reason: RefusalReason): StartOutcome => ({
+  const refused = (reason: RefusalReason, batchRevision?: number): StartOutcome => ({
     kind: "refused",
     reason,
     message:
       input.force && forceNeedsLocalStop(port.liveNode(row.id))
         ? UPDATE_ONLY_FORCE_MESSAGE
         : agentUpdateRefusalMessage(reason, row.slug),
+    ...(batchRevision !== undefined ? { batchRevision } : {}),
   });
 
   if (input.force && forceNeedsLocalStop(live)) return refused("agent_update_unavailable");
@@ -770,8 +773,13 @@ export async function startAgentUpdate(
             state: "RUNNING",
             position: batch.position,
             currentUpdateId: null,
+            ...(batch.revision !== undefined ? { revision: batch.revision } : {}),
           },
-          data: { currentUpdateId: update.id, currentNodeId: row.id },
+          data: {
+            currentUpdateId: update.id,
+            currentNodeId: row.id,
+            revision: { increment: 1 },
+          },
         });
         if (moved.count !== 1) throw new BatchMoved();
       }
@@ -801,12 +809,21 @@ export async function startAgentUpdate(
       });
       if (batch)
         await tx.nodeAgentUpdateBatch.updateMany({
-          where: { id: batch.id, userId: input.userId, currentUpdateId: update.id },
-          data: { currentUpdateId: null, currentNodeId: null },
+          where: {
+            id: batch.id,
+            userId: input.userId,
+            currentUpdateId: update.id,
+          },
+          data: {
+            currentUpdateId: null,
+            currentNodeId: null,
+            revision: { increment: 1 },
+          },
         });
     },
   );
-  if (lost !== null) return refused(lost);
+  if (lost !== null)
+    return refused(lost, batch?.revision !== undefined ? batch.revision + 2 : undefined);
   publishNodeEvent({ type: "node.agentUpdate", userId: input.userId, nodeId: row.id });
   return { kind: "started", updateId: update.id, connectionGeneration: live.connectionGeneration };
 }
@@ -1034,6 +1051,9 @@ async function sendUnderAuthority(
   }
 }
 
+/** Serializes concurrent `forceWaitingUpdate` calls per update id so undo never clobbers a sibling resend. */
+const forceResendsInFlight = new Set<string>();
+
 async function forceWaitingUpdate(
   port: AgentUpdatePort,
   input: { userId: string; nodeId: string; now: Date },
@@ -1063,50 +1083,67 @@ async function forceWaitingUpdate(
       connectionGeneration: live.connectionGeneration,
     });
   if (release.version !== active.toVersion && !anyway) return refused("agent_update_unavailable");
-  let marked: { count: number };
+  if (forceResendsInFlight.has(active.id)) return refused("agent_update_in_progress");
+  forceResendsInFlight.add(active.id);
   try {
-    marked = await prisma.$transaction(async (tx) => {
-      const locked = await lockClaimGates(
-        tx,
-        port,
-        input.userId,
-        row.id,
-        live.connectionGeneration,
-      );
-      // The tap's version installed anyway: granted to the wsmp that offered it, which the
-      // locked row must still name.
-      if (release.version !== active.toVersion && !sameWsmp(active, lockedWsmp(locked)))
-        throw new NoLongerAllowed("agent_update_unavailable");
-      return tx.nodeAgentUpdate.updateMany({
-        where: { id: active.id, userId: input.userId, nodeId: row.id, phase: "WAITING_IDLE" },
-        data: { force: true },
+    let marked: { count: number };
+    try {
+      marked = await prisma.$transaction(async (tx) => {
+        const locked = await lockClaimGates(
+          tx,
+          port,
+          input.userId,
+          row.id,
+          live.connectionGeneration,
+        );
+        // The tap's version installed anyway: granted to the wsmp that offered it, which the
+        // locked row must still name.
+        if (release.version !== active.toVersion && !sameWsmp(active, lockedWsmp(locked)))
+          throw new NoLongerAllowed("agent_update_unavailable");
+        return tx.nodeAgentUpdate.updateMany({
+          where: {
+            id: active.id,
+            userId: input.userId,
+            nodeId: row.id,
+            phase: "WAITING_IDLE",
+            force: active.force,
+          },
+          data: { force: true },
+        });
       });
-    });
-  } catch (error) {
-    if (error instanceof NoLongerAllowed) return refused(error.reason);
-    throw error;
+    } catch (error) {
+      if (error instanceof NoLongerAllowed) return refused(error.reason);
+      throw error;
+    }
+    if (marked.count !== 1) return refused("agent_update_in_progress");
+    // As a first start: the send under the authority lock; not sent, the force mark goes.
+    const lost = await sendUnderAuthority(
+      port,
+      {
+        userId: input.userId,
+        nodeId: row.id,
+        generation: live.connectionGeneration,
+        claim: { updateId: active.id, kind: "forced_resend" },
+      },
+      frameFor({ ...active, force: true }, artifact),
+      async (tx) => {
+        if (active.force) return;
+        await tx.nodeAgentUpdate.updateMany({
+          where: { id: active.id, userId: input.userId, force: true },
+          data: { force: false },
+        });
+      },
+    );
+    if (lost !== null) return refused(lost);
+    publishNodeEvent({ type: "node.agentUpdate", userId: input.userId, nodeId: row.id });
+    return {
+      kind: "started",
+      updateId: active.id,
+      connectionGeneration: live.connectionGeneration,
+    };
+  } finally {
+    forceResendsInFlight.delete(active.id);
   }
-  if (marked.count !== 1) return refused("agent_update_in_progress");
-  // As a first start: the send under the authority lock; not sent, the force mark goes.
-  const lost = await sendUnderAuthority(
-    port,
-    {
-      userId: input.userId,
-      nodeId: row.id,
-      generation: live.connectionGeneration,
-      claim: { updateId: active.id, kind: "forced_resend" },
-    },
-    frameFor({ ...active, force: true }, artifact),
-    async (tx) => {
-      await tx.nodeAgentUpdate.updateMany({
-        where: { id: active.id, userId: input.userId, phase: "WAITING_IDLE", force: true },
-        data: { force: active.force },
-      });
-    },
-  );
-  if (lost !== null) return refused(lost);
-  publishNodeEvent({ type: "node.agentUpdate", userId: input.userId, nodeId: row.id });
-  return { kind: "started", updateId: active.id, connectionGeneration: live.connectionGeneration };
 }
 
 /**
@@ -1302,6 +1339,7 @@ type BatchRow = {
   userId: string;
   nodeIds: string[];
   position: number;
+  revision: number;
   currentUpdateId: string | null;
   currentNodeId: string | null;
   skippedNodeIds: string[];
@@ -1315,6 +1353,7 @@ const BATCH_DRIVER_SELECT = {
   userId: true,
   nodeIds: true,
   position: true,
+  revision: true,
   currentUpdateId: true,
   currentNodeId: true,
   skippedNodeIds: true,
@@ -1330,7 +1369,13 @@ async function stopBatch(
   now: Date,
 ): Promise<void> {
   await prisma.nodeAgentUpdateBatch.updateMany({
-    where: { id: batch.id, userId: batch.userId, state: "RUNNING", position: batch.position },
+    where: {
+      id: batch.id,
+      userId: batch.userId,
+      state: "RUNNING",
+      position: batch.position,
+      revision: batch.revision,
+    },
     data: {
       state: "STOPPED",
       stoppedNodeId: nodeId,
@@ -1338,6 +1383,7 @@ async function stopBatch(
       currentUpdateId: null,
       currentNodeId: null,
       endedAt: now,
+      revision: { increment: 1 },
     },
   });
 }
@@ -1373,8 +1419,18 @@ export async function advanceAgentUpdateBatch(
         return;
       }
       const moved = await prisma.nodeAgentUpdateBatch.updateMany({
-        where: { id: batch.id, state: "RUNNING", currentUpdateId: batch.currentUpdateId },
-        data: { currentUpdateId: null, currentNodeId: null, position: batch.position + 1 },
+        where: {
+          id: batch.id,
+          state: "RUNNING",
+          currentUpdateId: batch.currentUpdateId,
+          revision: batch.revision,
+        },
+        data: {
+          currentUpdateId: null,
+          currentNodeId: null,
+          position: batch.position + 1,
+          revision: { increment: 1 },
+        },
       });
       if (moved.count !== 1) return;
       continue;
@@ -1382,8 +1438,14 @@ export async function advanceAgentUpdateBatch(
     const nodeId = batch.nodeIds[batch.position];
     if (nodeId === undefined) {
       await prisma.nodeAgentUpdateBatch.updateMany({
-        where: { id: batch.id, state: "RUNNING", position: batch.position, currentUpdateId: null },
-        data: { state: "DONE", endedAt: now },
+        where: {
+          id: batch.id,
+          state: "RUNNING",
+          position: batch.position,
+          currentUpdateId: null,
+          revision: batch.revision,
+        },
+        data: { state: "DONE", endedAt: now, revision: { increment: 1 } },
       });
       return;
     }
@@ -1395,6 +1457,7 @@ export async function advanceAgentUpdateBatch(
       batch: {
         id: batch.id,
         position: batch.position,
+        revision: batch.revision,
         targetVersion: batch.targetVersion,
         targetDigest: batch.targetDigest,
       },
@@ -1407,6 +1470,10 @@ export async function advanceAgentUpdateBatch(
       await stopBatch(batch, null, "release_changed", now);
       return;
     }
+    const batchForNext =
+      outcome.kind === "refused" && outcome.batchRevision !== undefined
+        ? { ...batch, revision: outcome.batchRevision }
+        : batch;
     const reason = outcome.kind === "refused" ? outcome.reason : "unknown_node";
     // A manual update of that node is still running: its own deadline ends it.
     if (reason === "agent_update_in_progress") return;
@@ -1416,13 +1483,20 @@ export async function advanceAgentUpdateBatch(
     )
       return;
     if (reason !== "agent_update_current" && batch.position === 0) {
-      await stopBatch(batch, nodeId, "refused", now);
+      await stopBatch(batchForNext, nodeId, "refused", now);
       return;
     }
     const moved = await prisma.nodeAgentUpdateBatch.updateMany({
-      where: { id: batch.id, state: "RUNNING", position: batch.position, currentUpdateId: null },
+      where: {
+        id: batchForNext.id,
+        state: "RUNNING",
+        position: batchForNext.position,
+        currentUpdateId: null,
+        revision: batchForNext.revision,
+      },
       data: {
         position: batch.position + 1,
+        revision: { increment: 1 },
         // Already current needs nothing; anything else was passed over.
         ...(reason === "agent_update_current"
           ? {}

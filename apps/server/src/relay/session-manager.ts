@@ -1099,10 +1099,10 @@ export class RelaySessionManager {
   private observeOperatorResult(
     session: SessionState,
     result: NodeFrame<"runtime.job.result">,
-  ): boolean {
+  ): { route: boolean; afterPersist?: () => void } {
     const progress = (RUNTIME_JOB_OPERATOR_STATUSES as readonly string[]).includes(result.status);
     const terminalId = result.terminalId;
-    if (terminalId === undefined) return !progress;
+    if (terminalId === undefined) return { route: !progress };
     const step = session.operatorSteps.get(result.stepId);
     const matches =
       step !== undefined &&
@@ -1121,7 +1121,7 @@ export class RelaySessionManager {
         ![...session.operatorSteps.values()].some((other) => other.terminalId === terminalId)
       )
         this.sendControl(session, { type: "term.close", terminalId });
-      return !progress;
+      return { route: !progress };
     }
     const record = session.terminalsById.get(terminalId);
     const terminal = record?.operator ? record : undefined;
@@ -1131,48 +1131,57 @@ export class RelaySessionManager {
       // after the close is closed again; a run that won the race is left to finish on the node.
       if (result.status === "awaiting_operator") {
         this.sendControl(session, { type: "term.close", terminalId });
-        return false;
+        return { route: false };
       }
-      if (result.status === "operator_running") return false;
-      if (result.status === "running") return true;
-      this.forgetOperatorStep(session, step);
-      return true;
+      if (result.status === "operator_running") return { route: false };
+      if (result.status === "running") return { route: true };
+      return {
+        route: true,
+        afterPersist: () => {
+          if (session.operatorSteps.get(step.stepId) !== step) return;
+          this.forgetOperatorStep(session, step);
+        },
+      };
     }
     switch (result.status) {
       case "awaiting_operator": {
         // The node shows the confirm screen once per terminal; a repeat re-reports it.
-        if (stage === "running") return false;
+        if (stage === "running") return { route: false };
         if (stage === "spawning") {
           this.auditOperator(step, "opened");
           advanceOperatorStep(step, "awaiting");
         }
         if (terminal) terminal.phase = { kind: "open" };
-        return true;
+        return { route: true };
       }
       case "operator_running": {
-        if (stage === "spawning") return false;
+        if (stage === "spawning") return { route: false };
         if (stage === "awaiting") {
           this.auditOperator(step, "accepted", { actor: "USER" });
           advanceOperatorStep(step, "running");
         }
-        return true;
+        return { route: true };
       }
       case "operator_closed": {
-        this.forgetOperatorStep(session, step);
-        if (stage !== "spawning") {
-          if (result.exitCode !== undefined || stage === "running")
-            this.auditOperator(step, "closed", {
-              ...(result.exitCode !== undefined ? { exitCode: result.exitCode } : {}),
-            });
-          else this.auditOperator(step, "declined", { actor: "USER" });
-        }
         if (terminal) this.closeTerminal(session, terminal, false);
-        return true;
+        return {
+          route: true,
+          afterPersist: () => {
+            if (session.operatorSteps.get(step.stepId) !== step) return;
+            this.forgetOperatorStep(session, step);
+            if (stage !== "spawning" && step.stage.kind !== "cancelling") {
+              if (result.exitCode !== undefined || stage === "running")
+                this.auditOperator(step, "closed", {
+                  ...(result.exitCode !== undefined ? { exitCode: result.exitCode } : {}),
+                });
+              else this.auditOperator(step, "declined", { actor: "USER" });
+            }
+          },
+        };
       }
       case "running":
-        return true;
+        return { route: true };
       default: {
-        this.forgetOperatorStep(session, step);
         const outcome: NodeAuditOutcome =
           result.status === "succeeded"
             ? stage === "running"
@@ -1181,10 +1190,16 @@ export class RelaySessionManager {
             : stage === "spawning"
               ? "refused"
               : "failed";
-        this.auditOperator(step, outcome);
         // The node ends the terminal before its final answer; a record still here is stale.
         if (terminal) this.closeTerminal(session, terminal, true);
-        return true;
+        return {
+          route: true,
+          afterPersist: () => {
+            if (session.operatorSteps.get(step.stepId) !== step) return;
+            this.forgetOperatorStep(session, step);
+            if (step.stage.kind !== "cancelling") this.auditOperator(step, outcome);
+          },
+        };
       }
     }
   }
@@ -1410,6 +1425,17 @@ export class RelaySessionManager {
   /** The session's effective trust now (`syncTrust` sets it across awaits). */
   private sessionTrust(session: SessionState): NodeTrustWire {
     return session.trust;
+  }
+
+  /** Live interactive browser terminals currently open on `nodeId` (excluding operator step terminals). */
+  openBrowserTerminalCount(nodeId: string): number {
+    const session = this.sessionsByNodeId.get(nodeId);
+    if (!session) return 0;
+    let count = 0;
+    for (const terminal of session.terminalsById.values()) {
+      if (!terminal.operator) count += 1;
+    }
+    return count;
   }
 
   /**
@@ -1728,12 +1754,14 @@ export class RelaySessionManager {
       case "file.rejected":
         session.filesById.get(message.opId)?.markRejected(message.reason, message.detail);
         return;
-      case "runtime.job.result":
-        if (!this.isCurrent(session) || !this.observeOperatorResult(session, message)) return;
+      case "runtime.job.result": {
+        if (!this.isCurrent(session)) return;
+        const observed = this.observeOperatorResult(session, message);
+        if (!observed.route) return;
         // A person's run the engine could not record (its write failed) is retried: the node's
         // run goes on whatever the database says, so the acceptance must reach it.
         if (message.status !== "operator_running") {
-          await this.routeToHandler(session, message);
+          if (await this.routeToHandler(session, message)) observed.afterPersist?.();
           return;
         }
         if (await this.routeToHandler(session, message)) {
@@ -1741,6 +1769,7 @@ export class RelaySessionManager {
           if (step) endAcceptanceRetry(step);
         } else this.retryOperatorAcceptance(session, message);
         return;
+      }
       case "runtime.define.result":
       case "runtime.detected":
       case "secret.result":
@@ -4350,7 +4379,9 @@ export class RelaySessionManager {
     return false;
   }
 
-  private async probeTarget(target: RecoveryTarget): Promise<boolean | "superseded"> {
+  private async probeTarget(
+    target: RecoveryTarget,
+  ): Promise<boolean | "superseded" | "unsupported"> {
     const start = this.relayAttemptStarter;
     // The probe is only evidence about the connection it was dispatched on: a replaced or
     // lost session's failure belongs to the old connection, not the target.
@@ -4358,6 +4389,7 @@ export class RelaySessionManager {
     if (!dispatchedOn || !start) return "superseded";
     const superseded = () => this.sessionsByNodeId.get(target.nodeId) !== dispatchedOn;
     const request = recoveryProbe(target);
+    if (!request) return "unsupported";
     const attempt = start({
       manager: this,
       nodeId: target.nodeId,
@@ -4375,6 +4407,11 @@ export class RelaySessionManager {
       await started.body.pipeTo(new WritableStream<Uint8Array>({ write() {} }));
       const terminal = await attempt.terminal;
       if (superseded()) return "superseded";
+      // An unsupported-surface refusal (404/405/501) says the probe chose a surface this engine
+      // does not expose, not that the target is unhealthy: abandon inconclusively.
+      if (started.status === 404 || started.status === 405 || started.status === 501) {
+        return "unsupported";
+      }
       return started.status >= 200 && started.status < 300 && terminal.ok;
     } catch {
       return superseded() ? "superseded" : false;

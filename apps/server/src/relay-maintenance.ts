@@ -36,6 +36,8 @@ export type RelayMaintenanceDeps = {
   sweepExpiredNodeCommands: () => void;
   /** Expired tokens end their in-flight file ops (./relay/node-file-ops.ts). */
   sweepExpiredFileOps?: () => void;
+  /** Offline temporary nodes past `removeAfterOfflineMs` are deleted (60 s). */
+  sweepExpiredTemporaryNodes?: () => Promise<unknown>;
   terminalHub: { recheckSessions(): Promise<unknown> };
   /** Live transcription sessions: credential, model access and member (60 s). */
   realtimeSessions?: { recheckSessions(): Promise<unknown> };
@@ -100,6 +102,10 @@ export function startRelayMaintenance(deps: RelayMaintenanceDeps): () => Promise
         deps.sweepExpiredFileOps?.();
       } catch (error) {
         console.error("[server] file op sweep failed", errorClass(error));
+      }
+      const sweepTemporary = deps.sweepExpiredTemporaryNodes;
+      if (sweepTemporary) {
+        track(() => sweepTemporary(), "[server] temporary node sweep failed");
       }
     }, NODE_COMMAND_SWEEP_INTERVAL_MS),
     schedule(() => {
