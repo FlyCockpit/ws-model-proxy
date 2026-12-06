@@ -845,3 +845,60 @@ export async function markTargetsDueAfterNodeReconnect({
   }
   return count;
 }
+
+export type LocalPoolMemberEligibilityInput = {
+  poolId?: string;
+  poolOwnerUserId: string;
+  ownHardwareOnly: boolean;
+  memberShareId: string | null;
+  memberState?: string;
+  share?: {
+    poolId?: string;
+    canContribute: boolean;
+    granteeUserId: string | null;
+    granteeBlocked?: boolean;
+  } | null;
+  modelOwnerUserId?: string;
+};
+
+export type LocalPoolMemberEligibility =
+  | { eligible: true; expectedOwnerUserId: string }
+  | {
+      eligible: false;
+      reason: "inactive" | "own_hardware_only" | "contribution_revoked" | "owner_mismatch";
+    };
+
+/**
+ * Single effective local-member eligibility rule shared by listing (`/v1/models`), routing
+ * (`poolRoutes`), capacity admission (`#resolveCandidates` / `#waiterGraphIsLive`), and the
+ * locked send boundary (`local-send.ts`).
+ */
+export function localPoolMemberEligibility(
+  input: LocalPoolMemberEligibilityInput,
+): LocalPoolMemberEligibility {
+  if (input.memberState !== undefined && input.memberState !== "ACTIVE") {
+    return { eligible: false, reason: "inactive" };
+  }
+  if (input.memberShareId !== null) {
+    if (input.ownHardwareOnly) {
+      return { eligible: false, reason: "own_hardware_only" };
+    }
+    const share = input.share;
+    if (
+      !share?.canContribute ||
+      !share.granteeUserId ||
+      share.granteeBlocked === true ||
+      (input.poolId !== undefined && share.poolId !== undefined && share.poolId !== input.poolId)
+    ) {
+      return { eligible: false, reason: "contribution_revoked" };
+    }
+    if (input.modelOwnerUserId !== undefined && input.modelOwnerUserId !== share.granteeUserId) {
+      return { eligible: false, reason: "owner_mismatch" };
+    }
+    return { eligible: true, expectedOwnerUserId: share.granteeUserId };
+  }
+  if (input.modelOwnerUserId !== undefined && input.modelOwnerUserId !== input.poolOwnerUserId) {
+    return { eligible: false, reason: "owner_mismatch" };
+  }
+  return { eligible: true, expectedOwnerUserId: input.poolOwnerUserId };
+}

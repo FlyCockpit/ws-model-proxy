@@ -185,7 +185,12 @@ export function createMediaSignHandler(deps: MediaHandlerDeps = {}) {
     const requestedIds = [...new Set(parsed.ids)];
     const nowDate = new Date(now());
     const owned = await prisma.mediaAsset.findMany({
-      where: { id: { in: requestedIds }, userId: user.id, expiresAt: { gt: nowDate } },
+      where: {
+        id: { in: requestedIds },
+        userId: user.id,
+        state: "LIVE",
+        expiresAt: { gt: nowDate },
+      },
       select: { id: true },
     });
     const ownedIds = new Set(owned.map((a) => a.id));
@@ -240,9 +245,11 @@ export function createMediaGetHandler(deps: MediaHandlerDeps = {}) {
 
     const asset = await prisma.mediaAsset.findUnique({
       where: { id },
-      select: { mime: true, expiresAt: true },
+      select: { mime: true, expiresAt: true, state: true },
     });
-    if (!asset) return c.text("Not found", 404);
+    if (asset?.state !== "LIVE") {
+      return c.text("Not found", 404);
+    }
 
     // Lazy expiry: an expired asset is deleted on access, then 404s.
     const expiryCheckTime = new Date(now());

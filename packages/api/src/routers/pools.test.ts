@@ -554,6 +554,23 @@ describe("human-only pool settings (cloud spend and own hardware)", () => {
       expect(db.poolRouting.upsert).not.toHaveBeenCalled();
     });
 
+  it("invalidates pool routing when ownHardwareOnly changes (agy SM-01)", async () => {
+    const onPoolRoutingRulesChanged = vi.fn();
+    db.pool.findFirst
+      .mockResolvedValueOnce({ id: "pool-1" } as never)
+      .mockResolvedValue(
+        poolRow({ Routing: { ownHardwareOnly: true, policy: "LOAD_BALANCED" } }) as never,
+      );
+    const c = createRouterClient(poolsRouter, {
+      context: {
+        ...contextFor(CALLERS.person()),
+        services: { onPoolRoutingRulesChanged },
+      },
+    });
+    await c.routing.setOwnHardwareOnly({ poolId: "pool-1", enabled: true });
+    expect(onPoolRoutingRulesChanged).toHaveBeenCalledWith("pool-1");
+  });
+
   it("a person sets the cloud mode, audited, and gets :external", async () => {
     db.pool.findFirst.mockResolvedValueOnce({ id: "pool-1" } as never);
     db.pool.findFirst.mockResolvedValue(

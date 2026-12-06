@@ -1,4 +1,7 @@
-import { targetOpenCoolingDownWhere } from "@ws-model-proxy/api/lib/pool-routing";
+import {
+  localPoolMemberEligibility,
+  targetOpenCoolingDownWhere,
+} from "@ws-model-proxy/api/lib/pool-routing";
 import prisma, { type Prisma } from "@ws-model-proxy/db";
 import {
   acquireFences,
@@ -633,17 +636,28 @@ export class PostgresCapacityAdmissionStore implements CapacityAdmissionStore {
         });
         if (!member)
           throw new Error("Admission pool candidate is not a member of the requested pool.");
-        if (target.userId !== attempt.ownerId) {
-          // A contributed member: the target must belong to the share's grantee, who still
-          // may contribute and whose account is active.
-          const share = member.Share;
-          if (
-            !share?.canContribute ||
-            share.poolId !== attempt.poolId ||
-            share.granteeUserId !== target.userId ||
-            userCredentialAccessBlocked(share.Grantee, new Date())
-          )
-            throw new Error("The contribution is no longer authorized.");
+        const eligibility = localPoolMemberEligibility({
+          poolId: attempt.poolId,
+          poolOwnerUserId: attempt.ownerId,
+          ownHardwareOnly: routing.ownHardwareOnly === true,
+          memberShareId: member.shareId,
+          memberState: member.state,
+          share: member.Share
+            ? {
+                poolId: member.Share.poolId,
+                canContribute: member.Share.canContribute,
+                granteeUserId: member.Share.granteeUserId,
+                granteeBlocked: userCredentialAccessBlocked(member.Share.Grantee, new Date()),
+              }
+            : null,
+          modelOwnerUserId: target.userId,
+        });
+        if (!eligibility.eligible) {
+          throw new Error(
+            eligibility.reason === "own_hardware_only"
+              ? "The pool routes to the owner's own hardware only."
+              : "The contribution is no longer authorized.",
+          );
         }
         // The pool cap binds every member (scope POOL). A contributed member runs on its
         // contributor's hardware: BACKGROUND, keeps nothing, may borrow; it never outranks
@@ -692,15 +706,53 @@ export class PostgresCapacityAdmissionStore implements CapacityAdmissionStore {
   ): Promise<boolean> {
     const target = await tx.executionTarget.findUnique({
       where: { id: waiter.executionTargetId },
-      select: { instanceId: true, runtimeModelId: true },
+      select: { instanceId: true, runtimeModelId: true, userId: true },
     });
     if (target?.instanceId !== capacityId) return false;
     if (!waiter.poolMemberId) return true;
     const member = await tx.poolMember.findUnique({
       where: { id: waiter.poolMemberId },
-      select: { poolId: true, runtimeModelId: true },
+      select: {
+        poolId: true,
+        runtimeModelId: true,
+        shareId: true,
+        state: true,
+        Pool: {
+          select: {
+            userId: true,
+            Routing: { select: { ownHardwareOnly: true } },
+          },
+        },
+        Share: {
+          select: {
+            poolId: true,
+            canContribute: true,
+            granteeUserId: true,
+            Grantee: {
+              select: { banned: true, banExpires: true, deletionRequestedAt: true },
+            },
+          },
+        },
+      },
     });
-    return member?.poolId === waiter.poolId && member.runtimeModelId === target.runtimeModelId;
+    if (member?.poolId !== waiter.poolId || member.runtimeModelId !== target.runtimeModelId)
+      return false;
+    return localPoolMemberEligibility({
+      poolId: member.poolId,
+      poolOwnerUserId: member.Pool.userId,
+      ownHardwareOnly: member.Pool.Routing?.ownHardwareOnly === true,
+      memberShareId: member.shareId,
+      memberState: member.state,
+      share: member.Share
+        ? {
+            poolId: member.Share.poolId,
+            canContribute: member.Share.canContribute,
+            granteeUserId: member.Share.granteeUserId,
+            granteeBlocked: userCredentialAccessBlocked(member.Share.Grantee, new Date()),
+          }
+        : null,
+      modelOwnerUserId: target.userId,
+    }).eligible;
   }
 
   /**
@@ -867,6 +919,10 @@ export class PostgresCapacityAdmissionStore implements CapacityAdmissionStore {
                     Grantee: userAccessBlockedWhere(now),
                   },
                 },
+              },
+              {
+                shareId: { not: null },
+                Pool: { Routing: { is: { ownHardwareOnly: true } } },
               },
             ],
           },

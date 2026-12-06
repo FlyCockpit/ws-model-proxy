@@ -48,6 +48,7 @@ type RelayPort = {
   } | null;
   requestTrustLower(nodeId: string): Promise<void>;
   closeSessionsForNodes(nodeIds: readonly string[]): Promise<void>;
+  closeSessionsForRevokedCredentials?(revoked: { ids: readonly string[] }): Promise<void>;
 };
 
 type PendingSecret = {
@@ -167,6 +168,9 @@ export function createNodeRelayServices(
     },
     disconnect: async (nodeId) => {
       await relay.closeSessionsForNodes([nodeId]);
+    },
+    disconnectCredentials: async (credentialIds) => {
+      await relay.closeSessionsForRevokedCredentials?.({ ids: credentialIds });
     },
   };
 

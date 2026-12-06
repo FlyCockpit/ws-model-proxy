@@ -1,4 +1,11 @@
-import { createFileRoute, notFound, redirect } from "@tanstack/react-router";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { createFileRoute, notFound, redirect, useRouter } from "@tanstack/react-router";
+import { useTranslation } from "react-i18next";
+import {
+  isForbiddenError,
+  TwoFactorSetupRequired,
+} from "@/components/auth/two-factor-setup-required";
+import { InlineRetry } from "@/components/inline-retry";
 import { McpConsentPage } from "@/components/mcp/mcp-consent-page";
 import { McpPageSkeleton } from "@/components/mcp/mcp-page-skeleton";
 import { mcpPageHref } from "@/lib/mcp-oauth-search";
@@ -6,6 +13,7 @@ import { resolveRouteSession } from "@/lib/route-session";
 import { decideMcpConsentRouteAccess } from "@/lib/route-session-access";
 import { getMcpWebAvailability } from "@/server/mcp-availability";
 import { getRawRequestSearch } from "@/server/raw-request-search";
+import { orpc } from "@/utils/orpc";
 
 /**
  * MCP OAuth consent page (Phase 6) — `packages/auth/src/mcp-config.ts`
@@ -46,12 +54,51 @@ export const Route = createFileRoute("/$lang/mcp-consent")({
         reloadDocument: true,
       });
     }
+    return { session: decision.session };
   },
   pendingComponent: McpPageSkeleton,
   component: ConsentRouteComponent,
 });
 
 function ConsentRouteComponent() {
+  const { session } = Route.useRouteContext();
   const search = Route.useSearch() as Record<string, unknown>;
+  const router = useRouter();
+  const queryClient = useQueryClient();
+  const { t } = useTranslation(["dashboard"]);
+  const has2FA = session.user.twoFactorEnabled === true;
+  const probe = useQuery({
+    ...orpc.settings.get.queryOptions(),
+    enabled: !has2FA,
+    retry: false,
+    meta: { skipGlobalErrorToast: true },
+  });
+
+  if (!has2FA) {
+    if (probe.isPending) return <McpPageSkeleton />;
+    if (probe.isError) {
+      if (isForbiddenError(probe.error)) {
+        return (
+          <TwoFactorSetupRequired
+            logPrefix="mcp-consent.twoFactor"
+            onVerified={() => {
+              void queryClient.invalidateQueries();
+              void router.invalidate();
+            }}
+          />
+        );
+      }
+      return (
+        <div className="container mx-auto max-w-4xl px-4">
+          <InlineRetry
+            className="py-12"
+            message={t("dashboard:appSettingsLoadFailed")}
+            onRetry={() => probe.refetch()}
+          />
+        </div>
+      );
+    }
+  }
+
   return <McpConsentPage search={search} />;
 }

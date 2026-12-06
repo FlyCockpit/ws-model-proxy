@@ -1,4 +1,5 @@
 import defaultPrisma from "@ws-model-proxy/db";
+import { claimAndDeleteMediaForAdmin } from "./lifecycle.js";
 import type { MediaStore } from "./store.js";
 
 type MediaPrisma = Pick<typeof defaultPrisma, "mediaAsset">;
@@ -28,7 +29,9 @@ export async function getMediaStats({
 } = {}): Promise<MediaStats> {
   const [aggregate, expiredCount] = await Promise.all([
     prisma.mediaAsset.aggregate({ _count: { _all: true }, _sum: { sizeBytes: true } }),
-    prisma.mediaAsset.count({ where: { expiresAt: { lte: now } } }),
+    prisma.mediaAsset.count({
+      where: { OR: [{ state: "DELETING" }, { expiresAt: { lte: now } }] },
+    }),
   ]);
 
   return {
@@ -46,7 +49,8 @@ export interface DeleteAllResult {
 }
 
 /**
- * Delete EVERY media asset — bytes first, then metadata rows — in batches.
+ * Delete EVERY media asset — transition each row to `DELETING`, delete bytes,
+ * then remove the `DELETING` row — in batches.
  * Danger-zone reset for reclaiming disk. Returns counts only (rows + bytes) so
  * the caller can audit-log without ever touching content or filenames.
  */
@@ -71,8 +75,7 @@ export async function deleteAllMedia({
 
     for (const { id, sizeBytes } of batch) {
       try {
-        await store.delete(id);
-        const { count } = await prisma.mediaAsset.deleteMany({ where: { id } });
+        const count = await claimAndDeleteMediaForAdmin({ id, prisma, store });
         removed += count;
         bytes += count * sizeBytes;
       } catch {

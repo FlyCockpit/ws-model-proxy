@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Readable } from "node:stream";
 import defaultPrisma from "@ws-model-proxy/db";
+import { publishMediaAsset, renewLiveMedia } from "./lifecycle.js";
 import { MediaTypeNotAllowedError, sniffMediaMime } from "./sniff.js";
 import type { MediaStore } from "./store.js";
 
@@ -78,19 +79,21 @@ export async function uploadMedia({
     const expiresAt = new Date(currentTime.getTime() + ttlHours * 60 * 60 * 1000);
 
     const existing = await prisma.mediaAsset.findFirst({
-      where: { userId, sha256: staged.sha256, expiresAt: { gt: currentTime } },
+      where: { userId, sha256: staged.sha256, state: "LIVE", expiresAt: { gt: currentTime } },
       orderBy: { createdAt: "desc" },
       select: { id: true, mime: true, sizeBytes: true, createdAt: true },
     });
 
     if (existing) {
-      // A concurrent expiry deletion may have claimed the candidate since lookup.
-      // Only discard the staged copy after securing a still-live row.
-      const refreshed = await prisma.mediaAsset.updateMany({
-        where: { id: existing.id, expiresAt: { gt: currentTime } },
-        data: { expiresAt },
+      // A concurrent expiry or admin deletion may have claimed the candidate since lookup.
+      // Only discard the staged copy after securing a still-LIVE, unexpired row.
+      const renewed = await renewLiveMedia({
+        id: existing.id,
+        expiresAt,
+        now: currentTime,
+        prisma,
       });
-      if (refreshed.count > 0) {
+      if (renewed) {
         return {
           id: existing.id,
           expiresAt,
@@ -104,14 +107,11 @@ export async function uploadMedia({
 
     // Per-user storage quota. Checked as late as sensible — the real size is known
     // now (post-staging) and a dedup hit already returned above, so a reused
-    // upload never counts. Sum the user's UNEXPIRED bytes; reject and discard the
-    // staged temp if this new upload would push them over. The check is not
-    // serialized against concurrent uploads: N racing uploads can each pass and
-    // overshoot the quota by up to (N-1) x MEDIA_MAX_UPLOAD_BYTES. Accepted — a
-    // soft quota without row locking; TTL expiry reclaims the overshoot.
+    // upload never counts. Sum the user's UNEXPIRED live bytes; reject and discard the
+    // staged temp if this new upload would push them over.
     if (typeof maxBytesPerUser === "number" && maxBytesPerUser > 0) {
       const agg = await prisma.mediaAsset.aggregate({
-        where: { userId, expiresAt: { gt: currentTime } },
+        where: { userId, state: "LIVE", expiresAt: { gt: currentTime } },
         _sum: { sizeBytes: true },
       });
       const existingBytes = agg._sum.sizeBytes ?? 0;
@@ -120,28 +120,17 @@ export async function uploadMedia({
       }
     }
 
-    // Commit bytes to their final path BEFORE writing the metadata row. The id is
-    // generated here (not by the DB default) so we can name the object first. This
-    // ordering guarantees a MediaAsset row never exists without its bytes: a
-    // concurrent admin delete-all snapshots rows and deletes their files, so if it
-    // races an in-flight upload it simply misses the not-yet-created row (row and
-    // file both land afterward and GET works) instead of leaving a committed
-    // object file that no row references and nothing ever reclaims.
     const id = randomUUID();
-    await staged.commit(id);
-
-    let asset: { id: string; createdAt: Date };
-    try {
-      asset = await prisma.mediaAsset.create({
-        data: { id, userId, mime, sizeBytes: staged.sizeBytes, sha256: staged.sha256, expiresAt },
-        select: { id: true, createdAt: true },
-      });
-    } catch (err) {
-      // The bytes are already committed but no row will point at them — best-effort
-      // remove the object so it can't linger unreferenced.
-      await store.delete(id).catch(() => {});
-      throw err;
-    }
+    const asset = await publishMediaAsset({
+      id,
+      userId,
+      mime,
+      staged,
+      expiresAt,
+      now: currentTime,
+      prisma,
+      store,
+    });
 
     return {
       id: asset.id,

@@ -271,17 +271,52 @@ function generationFence(generation: number | null): number | null {
   return generation !== null && Number.isInteger(generation) && generation >= 1 ? generation : null;
 }
 
-/** Refreshes the heartbeat while the node row still describes this connection. */
+export type NodeHeartbeatResult =
+  | "ok"
+  | "stale_generation"
+  | "credential_revoked"
+  | "owner_blocked";
+
+export type NodeStateWriteResult =
+  | { status: "applied"; trustLowerPending: boolean }
+  | { status: "stale" };
+
+export type SessionAuthorityProbe = {
+  nodeId: string;
+  credentialId: string;
+  connectionGeneration: number | null;
+};
+
+export type SessionAuthorityLoss = "credential_revoked" | "owner_blocked" | "stale_generation";
+
+/** Refreshes the heartbeat while the credential, owner and node generation are still authoritative. */
 export async function writeNodeHeartbeat(
   nodeId: string,
   generation: number | null,
   now: Date,
   /** An update-only session's protocol: its heartbeat re-stamps the durable update-only marker. */
   updateOnlyProtocolVersion: string | null = null,
-): Promise<void> {
+  credentialId?: string,
+): Promise<NodeHeartbeatResult> {
   const fence = generationFence(generation);
-  if (fence === null) return;
-  await prisma.node.updateMany({
+  if (fence === null) return "stale_generation";
+  if (credentialId !== undefined) {
+    const credential = await prisma.nodeCredential.findUnique({
+      where: { id: credentialId },
+      select: {
+        revokedAt: true,
+        Node: { select: { id: true } },
+        User: { select: { banned: true, banExpires: true, deletionRequestedAt: true } },
+      },
+    });
+    if (!credential || credential.revokedAt !== null || credential.Node.id !== nodeId) {
+      return "credential_revoked";
+    }
+    if (userCredentialAccessBlocked(credential.User, now)) {
+      return "owner_blocked";
+    }
+  }
+  const updated = await prisma.node.updateMany({
     where: { id: nodeId, connectionGeneration: fence, connection: "ONLINE" },
     // A refused hello may have overwritten the marker while this session's writes were stale;
     // the live session (fenced by its generation) restores it, as its registration wrote it.
@@ -295,11 +330,74 @@ export async function writeNodeHeartbeat(
             rejectedAt: null,
           },
   });
+  return updated.count === 1 ? "ok" : "stale_generation";
+}
+
+/**
+ * Batch-checks active relay sessions against durable credential, owner and connection-generation
+ * authority so cross-replica revocations, owner bans/deletions and superseded generations close
+ * even when no heartbeat or NOTIFY arrives.
+ */
+export async function checkSessionsAuthority(
+  probes: readonly SessionAuthorityProbe[],
+  now: Date,
+): Promise<Array<{ index: number; loss: SessionAuthorityLoss }>> {
+  if (probes.length === 0) return [];
+  const credentialIds = [...new Set(probes.map((probe) => probe.credentialId))];
+  const nodeIds = [
+    ...new Set(
+      probes.filter((probe) => probe.connectionGeneration !== null).map((probe) => probe.nodeId),
+    ),
+  ];
+  const [credentials, nodes] = await Promise.all([
+    prisma.nodeCredential.findMany({
+      where: { id: { in: credentialIds } },
+      select: {
+        id: true,
+        nodeId: true,
+        revokedAt: true,
+        User: { select: { banned: true, banExpires: true, deletionRequestedAt: true } },
+      },
+    }),
+    nodeIds.length > 0
+      ? prisma.node.findMany({
+          where: { id: { in: nodeIds } },
+          select: { id: true, connection: true, connectionGeneration: true },
+        })
+      : Promise.resolve([]),
+  ]);
+  const credentialById = new Map(credentials.map((row) => [row.id, row]));
+  const nodeById = new Map(nodes.map((row) => [row.id, row]));
+  const losses: Array<{ index: number; loss: SessionAuthorityLoss }> = [];
+  for (let index = 0; index < probes.length; index++) {
+    const probe = probes[index];
+    if (!probe) continue;
+    const credential = credentialById.get(probe.credentialId);
+    if (!credential || credential.revokedAt !== null || credential.nodeId !== probe.nodeId) {
+      losses.push({ index, loss: "credential_revoked" });
+      continue;
+    }
+    if (userCredentialAccessBlocked(credential.User, now)) {
+      losses.push({ index, loss: "owner_blocked" });
+      continue;
+    }
+    if (probe.connectionGeneration !== null) {
+      const node = nodeById.get(probe.nodeId);
+      if (
+        node?.connection !== "ONLINE" ||
+        node.connectionGeneration !== probe.connectionGeneration
+      ) {
+        losses.push({ index, loss: "stale_generation" });
+      }
+    }
+  }
+  return losses;
 }
 
 /**
  * `node.state`: the node's trust and features changed (a `wsmp trust` change, a lowering it
- * applied, hot reload). Returns whether a pending lowering is still unconfirmed.
+ * applied, hot reload). Returns explicit `"applied"` only when exactly one row at this
+ * connection generation was updated, or `"stale"` when the session lost generation authority.
  */
 export async function writeNodeState(input: {
   nodeId: string;
@@ -308,21 +406,21 @@ export async function writeNodeState(input: {
   features: NodeFeatures;
   now: Date;
   updateOnly?: boolean;
-}): Promise<{ trustLowerPending: boolean } | null> {
+}): Promise<NodeStateWriteResult> {
   const fence = generationFence(input.generation);
-  if (fence === null) return null;
+  if (fence === null) return { status: "stale" };
   const read = await prisma.node.findUnique({
     where: { id: input.nodeId },
     select: { userId: true, trust: true, trustLowerRequestedAt: true, connectionGeneration: true },
   });
-  if (!read || read.connectionGeneration !== fence) return null;
+  if (!read || read.connectionGeneration !== fence) return { status: "stale" };
   const reportedTrust = trustToDb(input.trust);
   // `unchanged`: written only while the trust columns are still as read (no fence taken).
   const write = async (
     tx: Tx,
     node: { trust: NodeTrustColumn; trustLowerRequestedAt: Date | null },
     unchanged: boolean,
-  ) => {
+  ): Promise<NodeStateWriteResult | null> => {
     const lowerPending = node.trustLowerRequestedAt !== null;
     const written = await tx.node.updateMany({
       where: {
@@ -351,19 +449,21 @@ export async function writeNodeState(input: {
         featuresAt: input.now,
       },
     });
-    return written.count === 0 && unchanged
-      ? null
-      : { trustLowerPending: lowerPending && reportedTrust === "FULL" };
+    if (written.count === 1) {
+      return { status: "applied", trustLowerPending: lowerPending && reportedTrust === "FULL" };
+    }
+    return unchanged ? null : { status: "stale" };
   };
   if (input.updateOnly) {
     return runCapacityOrderedTransaction(prisma, async (tx) => {
       const node = await trustChangeFence(tx, read.userId, input.nodeId);
-      if (!node) return null;
+      if (!node) return { status: "stale" };
       const locked = await tx.node.updateMany({
         where: { id: input.nodeId, connectionGeneration: fence, connection: "ONLINE" },
         data: { connectionGeneration: fence },
       });
-      return locked.count === 1 ? write(tx, node, false) : null;
+      if (locked.count !== 1) return { status: "stale" };
+      return (await write(tx, node, false)) ?? { status: "stale" };
     });
   }
   // Unchanged as read and still so when written: no fence. Otherwise (it changed, or a change
@@ -372,7 +472,8 @@ export async function writeNodeState(input: {
   if (fast) return fast;
   return runCapacityOrderedTransaction(prisma, async (tx) => {
     const node = await trustChangeFence(tx, read.userId, input.nodeId);
-    return node ? write(tx, node, false) : null;
+    if (!node) return { status: "stale" };
+    return (await write(tx, node, false)) ?? { status: "stale" };
   });
 }
 

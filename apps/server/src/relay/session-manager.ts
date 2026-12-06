@@ -132,11 +132,13 @@ import {
   type TerminalSealedMetadata,
 } from "./protocol.js";
 import {
+  checkSessionsAuthority,
   RelayRegistrationError,
   readNodeTrust,
   recordNodeIdentityRefusal,
   recordRejectedNodeHello,
   registerNodeHello,
+  type SessionAuthorityLoss,
   writeNodeHeartbeat,
   writeNodeState,
   writeNodeTelemetry,
@@ -1329,11 +1331,20 @@ export class RelaySessionManager {
   }
 
   private async applyTrust(nodeId: string, notifyRaised: boolean): Promise<void> {
+    // Capture the session BEFORE reading the database so a reconnect that installs a
+    // newer generation while `readNodeTrust` is in flight can never be closed by this
+    // older read's stale generation snapshot.
+    const session = this.sessionsByNodeId.get(nodeId);
+    if (!session || !this.isCurrent(session)) return;
     const lowerings = this.trustLowerings.get(nodeId) ?? 0;
     const row = await readNodeTrust(nodeId);
-    const session = this.sessionsByNodeId.get(nodeId);
-    if (!session || !row || !this.isCurrent(session)) return;
-    if (liveNode(session.phase)?.connectionGeneration !== row.connectionGeneration) return;
+    if (this.sessionsByNodeId.get(nodeId) !== session || !this.isCurrent(session)) return;
+    const live = liveNode(session.phase);
+    if (!live) return;
+    if (!row || live.connectionGeneration !== row.connectionGeneration) {
+      await this.closeLostAuthoritySession(session, "stale_generation", new Date());
+      return;
+    }
     const lowerPending = row.trustLowerRequestedAt !== null;
     const loweredMeanwhile = (this.trustLowerings.get(nodeId) ?? 0) !== lowerings;
     const next: NodeTrustWire =
@@ -1627,15 +1638,24 @@ export class RelaySessionManager {
           receivedAt: now.toISOString(),
         });
         // Answer before database work so a stalled write cannot trip the node's peer timeout.
-        // Same durable fence as the disconnect: only THIS session's connection is updated.
-        await writeNodeHeartbeat(
-          node.nodeId,
-          node.connectionGeneration,
-          now,
-          node.relayAccess === "update_only" ? node.protocolVersion : null,
-        ).catch((error: unknown) =>
-          console.error("[relay] heartbeat write failed", errorName(error)),
-        );
+        // Same durable fence as the disconnect: only THIS session's connection is updated, and
+        // revoked credentials, blocked owners, or superseded generations tear down immediately.
+        let outcome: Awaited<ReturnType<typeof writeNodeHeartbeat>> | null = null;
+        try {
+          outcome = await writeNodeHeartbeat(
+            node.nodeId,
+            node.connectionGeneration,
+            now,
+            node.relayAccess === "update_only" ? node.protocolVersion : null,
+            session.identity.credentialId,
+          );
+        } catch (error) {
+          console.error("[relay] heartbeat write failed", errorName(error));
+        }
+        if (outcome && outcome !== "ok") {
+          await this.closeLostAuthoritySession(session, outcome, now);
+          return;
+        }
         // Reconcile with what is stored: a lowering another server process committed reaches
         // this session within a heartbeat.
         if (readyNode(session.phase)) void this.syncTrust(node.nodeId);
@@ -2073,24 +2093,29 @@ export class RelaySessionManager {
     const node = liveNode(session.phase);
     if (!node) return;
     const nodeId = node.nodeId;
-    let written = false;
+    let result: Awaited<ReturnType<typeof writeNodeState>> | null = null;
     try {
-      written = !!(await writeNodeState({
+      result = await writeNodeState({
         nodeId,
         generation: node.connectionGeneration,
         trust: message.trust.value,
         features: message.features,
         updateOnly: node.relayAccess === "update_only",
         now,
-      }));
+      });
     } catch (error) {
       console.error("[relay] node state write failed", errorName(error));
     }
+    if (result?.status === "stale") {
+      await this.closeLostAuthoritySession(session, "stale_generation", now);
+      return;
+    }
+    const written = result?.status === "applied";
     // The stored trust and features changed (the node's view shows both).
     if (written) publishNodeEvent({ type: "node.trust", userId: session.identity.userId, nodeId });
     if (!this.isCurrent(session)) return;
     node.features = message.features;
-    // Fail closed: what was not written (or not for this connection) raises nothing.
+    // Fail closed: what was not written (transient DB error) raises nothing.
     session.reportedTrust = written ? message.trust.value : "relay";
     if (!written && session.trust !== "relay") {
       session.trust = "relay";
@@ -2099,6 +2124,56 @@ export class RelaySessionManager {
       publishNodeEvent({ type: "node.trust", userId: session.identity.userId, nodeId });
     }
     await this.syncTrust(nodeId);
+  }
+
+  /**
+   * Single fail-closed session transition when durable authority is lost (credential revoked,
+   * owner banned/deleted, or connection generation superseded by another replica).
+   */
+  private async closeLostAuthoritySession(
+    session: SessionState,
+    loss: SessionAuthorityLoss,
+    now: Date,
+  ): Promise<void> {
+    if (!this.sessionsBySocket.has(session.socket)) return;
+    session.reportedTrust = "relay";
+    if (session.trust !== "relay") {
+      session.trust = "relay";
+      this.reconcileTrust(session);
+      this.notifyTerminalListChanged(session.identity.userId);
+      publishNodeEvent({
+        type: "node.trust",
+        userId: session.identity.userId,
+        nodeId: session.identity.nodeId,
+      });
+    }
+    this.teardownInteractiveWork(session);
+    if (session.socket.readyState === WS_READY_STATE_OPEN) {
+      if (loss === "stale_generation") {
+        session.socket.close(1001, "superseded");
+      } else {
+        try {
+          this.sendControl(
+            session,
+            protocolErrorMessage({ code: "access_denied", message: "access_denied" }),
+          );
+        } catch {
+          // Closed below either way.
+        }
+        session.socket.close(1008, "access_denied");
+      }
+    }
+    const write = this.detachSession(session.socket, {
+      now,
+      failureClass: "WEBSOCKET_DISCONNECTED",
+    });
+    if (write) {
+      try {
+        await write();
+      } catch (error) {
+        console.error("[relay] lost-authority disconnect write failed", errorName(error));
+      }
+    }
   }
 
   /** Ends whatever the node's current trust and features no longer allow. */
@@ -2493,6 +2568,27 @@ export class RelaySessionManager {
     for (const result of results) {
       if (result.status === "rejected")
         console.error("[relay] stale session disconnect failed", errorName(result.reason));
+    }
+    const activeSessions = [...this.sessionsBySocket.values()].filter(
+      (session) => liveNode(session.phase) !== null,
+    );
+    if (activeSessions.length === 0) return;
+    try {
+      const losses = await checkSessionsAuthority(
+        activeSessions.map((session) => ({
+          nodeId: session.identity.nodeId,
+          credentialId: session.identity.credentialId,
+          connectionGeneration: liveNode(session.phase)?.connectionGeneration ?? null,
+        })),
+        now,
+      );
+      for (const { index, loss } of losses) {
+        const session = activeSessions[index];
+        if (!session) continue;
+        await this.closeLostAuthoritySession(session, loss, now);
+      }
+    } catch (error) {
+      console.error("[relay] session authority recheck failed", errorName(error));
     }
   }
 

@@ -266,36 +266,40 @@ enum NodeCommandState {
 /// records the outcome when it ends. Kept 30 days.
 model NodeCommand {
   /// The relay commandId (16 random bytes, base64url).
-  id           String           @id
-  createdAt    DateTime         @default(now())
-  updatedAt    DateTime         @default(now()) @updatedAt
-  userId       String
-  nodeId       String
-  actor        Actor
-  agentTokenId String?
+  id                String           @id
+  createdAt         DateTime         @default(now())
+  updatedAt         DateTime         @default(now()) @updatedAt
+  userId            String
+  nodeId            String
+  actor             Actor
+  agentTokenId      String?
   /// The agent's OAuth grant (`McpGrant.id`) when an OAuth client acted; `agentTokenId` when an
   /// agent token did. At most one is set (plain ids, like the audit).
-  mcpGrantId   String?
+  mcpGrantId        String?
   /// `hmac-sha256:<hex> <program>` (never the command text).
-  subject      String
-  state        NodeCommandState @default(RUNNING)
-  exitCode     Int?
-  signal       String?
-  startedAt    DateTime
+  subject           String
+  state             NodeCommandState @default(RUNNING)
+  exitCode          Int?
+  signal            String?
+  startedAt         DateTime
   /// startedAt + min(timeoutMs, Node.commandMaxMs).
-  endsBy       DateTime
-  finishedAt   DateTime?
+  endsBy            DateTime
+  finishedAt        DateTime?
   /// How the node ran it (`exec.started`'s `ranWith`), set once when it started: `shell` or
   /// `direct` (an argv started as a program). Null when the node did not say (a wsmp before
   /// it). A string the hardening checks, not an enum: the node's values, like `signal`.
-  ranMode      String?
+  ranMode           String?
   /// The shell that read it (`sh`, `pwsh`, `powershell`, `cmd`); null for a program started
   /// directly, or when `ranMode` is null.
-  ranShell     String?
+  ranShell          String?
+  /// Durable cancel intent across disconnects and server restarts (`exec.cancel` resent on
+  /// reconnect until the node reports a terminal status).
+  cancelRequestedAt DateTime?
 
   Node Node @relation(fields: [nodeId, userId], references: [id, userId], onDelete: Cascade, onUpdate: Cascade)
 
   @@index([nodeId, state])
+  @@index([nodeId, cancelRequestedAt])
   @@index([userId, createdAt])
   @@index([state, endsBy])
   @@map("node_command")
@@ -364,6 +368,8 @@ model NodeAgentUpdateBatch {
   position        Int                       @default(0)
   currentNodeId   String?
   currentUpdateId String?
+  /// Monotonic cursor revision for compare-and-swap batch transitions.
+  revision        Int                       @default(0)
   /// Nodes passed over when their turn came (offline, lowered trust, policy off ...).
   skippedNodeIds  String[]                  @default([])
   /// The wsmp version the run installs, pinned when it starts: the canary validated this

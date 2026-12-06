@@ -81,8 +81,18 @@ const { observeNodeMetricsRollup } = await import("./node-metrics-rollup.js");
 const db = prisma as unknown as {
   $transaction: MockInstance;
   $queryRaw: MockInstance;
-  nodeCredential: { findUnique: MockInstance; update: MockInstance; updateMany: MockInstance };
-  node: { update: MockInstance; updateMany: MockInstance; findUnique: MockInstance };
+  nodeCredential: {
+    findUnique: MockInstance;
+    findMany: MockInstance;
+    update: MockInstance;
+    updateMany: MockInstance;
+  };
+  node: {
+    update: MockInstance;
+    updateMany: MockInstance;
+    findUnique: MockInstance;
+    findMany: MockInstance;
+  };
   runtimeInstance: { findMany: MockInstance; findFirst: MockInstance };
   executionTarget: { findMany: MockInstance };
 };
@@ -288,6 +298,14 @@ describe("RelaySessionManager (relay 4.0)", () => {
       callback(db),
     );
     db.nodeCredential.findUnique.mockResolvedValue(credentialRow());
+    db.nodeCredential.findMany.mockResolvedValue([
+      {
+        id: identity.credentialId,
+        nodeId: identity.nodeId,
+        revokedAt: null,
+        User: { banned: false, banExpires: null, deletionRequestedAt: null },
+      },
+    ]);
     db.nodeCredential.update.mockResolvedValue({});
     stored = storedNodes("user-1");
     db.node.update.mockImplementation(async (args: Parameters<typeof stored.update>[0]) => {
@@ -298,6 +316,10 @@ describe("RelaySessionManager (relay 4.0)", () => {
     db.node.update.mockClear();
     db.node.updateMany.mockImplementation(stored.updateMany);
     db.node.findUnique.mockImplementation(stored.findUnique);
+    db.node.findMany.mockImplementation(async (args?: { where?: { id?: { in?: string[] } } }) => {
+      const ids = args?.where?.id?.in ?? [...stored.rows.keys()];
+      return ids.map((id) => stored.rows.get(id)).filter(Boolean);
+    });
     db.runtimeInstance.findMany.mockResolvedValue([]);
     db.runtimeInstance.findFirst.mockResolvedValue(null);
     db.executionTarget.findMany.mockResolvedValue([]);
@@ -3528,6 +3550,137 @@ describe("RelaySessionManager (relay 4.0)", () => {
       } finally {
         vi.useRealTimers();
       }
+    });
+    it("tears down a superseded session fail-closed when node.state loses generation authority (agy SM-07)", async () => {
+      const socket = await connect({ trust: "full" });
+      expect(manager.getLiveNodeState("node-1")?.trust).toBe("full");
+
+      // Simulate another replica registering generation G+1 between read and write.
+      const originalUpdateMany = db.node.updateMany.getMockImplementation();
+      db.node.updateMany.mockImplementation(async () => ({ count: 0 }));
+      try {
+        await manager.handleTextFrame(
+          socket,
+          JSON.stringify({
+            type: "node.state",
+            trust: { value: "full", frozen: false },
+            features: STATE_FEATURES,
+          }),
+        );
+      } finally {
+        if (originalUpdateMany) db.node.updateMany.mockImplementation(originalUpdateMany);
+      }
+
+      expect(socket.closes).toContainEqual({ code: 1001, reason: "superseded" });
+      expect(manager.getLiveNodeState("node-1")).toBeNull();
+    });
+
+    it("closes a live session on heartbeat when its credential was revoked on another replica (agy SM-08)", async () => {
+      const socket = await connect({ trust: "full" });
+      expect(manager.getLiveNodeState("node-1")?.trust).toBe("full");
+
+      db.nodeCredential.findUnique.mockResolvedValueOnce(
+        credentialRow({ revokedAt: new Date("2026-12-06T00:00:00Z") }),
+      );
+      await manager.handleTextFrame(socket, heartbeat());
+
+      expect(socket.last("protocol.error")).toMatchObject({ code: "access_denied" });
+      expect(socket.closes).toContainEqual({ code: 1008, reason: "access_denied" });
+      expect(manager.getLiveNodeState("node-1")).toBeNull();
+    });
+
+    it("closes a live session during checkStaleSessions when cross-replica revocation occurred (agy SM-08)", async () => {
+      const socket = await connect({ trust: "full" });
+      expect(manager.getLiveNodeState("node-1")?.trust).toBe("full");
+
+      db.nodeCredential.findMany.mockResolvedValueOnce([
+        {
+          id: identity.credentialId,
+          nodeId: identity.nodeId,
+          revokedAt: new Date("2026-12-06T00:00:00Z"),
+          User: { banned: false, banExpires: null, deletionRequestedAt: null },
+        },
+      ]);
+      await manager.checkStaleSessions(new Date());
+
+      expect(socket.last("protocol.error")).toMatchObject({ code: "access_denied" });
+      expect(socket.closes).toContainEqual({ code: 1008, reason: "access_denied" });
+      expect(manager.getLiveNodeState("node-1")).toBeNull();
+    });
+
+    it("does not close a replacement session when an earlier syncTrust read returns a stale generation", async () => {
+      const firstSocket = await connect({ trust: "full" });
+      expect(manager.getLiveNodeState("node-1")?.trust).toBe("full");
+
+      // Pause the trust read for the first session while a replacement session installs.
+      let releaseFirstRead!: (row: {
+        trust: "FULL";
+        trustLowerRequestedAt: null;
+        connectionGeneration: number;
+      }) => void;
+      const firstReadPending = new Promise<{
+        trust: "FULL";
+        trustLowerRequestedAt: null;
+        connectionGeneration: number;
+      }>((resolve) => {
+        releaseFirstRead = resolve;
+      });
+      const origFindUnique = db.node.findUnique.getMockImplementation();
+      let intercepted = false;
+      db.node.findUnique.mockImplementation(((args: unknown) => {
+        const select = (args as { select?: Record<string, unknown> })?.select;
+        if (!intercepted && select && "trustLowerRequestedAt" in select) {
+          intercepted = true;
+          return firstReadPending;
+        }
+        return origFindUnique ? origFindUnique(args as never) : null;
+      }) as never);
+
+      try {
+        const pendingSync = manager.requestTrustLower("node-1");
+        // Start replacement connection concurrently (its hello awaits syncTrust queued behind
+        // pendingSync, so it installs the new session and then waits for pendingSync).
+        const secondConnect = connect({ trust: "full" });
+        // Wait for the replacement session to supersede firstSocket before releasing the stale read.
+        for (let i = 0; i < 50 && firstSocket.closes.length === 0; i += 1) {
+          await new Promise((resolve) => setTimeout(resolve, 1));
+        }
+        expect(firstSocket.closes.length).toBeGreaterThan(0);
+
+        // Release the stale generation-1 read for the first session.
+        releaseFirstRead({
+          trust: "FULL",
+          trustLowerRequestedAt: null,
+          connectionGeneration: 1,
+        });
+        await pendingSync;
+        const secondSocket = await secondConnect;
+
+        // Replacement session MUST remain live and unclosed!
+        expect(secondSocket.closes).toEqual([]);
+        expect(manager.getLiveNodeState("node-1")).not.toBeNull();
+      } finally {
+        if (origFindUnique) db.node.findUnique.mockImplementation(origFindUnique);
+      }
+    });
+
+    it("closes the live session when syncNodeTrust sees the node row was deleted", async () => {
+      const socket = await connect({ trust: "full" });
+      const origFindUnique = db.node.findUnique.getMockImplementation();
+      db.node.findUnique.mockImplementation(((args: unknown) => {
+        const select = (args as { select?: Record<string, unknown> })?.select;
+        if (select && "trustLowerRequestedAt" in select) {
+          return Promise.resolve(null);
+        }
+        return origFindUnique ? origFindUnique(args as never) : null;
+      }) as never);
+      try {
+        await manager.requestTrustLower("node-1");
+      } finally {
+        if (origFindUnique) db.node.findUnique.mockImplementation(origFindUnique);
+      }
+      expect(socket.closes).toContainEqual({ code: 1001, reason: "superseded" });
+      expect(manager.getLiveNodeState("node-1")).toBeNull();
     });
   });
 });

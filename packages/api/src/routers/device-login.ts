@@ -123,6 +123,10 @@ export const deviceLoginRouter = {
           if (error.status === "BAD_REQUEST")
             throw new ORPCError("BAD_REQUEST", { message: "Invalid model access." });
           if (error.status === "UNAUTHORIZED") throw new ORPCError("UNAUTHORIZED");
+          if (error.status === "FORBIDDEN")
+            throw new ORPCError("FORBIDDEN", {
+              message: "Two-factor authentication setup is required.",
+            });
         }
         throw error;
       }

@@ -1638,6 +1638,7 @@ async function attachmentLimitResponse({
     where: {
       id: { in: [...mediaIds] },
       userId: requesterUserId,
+      state: "LIVE",
       expiresAt: { gt: new Date() },
     },
     select: { id: true, sizeBytes: true },

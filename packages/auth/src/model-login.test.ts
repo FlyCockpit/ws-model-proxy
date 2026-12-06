@@ -1378,4 +1378,55 @@ describe("model login through the installed OAuth provider", () => {
       error: "invalid_grant",
     });
   });
+
+  it("enforces global force2fa on Model OAuth consent and token refresh/use (agy SM-02)", async () => {
+    const { invalidateForceTwoFactorPolicyCache } = await import("./force-two-factor-policy");
+    const f = await fixture();
+    // Turn on global force2fa while user has twoFactorEnabled = false.
+    state.force2fa = true;
+    invalidateForceTwoFactorPolicyCache();
+
+    const initial = await f.authorize();
+    const oauth_query = new URL(initial.headers.get("location")!, BASE).searchParams.toString();
+    const deniedConsent = await f.auth.handler(
+      new Request(`${BASE}/api/auth/oauth2/consent`, {
+        method: "POST",
+        headers: { cookie: f.cookie, origin: BASE, "content-type": "application/json" },
+        body: JSON.stringify({
+          accept: true,
+          oauth_query,
+          scope: MODEL_SCOPES.join(" "),
+          modelAccess: { poolIds: null, expiresInDays: 90 },
+        }),
+      }),
+    );
+    expect(deniedConsent.status).toBe(403);
+    expect(await deniedConsent.json()).toMatchObject({ error: "two_factor_required" });
+    expect(state.grants).toHaveLength(0);
+
+    // Issue a grant while force2fa is off, then turn force2fa back on: refresh must be refused.
+    state.force2fa = false;
+    invalidateForceTwoFactorPolicyCache();
+    const login = await f.login();
+    expect(login.refresh_token).toBeTruthy();
+
+    state.force2fa = true;
+    invalidateForceTwoFactorPolicyCache();
+    const blockedRefresh = await f.form("oauth2/token", {
+      grant_type: "refresh_token",
+      client_id: MODEL_CLIENT_ID,
+      refresh_token: login.refresh_token!,
+    });
+    expect(blockedRefresh.status).toBe(400);
+    expect(await blockedRefresh.json()).toMatchObject({ error: "invalid_grant" });
+
+    // Once the user enrolls in 2FA, consent and refresh succeed under force2fa.
+    state.memory.user![0]!.twoFactorEnabled = true;
+    const allowedRefresh = await f.form("oauth2/token", {
+      grant_type: "refresh_token",
+      client_id: MODEL_CLIENT_ID,
+      refresh_token: login.refresh_token!,
+    });
+    expect(allowedRefresh.status).toBe(200);
+  });
 });

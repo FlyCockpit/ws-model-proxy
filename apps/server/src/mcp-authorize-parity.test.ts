@@ -85,6 +85,9 @@ vi.mock("@ws-model-proxy/db", () => {
     },
     mcpGrant: grants,
     auditEvent: audits,
+    appSetting: {
+      findUnique: vi.fn(async () => null),
+    },
     mcpGrantNode: {
       deleteMany: vi.fn(async () => ({ count: 0 })),
       createMany: vi.fn(async () => ({ count: 0 })),

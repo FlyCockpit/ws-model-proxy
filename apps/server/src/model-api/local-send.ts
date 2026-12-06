@@ -1,5 +1,6 @@
 import { embeddingContractsMatch } from "@ws-model-proxy/api/lib/embedding-contract";
 import { nodeIsLive } from "@ws-model-proxy/api/lib/node-liveness";
+import { localPoolMemberEligibility } from "@ws-model-proxy/api/lib/pool-routing";
 import { type AgentAccess, agentNodeAllowed } from "@ws-model-proxy/auth/agent-scopes";
 import prisma, { Prisma } from "@ws-model-proxy/db";
 import { acquireFences, fenceOwners, fences } from "@ws-model-proxy/db/capacity-lock-order";
@@ -79,13 +80,19 @@ async function checkPermission(tx: Prisma.TransactionClient, input: LocalSendBin
     ...(pool ? [pool.ownerUserId] : []),
   ]);
   await acquireFences(tx, [fences.capacityPolicy(input.executionTargetId!)]);
+  let poolOwnHardwareOnly = false;
   if (pool) {
     await tx.$queryRaw`SELECT id FROM pool WHERE id = ${pool.id} FOR SHARE`;
     const current = await tx.pool.findUnique({
       where: { id: pool.id },
-      select: { userId: true, Fallback: { select: { embeddingContract: true } } },
+      select: {
+        userId: true,
+        Routing: { select: { ownHardwareOnly: true } },
+        Fallback: { select: { embeddingContract: true } },
+      },
     });
     if (!current || current.userId !== pool.ownerUserId) deny("ACCESS_REVOKED");
+    poolOwnHardwareOnly = current!.Routing?.ownHardwareOnly === true;
     if ((input.requesterUserId === pool.ownerUserId) !== (pool.shareId === null))
       deny("ACCESS_REVOKED");
     if (pool.shareId !== null) {
@@ -130,20 +137,20 @@ async function checkPermission(tx: Prisma.TransactionClient, input: LocalSendBin
     });
     if (
       member?.kind !== "LOCAL" ||
-      member.state !== "ACTIVE" ||
       member.runtimeModelId !== input.runtimeModelId ||
       (member.shareId ?? null) !== (pool.contributedShareId ?? null)
     )
       deny("MEMBER_UNAVAILABLE");
-    if (member!.shareId) {
-      const share = member!.Share;
-      if (
-        !share?.canContribute ||
-        share.poolId !== pool.id ||
-        share.granteeUserId !== input.engineOwnerUserId
-      )
-        deny("MEMBER_UNAVAILABLE");
-    } else if (input.engineOwnerUserId !== pool.ownerUserId) deny("MEMBER_UNAVAILABLE");
+    const eligibility = localPoolMemberEligibility({
+      poolId: pool.id,
+      poolOwnerUserId: pool.ownerUserId,
+      ownHardwareOnly: poolOwnHardwareOnly,
+      memberShareId: member!.shareId,
+      memberState: member!.state,
+      share: member!.Share,
+      modelOwnerUserId: input.engineOwnerUserId,
+    });
+    if (!eligibility.eligible) deny("MEMBER_UNAVAILABLE");
   } else if (pool) deny("MEMBER_UNAVAILABLE");
   const target = await tx.executionTarget.findUnique({
     where: { id: input.executionTargetId! },

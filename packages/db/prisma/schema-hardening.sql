@@ -121,10 +121,9 @@ $immutable_history$;
 
 -- A session for a user (or an impersonating admin) whose deletion is pending is refused. Reads
 -- the user rows FOR SHARE only (see the 0.4-dev rationale: no lock cycle with the mark/delete).
--- A user's own session is also refused while an active ban is committed: Better Auth checks the
--- ban before its separate session insert, so a sign-in racing a ban (or an archival, which bans
--- and deletes sessions in one transaction) could otherwise keep a session the ban never saw.
--- Impersonation sessions (impersonatedBy set) are left to Better Auth's admin rules.
+-- Sessions (ordinary and impersonation) are also refused while an active ban is committed:
+-- Better Auth checks the ban before its separate session insert, and session middleware discards
+-- banned subjects consistently.
 CREATE OR REPLACE FUNCTION refuse_session_for_deleting_user()
 RETURNS trigger LANGUAGE plpgsql AS $session_refuse_deleting_user$
 DECLARE
@@ -138,7 +137,7 @@ BEGIN
   IF FOUND AND pending THEN
     RAISE EXCEPTION 'user deletion pending' USING ERRCODE = 'WMPD1';
   END IF;
-  IF FOUND AND banned_now AND NEW."impersonatedBy" IS NULL THEN
+  IF FOUND AND banned_now THEN
     RAISE EXCEPTION 'user banned' USING ERRCODE = 'WMPD1';
   END IF;
   IF NEW."impersonatedBy" IS NOT NULL THEN
@@ -234,8 +233,8 @@ ALTER TABLE node_command ADD CONSTRAINT node_command_shape CHECK (
 CREATE OR REPLACE FUNCTION enforce_node_command_transition()
 RETURNS trigger LANGUAGE plpgsql AS $node_command_transition$
 BEGIN
-  IF (to_jsonb(NEW) - ARRAY['state', 'exitCode', 'signal', 'finishedAt', 'updatedAt', 'ranMode', 'ranShell']::text[])
-      IS DISTINCT FROM (to_jsonb(OLD) - ARRAY['state', 'exitCode', 'signal', 'finishedAt', 'updatedAt', 'ranMode', 'ranShell']::text[]) THEN
+  IF (to_jsonb(NEW) - ARRAY['state', 'exitCode', 'signal', 'finishedAt', 'updatedAt', 'ranMode', 'ranShell', 'cancelRequestedAt']::text[])
+      IS DISTINCT FROM (to_jsonb(OLD) - ARRAY['state', 'exitCode', 'signal', 'finishedAt', 'updatedAt', 'ranMode', 'ranShell', 'cancelRequestedAt']::text[]) THEN
     RAISE EXCEPTION 'a node command keeps its identity' USING ERRCODE = '55000';
   END IF;
   -- How it ran is recorded once, when the node started it.
@@ -243,8 +242,12 @@ BEGIN
       IS DISTINCT FROM (OLD."ranMode", OLD."ranShell") THEN
     RAISE EXCEPTION 'a node command keeps how it ran' USING ERRCODE = '55000';
   END IF;
-  IF OLD.state <> 'RUNNING' AND (NEW.state, NEW."exitCode", NEW.signal, NEW."finishedAt")
-      IS DISTINCT FROM (OLD.state, OLD."exitCode", OLD.signal, OLD."finishedAt") THEN
+  -- Cancellation intent is monotonic: once recorded, it cannot be cleared or changed.
+  IF OLD."cancelRequestedAt" IS NOT NULL AND NEW."cancelRequestedAt" IS DISTINCT FROM OLD."cancelRequestedAt" THEN
+    RAISE EXCEPTION 'a node command keeps its cancellation timestamp' USING ERRCODE = '55000';
+  END IF;
+  IF OLD.state <> 'RUNNING' AND (NEW.state, NEW."exitCode", NEW.signal, NEW."finishedAt", NEW."cancelRequestedAt")
+      IS DISTINCT FROM (OLD.state, OLD."exitCode", OLD.signal, OLD."finishedAt", OLD."cancelRequestedAt") THEN
     RAISE EXCEPTION 'a finished node command stays finished' USING ERRCODE = '55000';
   END IF;
   RETURN NEW;
@@ -1488,11 +1491,18 @@ ALTER TABLE provider_account ADD CONSTRAINT provider_account_shape_check CHECK (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS provider_credential_one_active_per_account
   ON provider_credential ("providerAccountId") WHERE status = 'ACTIVE';
+-- Disable any legacy enabled LLM provider model missing required bounds before enforcing the check.
+UPDATE provider_model
+SET enabled = FALSE
+WHERE enabled = TRUE
+  AND type = 'LLM'
+  AND ("contextWindow" IS NULL OR "maxOutputTokens" IS NULL);
 ALTER TABLE provider_model DROP CONSTRAINT IF EXISTS provider_model_shape_check;
 ALTER TABLE provider_model ADD CONSTRAINT provider_model_shape_check CHECK (
   btrim("upstreamModelId") <> ''
   AND ("contextWindow" IS NULL OR "contextWindow" > 0)
   AND ("maxOutputTokens" IS NULL OR "maxOutputTokens" > 0)
+  AND (enabled = FALSE OR type <> 'LLM' OR ("contextWindow" IS NOT NULL AND "maxOutputTokens" IS NOT NULL))
   AND "healthFencingWatermark" >= 0
   AND "healthFencingWatermark" >= COALESCE("healthHalfOpenFencingToken", 0)
   AND (("healthHalfOpenAt" IS NULL AND "healthHalfOpenAttemptId" IS NULL AND "healthHalfOpenFencingToken" IS NULL)
@@ -1836,7 +1846,10 @@ ALTER TABLE audit_event ADD CONSTRAINT audit_event_shape CHECK (
 );
 ALTER TABLE media_asset DROP CONSTRAINT IF EXISTS media_asset_shape;
 ALTER TABLE media_asset ADD CONSTRAINT media_asset_shape CHECK (
-  "sizeBytes" >= 0 AND sha256 ~ '^[0-9a-f]{64}$' AND "expiresAt" > "createdAt"
+  "sizeBytes" >= 0
+  AND sha256 ~ '^[0-9a-f]{64}$'
+  AND "expiresAt" > "createdAt"
+  AND state IN ('PUBLISHING', 'LIVE', 'DELETING')
 );
 
 -- ═══════════════════════════════ hot path (writer class H, S0d) ═══════════════════════════════
@@ -2195,7 +2208,8 @@ RETURNS boolean LANGUAGE sql STABLE AS $affinity_ready$
        AND NOT EXISTS (
          SELECT 1 FROM cache_affinity_observer o
           WHERE o."capacityId" = i.id AND o."nodeId" = n.id AND o."instanceHandle" = i.handle
-            AND o."connectionGeneration" = n."connectionGeneration")
+            AND o."connectionGeneration" = n."connectionGeneration"
+            AND NOT o.retired AND NOT o.pending AND o."validUntil" > statement_timestamp())
   ) FROM execution_target t WHERE t.id = target_id
 $affinity_ready$;
 CREATE OR REPLACE FUNCTION wsmp_affinity_scope_generation(target_id text, pool_id text)
@@ -2241,6 +2255,7 @@ BEGIN
     SELECT 1 FROM pool_member m JOIN share s ON s.id = m."shareId"
      WHERE m."poolId" = NEW."poolId" AND m."runtimeModelId" = target_model
        AND s."canContribute" AND s."granteeUserId" = parent_owner AND s."ownerUserId" = NEW."userId"
+       AND NOT EXISTS (SELECT 1 FROM pool_routing pr WHERE pr."poolId" = m."poolId" AND pr."ownHardwareOnly")
   ) THEN
     RAISE EXCEPTION 'cache affinity target requires its owner or a contributed member' USING ERRCODE = '23514';
   END IF;

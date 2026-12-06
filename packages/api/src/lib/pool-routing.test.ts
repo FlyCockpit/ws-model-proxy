@@ -6,6 +6,7 @@ vi.mock("@ws-model-proxy/db", () => ({ default: mockDeep<PrismaClient>() }));
 
 import prisma from "@ws-model-proxy/db";
 import {
+  localPoolMemberEligibility,
   type PoolRouteRow,
   recordTargetRelayFailure,
   routablePoolRoutes,
@@ -142,5 +143,92 @@ describe("what a failed attempt says about its target", () => {
         nextRetryAt: new Date(now.getTime() + 1_000),
       },
     });
+  });
+});
+
+describe("localPoolMemberEligibility (agy SM-01)", () => {
+  const validShare = {
+    poolId: "pool-1",
+    canContribute: true,
+    granteeUserId: "contributor-1",
+  };
+
+  it("allows owner's own hardware regardless of ownHardwareOnly", () => {
+    expect(
+      localPoolMemberEligibility({
+        poolId: "pool-1",
+        poolOwnerUserId: "owner-1",
+        ownHardwareOnly: true,
+        memberShareId: null,
+        share: null,
+        modelOwnerUserId: "owner-1",
+      }),
+    ).toEqual({ eligible: true, expectedOwnerUserId: "owner-1" });
+  });
+
+  it("excludes contributed members whenever ownHardwareOnly is enabled, even if canContribute is true", () => {
+    expect(
+      localPoolMemberEligibility({
+        poolId: "pool-1",
+        poolOwnerUserId: "owner-1",
+        ownHardwareOnly: true,
+        memberShareId: "share-1",
+        share: validShare,
+        modelOwnerUserId: "contributor-1",
+      }),
+    ).toEqual({ eligible: false, reason: "own_hardware_only" });
+  });
+
+  it("allows contributed members when ownHardwareOnly is false and share is valid and active", () => {
+    expect(
+      localPoolMemberEligibility({
+        poolId: "pool-1",
+        poolOwnerUserId: "owner-1",
+        ownHardwareOnly: false,
+        memberShareId: "share-1",
+        share: validShare,
+        modelOwnerUserId: "contributor-1",
+      }),
+    ).toEqual({ eligible: true, expectedOwnerUserId: "contributor-1" });
+  });
+
+  it("rejects contributed members whose share is revoked, blocked, cross-pool, or owner-mismatched", () => {
+    expect(
+      localPoolMemberEligibility({
+        poolId: "pool-1",
+        poolOwnerUserId: "owner-1",
+        ownHardwareOnly: false,
+        memberShareId: "share-1",
+        share: { ...validShare, canContribute: false },
+      }).eligible,
+    ).toBe(false);
+    expect(
+      localPoolMemberEligibility({
+        poolId: "pool-1",
+        poolOwnerUserId: "owner-1",
+        ownHardwareOnly: false,
+        memberShareId: "share-1",
+        share: { ...validShare, poolId: "other-pool" },
+      }).eligible,
+    ).toBe(false);
+    expect(
+      localPoolMemberEligibility({
+        poolId: "pool-1",
+        poolOwnerUserId: "owner-1",
+        ownHardwareOnly: false,
+        memberShareId: "share-1",
+        share: { ...validShare, granteeBlocked: true },
+      }).eligible,
+    ).toBe(false);
+    expect(
+      localPoolMemberEligibility({
+        poolId: "pool-1",
+        poolOwnerUserId: "owner-1",
+        ownHardwareOnly: false,
+        memberShareId: "share-1",
+        share: validShare,
+        modelOwnerUserId: "owner-1",
+      }).eligible,
+    ).toBe(false);
   });
 });

@@ -1011,8 +1011,8 @@ export const poolsRouter = {
 
   routing: {
     setOwnHardwareOnly: contractProcedure(c.routing.setOwnHardwareOnly).handler(
-      async ({ input, context }) =>
-        humanSetter(
+      async ({ input, context }) => {
+        const view = await humanSetter(
           context,
           input.poolId,
           "pool.routing.own_hardware_only",
@@ -1023,7 +1023,10 @@ export const poolsRouter = {
               update: { ownHardwareOnly: input.enabled },
             }),
           { enabled: input.enabled },
-        ),
+        );
+        await invalidatePoolRouting(context.services, [input.poolId]);
+        return view;
+      },
     ),
   },
 

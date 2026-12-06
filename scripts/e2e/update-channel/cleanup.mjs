@@ -25,6 +25,18 @@ export async function runWithCleanup(run, cleanup) {
 }
 
 export async function deleteTestUsers(pool, users) {
-  for (const id of users)
-    await pool.query('DELETE FROM "user" WHERE id = $1', [id]).catch(() => undefined); // policy: bounded-delete -- generated test user only
+  for (const id of users) {
+    const client = await pool.connect().catch(() => null);
+    if (!client) continue;
+    try {
+      await client.query("BEGIN");
+      await client.query("SELECT wsmp_acquire_fences($1::text[], true)", [[`00:owner:${id}`]]);
+      await client.query('DELETE FROM "user" WHERE id = $1', [id]); // policy: bounded-delete -- generated test user only
+      await client.query("COMMIT");
+    } catch {
+      await client.query("ROLLBACK").catch(() => undefined);
+    } finally {
+      client.release();
+    }
+  }
 }

@@ -1010,6 +1010,7 @@ export function affinityResidencySql(
             AND s."poolId" = m."poolId" AND s."canContribute"
             AND s."granteeUserId" = execution_target."userId"
             AND m.state = 'ACTIVE'
+            AND NOT EXISTS (SELECT 1 FROM pool_routing pr WHERE pr."poolId" = m."poolId" AND pr."ownHardwareOnly")
           LIMIT 1 OFFSET 0
         ))
       LIMIT 9

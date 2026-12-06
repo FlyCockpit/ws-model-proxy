@@ -167,16 +167,39 @@ describe("nodes.enrollmentCodes.revoke / credentials.revoke", () => {
     expect(db.nodeEnrollmentCode.updateMany).toHaveBeenCalled();
   });
 
-  it("revokes a credential and disconnects the node", async () => {
+  it("revokes a credential, disconnects only that credential, and notifies peers (agy SM-08)", async () => {
     const disconnect = vi.fn(async () => undefined);
+    const disconnectCredentials = vi.fn(async () => undefined);
     db.nodeCredential.findFirst.mockResolvedValueOnce({
       id: "cr-1",
       nodeId: "node-1",
       revokedAt: null,
     } as never);
+    db.nodeCredential.updateMany.mockResolvedValueOnce({ count: 1 } as never);
+    db.$executeRaw.mockResolvedValueOnce(1 as never);
     await createRouterClient(nodesRouter, {
-      context: contextFor(PERSON, { disconnect }),
+      context: contextFor(PERSON, { disconnect, disconnectCredentials }),
     }).credentials.revoke({ credentialId: "cr-1" });
-    expect(disconnect).toHaveBeenCalledWith("node-1", "credential_revoked");
+    expect(disconnectCredentials).toHaveBeenCalledWith(["cr-1"], "credential_revoked");
+    expect(disconnect).not.toHaveBeenCalled();
+    expect(db.$executeRaw).toHaveBeenCalledOnce();
+  });
+
+  it("does not disconnect replacement sessions when a concurrent replacement already revoked C1 (agy SM-08)", async () => {
+    const disconnect = vi.fn(async () => undefined);
+    const disconnectCredentials = vi.fn(async () => undefined);
+    db.nodeCredential.findFirst.mockResolvedValueOnce({
+      id: "cr-1",
+      nodeId: "node-1",
+      revokedAt: null,
+    } as never);
+    // Replacement enrollment won the CAS and already revoked cr-1 before this update ran.
+    db.nodeCredential.updateMany.mockResolvedValueOnce({ count: 0 } as never);
+    await createRouterClient(nodesRouter, {
+      context: contextFor(PERSON, { disconnect, disconnectCredentials }),
+    }).credentials.revoke({ credentialId: "cr-1" });
+    expect(disconnectCredentials).not.toHaveBeenCalled();
+    expect(disconnect).not.toHaveBeenCalled();
+    expect(db.$executeRaw).not.toHaveBeenCalled();
   });
 });

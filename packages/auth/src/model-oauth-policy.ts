@@ -5,6 +5,7 @@ import { env } from "@ws-model-proxy/env/server";
 import type { BetterAuthPlugin } from "better-auth";
 import { APIError, createAuthMiddleware, getSessionFromCtx, isAPIError } from "better-auth/api";
 import { decodeBasicCredentials } from "better-auth/oauth2";
+import { isForceTwoFactorRequired } from "./force-two-factor-policy";
 import { canonicalMcpResource } from "./mcp-config";
 import { approvedScopes, consentAccepts, consentIssuedCode } from "./mcp-consent-level";
 import { resolveConsentReference } from "./mcp-grant";
@@ -288,6 +289,23 @@ export function modelOAuthPolicy({ baseUrl }: { baseUrl: string }) {
                     error,
                     "Exactly one known resource and its allowed scopes are required.",
                   );
+              }
+              if (ctx.path === "/oauth2/consent" && consentAccepts(body)) {
+                const session = await getSessionFromCtx(ctx);
+                if (
+                  session &&
+                  session.user.twoFactorEnabled !== true &&
+                  (await isForceTwoFactorRequired())
+                ) {
+                  throw new APIError(
+                    "FORBIDDEN",
+                    {
+                      error: "two_factor_required",
+                      error_description: "Two-factor authentication setup is required.",
+                    },
+                    { "cache-control": "no-store" },
+                  );
+                }
               }
               if (
                 params.get("client_id") === MODEL_CLIENT_ID &&
@@ -603,12 +621,13 @@ export function modelOAuthPolicy({ baseUrl }: { baseUrl: string }) {
                 ],
               });
               const badAccess = error instanceof APIError && error.status === "BAD_REQUEST";
+              const twoFactorDenied = error instanceof APIError && error.status === "FORBIDDEN";
               const duplicate =
                 error !== null &&
                 typeof error === "object" &&
                 "code" in error &&
                 error.code === "P2002";
-              if (!badAccess && !duplicate)
+              if (!badAccess && !twoFactorDenied && !duplicate)
                 console.error(
                   "[model-consent] grant write failed",
                   error instanceof Error ? error.name : typeof error,
@@ -616,15 +635,19 @@ export function modelOAuthPolicy({ baseUrl }: { baseUrl: string }) {
               // Better Auth after-hook errors otherwise inherit the endpoint's 200 status.
               return Response.json(
                 {
-                  error: badAccess
-                    ? "invalid_request"
-                    : duplicate
-                      ? "invalid_grant"
-                      : "server_error",
-                  error_description: "Model authorization could not be recorded.",
+                  error: twoFactorDenied
+                    ? "two_factor_required"
+                    : badAccess
+                      ? "invalid_request"
+                      : duplicate
+                        ? "invalid_grant"
+                        : "server_error",
+                  error_description: twoFactorDenied
+                    ? "Two-factor authentication setup is required."
+                    : "Model authorization could not be recorded.",
                 },
                 {
-                  status: badAccess || duplicate ? 400 : 500,
+                  status: twoFactorDenied ? 403 : badAccess || duplicate ? 400 : 500,
                   headers: { "cache-control": "no-store" },
                 },
               );

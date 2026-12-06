@@ -307,4 +307,36 @@ describe("human device-code approval", () => {
     ).rejects.toMatchObject({ code: "BAD_REQUEST" });
     expect(row.status).toBe("pending");
   });
+
+  it("refuses device-code approval when force2fa is enabled and the user lacks 2FA (agy SM-02)", async () => {
+    const { api } = client();
+    await api.lookup({ userCode: row.userCode });
+    db.appSetting.findUnique.mockImplementation(async (args) =>
+      args?.where?.key === "force2fa" ? ({ value: "true" } as never) : null,
+    );
+    db.user.findUnique.mockResolvedValue({
+      banned: false,
+      banExpires: null,
+      deletionRequestedAt: null,
+      twoFactorEnabled: false,
+    } as never);
+    await expect(
+      api.approve({ userCode: row.userCode, poolIds: null, expiresInDays: 90 }),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(row.status).toBe("pending");
+    expect(granted).toBe(false);
+
+    // Enrolling in 2FA allows approval to proceed cleanly.
+    db.user.findUnique.mockResolvedValue({
+      banned: false,
+      banExpires: null,
+      deletionRequestedAt: null,
+      twoFactorEnabled: true,
+    } as never);
+    await expect(
+      api.approve({ userCode: row.userCode, poolIds: null, expiresInDays: 90 }),
+    ).resolves.toMatchObject({ ok: true });
+    expect(row.status).toBe("approved");
+    expect(granted).toBe(true);
+  });
 });

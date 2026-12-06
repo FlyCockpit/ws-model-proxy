@@ -44,6 +44,7 @@ function fakePrisma() {
       update: vi.fn(),
       updateMany: vi.fn().mockResolvedValue({ count: 1 }),
       delete: vi.fn(),
+      deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
       aggregate: vi.fn().mockResolvedValue({ _sum: { sizeBytes: 0 } }),
     },
   };
@@ -245,7 +246,7 @@ describe("POST /v1/files (upload)", () => {
     // Dedup path refreshes TTL instead of creating a new row.
     expect(prisma.mediaAsset.create).not.toHaveBeenCalled();
     expect(prisma.mediaAsset.updateMany).toHaveBeenCalledWith({
-      where: { id: "asset-dedup", expiresAt: { gt: new Date(NOW) } },
+      where: { id: "asset-dedup", state: "LIVE", expiresAt: { gt: new Date(NOW) } },
       data: { expiresAt: new Date(NOW + 24 * 60 * 60 * 1000) },
     });
   });
@@ -258,7 +259,7 @@ describe("POST /v1/files (upload)", () => {
       sizeBytes: PNG.length,
       createdAt: new Date(NOW - 60_000),
     });
-    prisma.mediaAsset.updateMany.mockResolvedValue({ count: 0 });
+    prisma.mediaAsset.updateMany.mockResolvedValueOnce({ count: 0 });
     prisma.mediaAsset.create.mockImplementation(async ({ data }: { data: { id: string } }) => ({
       id: data.id,
       createdAt: new Date(NOW),
@@ -325,7 +326,7 @@ describe("POST /v1/files (upload)", () => {
       }),
     );
     expect(prisma.mediaAsset.updateMany).toHaveBeenCalledWith({
-      where: { id: "asset-dedup", expiresAt: { gt: new Date(afterStaging) } },
+      where: { id: "asset-dedup", state: "LIVE", expiresAt: { gt: new Date(afterStaging) } },
       data: { expiresAt: new Date(afterStaging + 24 * 60 * 60 * 1000) },
     });
   });
@@ -439,6 +440,7 @@ describe("GET /v1/files/:id (re-sign)", () => {
       sizeBytes: 12,
       expiresAt: new Date(NOW + 60 * 60 * 1000),
       createdAt: new Date(NOW - 60 * 1000),
+      state: "LIVE",
     });
 
     const app = new Hono();
@@ -484,6 +486,7 @@ describe("GET /v1/files/:id (re-sign)", () => {
       sizeBytes: 12,
       expiresAt: new Date(NOW + 60 * 60 * 1000),
       createdAt: new Date(NOW - 60 * 1000),
+      state: "LIVE",
     });
 
     const app = new Hono();
@@ -517,8 +520,8 @@ describe("GET /v1/files/:id (re-sign)", () => {
       sizeBytes: 12,
       expiresAt: new Date(NOW - 1000), // already expired
       createdAt: new Date(NOW - 60 * 1000),
+      state: "LIVE",
     });
-    prisma.mediaAsset.delete.mockResolvedValue({});
 
     const app = new Hono();
     app.get(
@@ -533,8 +536,73 @@ describe("GET /v1/files/:id (re-sign)", () => {
     const res = await app.request("/v1/files/asset-exp", { headers: bearer() });
 
     expect(res.status).toBe(404);
-    expect(prisma.mediaAsset.delete).toHaveBeenCalledWith({ where: { id: "asset-exp" } });
+    expect(prisma.mediaAsset.updateMany).toHaveBeenCalledWith({
+      where: { id: "asset-exp", state: "LIVE", expiresAt: { lte: new Date(NOW) } },
+      data: { state: "DELETING", stateChangedAt: new Date(NOW) },
+    });
+    expect(prisma.mediaAsset.deleteMany).toHaveBeenCalledWith({
+      where: { id: "asset-exp", state: "DELETING" },
+    });
     expect(await new LocalMediaStore(root).getStream("asset-exp")).toBeNull();
+  });
+
+  it("does NOT delete a renewed asset when lazy expiry loses the LIVE -> DELETING CAS (agy SM-10 / codex SM-02)", async () => {
+    const prisma = fakePrisma();
+    const store = new LocalMediaStore(root);
+    const staged = await store.stage((await import("node:stream")).Readable.from([PNG]));
+    await staged.commit("asset-renewed");
+
+    prisma.mediaAsset.findUnique.mockResolvedValue({
+      userId: "user-1",
+      sizeBytes: 12,
+      expiresAt: new Date(NOW - 1000), // stale read before concurrent renewal
+      createdAt: new Date(NOW - 60 * 1000),
+      state: "LIVE",
+    });
+    // Concurrent dedup upload renewed expiresAt before this GET claimed DELETING.
+    prisma.mediaAsset.updateMany.mockResolvedValueOnce({ count: 0 });
+
+    const app = new Hono();
+    app.get(
+      "/v1/files/:id",
+      createModelApiFileGetHandler({
+        authenticate: tokenFor("user-1"),
+        getConfig: () => config,
+        prisma: prisma as never,
+        now: () => NOW,
+      }),
+    );
+    const res = await app.request("/v1/files/asset-renewed", { headers: bearer() });
+
+    expect(res.status).toBe(404);
+    expect(prisma.mediaAsset.deleteMany).not.toHaveBeenCalled();
+    const preserved = await store.getStream("asset-renewed");
+    expect(preserved).not.toBeNull();
+    preserved?.stream.destroy();
+  });
+
+  it("404s non-LIVE (PUBLISHING / DELETING) assets without deleting bytes", async () => {
+    const prisma = fakePrisma();
+    prisma.mediaAsset.findUnique.mockResolvedValue({
+      userId: "user-1",
+      sizeBytes: 12,
+      expiresAt: new Date(NOW + 60 * 60 * 1000),
+      createdAt: new Date(NOW - 60 * 1000),
+      state: "DELETING",
+    });
+    const app = new Hono();
+    app.get(
+      "/v1/files/:id",
+      createModelApiFileGetHandler({
+        authenticate: tokenFor("user-1"),
+        getConfig: () => config,
+        prisma: prisma as never,
+        now: () => NOW,
+      }),
+    );
+    const res = await app.request("/v1/files/asset-del", { headers: bearer() });
+    expect(res.status).toBe(404);
+    expect(prisma.mediaAsset.updateMany).not.toHaveBeenCalled();
   });
 
   it("404s an unknown id", async () => {

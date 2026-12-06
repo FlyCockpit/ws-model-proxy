@@ -7,6 +7,7 @@ import {
 import defaultPrisma from "@ws-model-proxy/db";
 import type { Context } from "hono";
 import { getMediaConfig, type MediaConfig } from "../media/config.js";
+import { deleteExpiredMedia } from "../media/deletion.js";
 import { MediaQuotaExceededError, uploadMedia } from "../media/service.js";
 import { buildSignedMediaUrl } from "../media/signing.js";
 import { MediaTypeNotAllowedError } from "../media/sniff.js";
@@ -296,16 +297,24 @@ export function createModelApiFileGetHandler(deps: ModelApiFilesDeps = {}) {
     const nowMs = now();
     const asset = await prisma.mediaAsset.findUnique({
       where: { id },
-      select: { userId: true, sizeBytes: true, expiresAt: true, createdAt: true },
+      select: { userId: true, sizeBytes: true, expiresAt: true, createdAt: true, state: true },
     });
-    // Owner check + existence collapse to a single 404: a foreign or unknown id
-    // is indistinguishable, so ownership can't be probed.
-    if (!asset || asset.userId !== token.userId) return notFound();
+    // Owner check, publication/deletion state, and existence collapse to a single 404:
+    // a foreign, unknown, or non-LIVE id is indistinguishable, so ownership can't be probed.
+    if (!asset || asset.userId !== token.userId || asset.state !== "LIVE") return notFound();
 
-    // Lazy expiry: an expired asset is deleted on access, then 404s.
+    // Lazy expiry: claim `LIVE -> DELETING` via conditional CAS before unlinking so a
+    // concurrent dedup renewal can never lose its backing bytes.
+    const expiryCheckTime = new Date(nowMs);
     if (asset.expiresAt.getTime() <= nowMs) {
-      await makeStore(config).delete(id);
-      await prisma.mediaAsset.delete({ where: { id } }).catch(() => {});
+      await deleteExpiredMedia({
+        id,
+        now: expiryCheckTime,
+        prisma,
+        store: makeStore(config),
+      }).catch(() => {
+        console.warn("[media] lazy expiry deletion failed; retained for retry.");
+      });
       return notFound();
     }
 

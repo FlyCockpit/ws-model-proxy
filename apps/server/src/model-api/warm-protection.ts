@@ -442,6 +442,7 @@ export async function authorizedKvEvictionRows<T extends { capacityId: string; u
       AND p."userId" = ${ownerId} AND s."ownerUserId" = p."userId"
       AND s."poolId" = p.id AND s."granteeUserId" = t."userId"
       AND s."canContribute" AND m.state = 'ACTIVE'
+      AND NOT EXISTS (SELECT 1 FROM pool_routing pr WHERE pr."poolId" = m."poolId" AND pr."ownHardwareOnly")
       ${poolId === undefined ? Prisma.empty : Prisma.sql`AND p.id = ${poolId}`}`);
   const ids = new Set(allowed.map((row) => row.id));
   return rows.filter((row) => row.userId === ownerId || ids.has(row.capacityId));
@@ -508,6 +509,7 @@ export async function loadWarmSessions({
            AND s."ownerUserId" = ${ownerId} AND s."poolId" = m."poolId"
            AND s."granteeUserId" = t."userId" AND s."canContribute"
            AND m.state = 'ACTIVE'
+           AND NOT EXISTS (SELECT 1 FROM pool_routing pr WHERE pr."poolId" = m."poolId" AND pr."ownHardwareOnly")
          LIMIT 1 OFFSET 0
        ))
            AND r."cacheGeneration" = COALESCE(wsmp_affinity_scope_generation(t.id, r."poolId"), '')

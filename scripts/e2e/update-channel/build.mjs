@@ -90,6 +90,17 @@ export async function prepareBuilds({ root, directory, processes, env, bump, rel
     const binary = join(directory, `wsmp-${mode}`);
     await copyFile(join(buildEnv.CARGO_TARGET_DIR, TARGET, "release/wsmp"), binary);
     await chmod(binary, 0o755);
+    const printed = await processes.run(
+      binary,
+      ["--version"],
+      { env },
+      `${mode} CLI version check`,
+    );
+    assert.equal(
+      printed.trim(),
+      `wsmp ${version}`,
+      `${mode} CLI binary did not print expected version`,
+    );
     return { ...server, binary };
   };
   builds.current = await build("current");

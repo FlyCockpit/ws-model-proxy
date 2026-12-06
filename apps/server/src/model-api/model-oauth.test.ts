@@ -284,6 +284,7 @@ describe("model JWT admission shared by model routes, files and realtime", () =>
       sizeBytes: 4,
       expiresAt: new Date(Date.now() + 60000),
       createdAt: new Date(),
+      state: "LIVE",
     } as never);
     const headers = { authorization: `Bearer ${token()}` };
     const response = await app.request("/v1/files/aaaaaaaaaaaaaaaaaaaaaaaa", { headers });
@@ -294,6 +295,7 @@ describe("model JWT admission shared by model routes, files and realtime", () =>
       sizeBytes: 4,
       expiresAt: new Date(Date.now() + 60000),
       createdAt: new Date(),
+      state: "LIVE",
     } as never);
     expect((await app.request("/v1/files/aaaaaaaaaaaaaaaaaaaaaaaa", { headers })).status).toBe(200);
     // Reaching multipart validation establishes the bearer identity on upload.

@@ -64,6 +64,15 @@ export interface MediaStore {
    * removed. Fresh, in-flight staging files must survive.
    */
   sweepStaleTmp(olderThanMs: number): Promise<number>;
+  /**
+   * Delete final object files older than `olderThanMs` that no longer have a
+   * corresponding database row (e.g. process crash mid-publish or manual DB cleanup).
+   * Optional so minimal test doubles do not have to implement it.
+   */
+  sweepOrphanObjects?(
+    olderThanMs: number,
+    findReferencedIds: (ids: readonly string[]) => Promise<ReadonlySet<string>>,
+  ): Promise<number>;
 }
 
 // IDs are cuid2 (a-z0-9). We allow `-` and `_` too so callers can use readable
@@ -232,6 +241,57 @@ export class LocalMediaStore implements MediaStore {
         // Racing commit/discard may remove the file first — ignore and move on.
       }
     }
+    return removed;
+  }
+
+  async sweepOrphanObjects(
+    olderThanMs: number,
+    findReferencedIds: (ids: readonly string[]) => Promise<ReadonlySet<string>>,
+  ): Promise<number> {
+    const cutoff = Date.now() - olderThanMs;
+    const shards = await readdir(this.objectsDir).catch(() => [] as string[]);
+    const BATCH_SIZE = 500;
+    let removed = 0;
+    let candidates: Array<{ id: string; path: string }> = [];
+
+    const flush = async () => {
+      if (candidates.length === 0) return;
+      const batch = candidates;
+      candidates = [];
+      const referenced = await findReferencedIds(batch.map((entry) => entry.id));
+      for (const entry of batch) {
+        if (referenced.has(entry.id)) continue;
+        try {
+          // Re-check mtime before unlink in case a brand-new file landed under the same id.
+          const info = await stat(entry.path);
+          if (!info.isFile() || info.mtimeMs > cutoff) continue;
+          await rm(entry.path, { force: true });
+          removed += 1;
+        } catch {
+          // Racing removal — ignore and move on.
+        }
+      }
+    };
+
+    for (const shard of shards) {
+      const shardDir = join(this.objectsDir, shard);
+      const entries = await readdir(shardDir).catch(() => [] as string[]);
+      for (const id of entries) {
+        if (!isSafeMediaId(id)) continue;
+        const path = join(shardDir, id);
+        try {
+          const info = await stat(path);
+          if (!info.isFile() || info.mtimeMs > cutoff) continue;
+          candidates.push({ id, path });
+          if (candidates.length >= BATCH_SIZE) {
+            await flush();
+          }
+        } catch {
+          // Ignore racing deletions or unreadable shard entries.
+        }
+      }
+    }
+    await flush();
     return removed;
   }
 }

@@ -31,6 +31,7 @@ import type { nodeEnrollRequestSchema, nodeEnrollResponseSchema } from "../contr
 import { graphWrite } from "../lib/graph-write";
 import { publishNodeEvent } from "../lib/node-events";
 import { isUniqueViolation } from "../lib/refuse";
+import { notifyNodeCredentialsRevoked } from "./enrollment";
 
 export type NodeEnrollRequest = z.infer<typeof nodeEnrollRequestSchema>;
 export type NodeEnrollResponse = z.infer<typeof nodeEnrollResponseSchema>;
@@ -203,6 +204,9 @@ export async function exchangeEnrollmentCode(
     });
     // A new node, or a replacement that reuses the row (its code's use count changed either way).
     publishNodeEvent({ type: "node.added", userId, nodeId: result.nodeId });
+    if (result.revokedCredentialIds.length > 0) {
+      await notifyNodeCredentialsRevoked(result.revokedCredentialIds);
+    }
     return {
       response: {
         ok: true,

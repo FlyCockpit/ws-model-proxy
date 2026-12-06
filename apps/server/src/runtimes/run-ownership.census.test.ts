@@ -928,6 +928,10 @@ const SQL_ELSEWHERE: Record<string, [number, string]> = {
   "packages/api/src/lib/pool-routing.ts | raw-other": [1, "Pool routing reads."],
   "packages/api/src/lib/test-traffic.ts | fragment-other": [2, "Test traffic over usage tables."],
   "packages/api/src/nodes/enroll-exchange.ts | raw-other": [1, "Node enrollment row lock."],
+  "packages/api/src/nodes/enrollment.ts | raw-other": [
+    1,
+    "Best-effort pg_notify revocation signal after credential revocation.",
+  ],
   "packages/api/src/profiles/procedures.ts | raw-other": [2, "Profile row locks."],
   "packages/auth/src/credential-setup-adapter.ts | raw-other": [
     1,

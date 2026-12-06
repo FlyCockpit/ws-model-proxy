@@ -76,6 +76,8 @@ const nodeRelay = createNodeRelayServices(
     ...relay,
     requestTrustLower: (nodeId) => relaySessionManager.requestTrustLower(nodeId),
     closeSessionsForNodes: (nodeIds) => relaySessionManager.closeSessionsForNodes(nodeIds),
+    closeSessionsForRevokedCredentials: (revoked) =>
+      relaySessionManager.closeSessionsForRevokedCredentials(revoked),
   },
   {
     definitionChanged: (nodeIds) => runtimeSync.definitionChanged(nodeIds),

@@ -32,9 +32,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 70
     if: github.event_name != 'schedule'
-    # Root in this disposable build container installs compiler tools directly; no host
-    # systemd or privileged service manager is used by the harness.
-    container: node:26.13.1-bookworm
     defaults:
       run:
         working-directory: .
@@ -45,6 +42,8 @@ jobs:
         env:
           POSTGRES_HOST_AUTH_METHOD: trust
           POSTGRES_DB: wsmp_update_channel_compat
+        ports:
+          - 5432:5432
         options: >-
           --health-cmd "pg_isready -U postgres -d wsmp_update_channel_compat"
           --health-interval 10s
@@ -52,27 +51,21 @@ jobs:
           --health-retries 5
     env:
       # Isolated service, trust auth, no committed credential.
-      DATABASE_URL: postgresql://postgres@postgres:5432/wsmp_update_channel_compat
-      WSMP_E2E_DATABASE_URL: postgresql://postgres@postgres:5432/wsmp_update_channel_compat
+      DATABASE_URL: postgresql://postgres@localhost:5432/wsmp_update_channel_compat
+      WSMP_E2E_DATABASE_URL: postgresql://postgres@localhost:5432/wsmp_update_channel_compat
       WSMP_DISABLE_DOTENV: "1"
       BACKUP_ENABLED: "false"
       WSMP_COMPAT_CACHE: ${{ github.workspace }}/.cache/released-cli
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # Container steps run as root while the host runner owns the bind-mounted
-      # workspace; actions/checkout@v7 writes safe.directory only to a temp HOME.
-      - name: Trust checkout directory for git
-        run: |
-          git config --global --add safe.directory "$PWD"
-          git config --system --add safe.directory "$PWD"
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 26.13.1
       - name: Install musl compiler tools
         run: |
-          apt-get update
-          apt-get install --yes --no-install-recommends musl-tools xz-utils
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends musl-tools xz-utils
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1 (2026-10-16)
         with:
           toolchain: stable

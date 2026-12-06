@@ -15,13 +15,15 @@
  */
 import { timingSafeEqual } from "node:crypto";
 import { nodeIsLive } from "@ws-model-proxy/api/lib/node-liveness";
-import type {
-  PoolRouteRow,
-  TargetFailureClass,
-  TargetHealthStatus,
+import {
+  localPoolMemberEligibility,
+  type PoolRouteRow,
+  type TargetFailureClass,
+  type TargetHealthStatus,
 } from "@ws-model-proxy/api/lib/pool-routing";
 import { type RequestCompat, storedRequestCompat } from "@ws-model-proxy/api/lib/request-compat";
 import { effectiveModelCapabilities } from "@ws-model-proxy/api/lib/runtime-model-capabilities";
+import { isForceTwoFactorRequired } from "@ws-model-proxy/auth/force-two-factor-policy";
 import {
   POOL_ADVANCED_COLUMNS,
   POOL_ADVANCED_OVERRIDES,
@@ -83,7 +85,14 @@ export async function authenticateApiKey(
       expiresAt: true,
       lastUsedAt: true,
       revokedAt: true,
-      User: { select: { banned: true, banExpires: true, deletionRequestedAt: true } },
+      User: {
+        select: {
+          banned: true,
+          banExpires: true,
+          deletionRequestedAt: true,
+          twoFactorEnabled: true,
+        },
+      },
     },
   });
   if (!row || row.revokedAt) return null;
@@ -104,6 +113,7 @@ export async function authenticateApiKey(
     return null;
   if (row.expiresAt && row.expiresAt.getTime() <= now.getTime()) return null;
   if (userCredentialAccessBlocked(row.User, now)) return null;
+  if (row.User.twoFactorEnabled !== true && (await isForceTwoFactorRequired())) return null;
   if (!row.lastUsedAt || now.getTime() - row.lastUsedAt.getTime() >= 15 * 60 * 1000) {
     void prisma.apiKey
       .updateMany({
@@ -785,6 +795,7 @@ export async function poolRoutes(poolId: string, now = new Date()): Promise<Pool
     select: {
       id: true,
       userId: true,
+      Routing: { select: { ownHardwareOnly: true } },
       Fallback: { select: { mode: true, paidWarmProtection: true, embeddingContract: true } },
       Advanced: {
         select: { maxWaitMs: true, contextCeiling: true, contextMargin: true, overrides: true },
@@ -799,14 +810,25 @@ export async function poolRoutes(poolId: string, now = new Date()): Promise<Pool
           weight: true,
           state: true,
           runtimeModelId: true,
-          Share: { select: { canContribute: true, granteeUserId: true } },
+          Share: { select: { poolId: true, canContribute: true, granteeUserId: true } },
         },
       },
     },
   });
   if (!pool) return [];
+  const ownHardwareOnly = pool.Routing?.ownHardwareOnly === true;
   const policy = poolPolicy(pool);
-  const modelIds = pool.Members.flatMap((member) =>
+  const eligibleMembers = pool.Members.filter(
+    (member) =>
+      localPoolMemberEligibility({
+        poolId: pool.id,
+        poolOwnerUserId: pool.userId,
+        ownHardwareOnly,
+        memberShareId: member.shareId,
+        share: member.Share,
+      }).eligible,
+  );
+  const modelIds = eligibleMembers.flatMap((member) =>
     member.runtimeModelId ? [member.runtimeModelId] : [],
   );
   if (modelIds.length === 0) return [];
@@ -816,14 +838,20 @@ export async function poolRoutes(poolId: string, now = new Date()): Promise<Pool
     select: TARGET_SELECT,
   });
   const routes: PoolRoute[] = [];
-  for (const member of pool.Members) {
-    if (member.shareId && (!member.Share?.canContribute || !member.Share.granteeUserId)) continue;
+  for (const member of eligibleMembers) {
     for (const row of targets) {
       if (row.RuntimeModel?.id !== member.runtimeModelId) continue;
       const parts = routeParts(row, now);
       if (!parts) continue;
-      const expectedOwner = member.shareId ? member.Share?.granteeUserId : pool.userId;
-      if (parts.model.userId !== expectedOwner) continue;
+      const eligibility = localPoolMemberEligibility({
+        poolId: pool.id,
+        poolOwnerUserId: pool.userId,
+        ownHardwareOnly,
+        memberShareId: member.shareId,
+        share: member.Share,
+        modelOwnerUserId: parts.model.userId,
+      });
+      if (!eligibility.eligible) continue;
       routes.push({
         member: {
           id: member.id,
@@ -860,7 +888,7 @@ export async function poolActiveLocalModels(
         orderBy: { id: "asc" },
         select: {
           shareId: true,
-          Share: { select: { canContribute: true, granteeUserId: true } },
+          Share: { select: { poolId: true, canContribute: true, granteeUserId: true } },
           RuntimeModel: {
             select: {
               id: true,
@@ -893,13 +921,18 @@ export async function poolActiveLocalModels(
   const ownHardwareOnly = pool.Routing?.ownHardwareOnly === true;
   const models: Array<{ active: true; model: RouteServedModel }> = [];
   for (const member of pool.Members) {
-    if (ownHardwareOnly && member.shareId !== null) continue;
-    if (member.shareId && (!member.Share?.canContribute || !member.Share.granteeUserId)) continue;
     const model = member.RuntimeModel;
     if (!model || model.retired) continue;
-    const expectedOwner = member.shareId ? member.Share?.granteeUserId : pool.userId;
-    if (model.userId !== expectedOwner) continue;
     if (userCredentialAccessBlocked(model.Runtime.User, now)) continue;
+    const eligibility = localPoolMemberEligibility({
+      poolId,
+      poolOwnerUserId: pool.userId,
+      ownHardwareOnly,
+      memberShareId: member.shareId,
+      share: member.Share,
+      modelOwnerUserId: model.userId,
+    });
+    if (!eligibility.eligible) continue;
     models.push({
       active: true,
       model: {

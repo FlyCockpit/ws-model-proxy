@@ -25,9 +25,11 @@ function fakePrisma() {
   return {
     mediaAsset: {
       findFirst: vi.fn(),
+      findUnique: vi.fn(),
       updateMany: vi.fn().mockResolvedValue({ count: 1 }),
       create: vi.fn(),
       delete: vi.fn(),
+      deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
       aggregate: vi.fn().mockResolvedValue({ _sum: { sizeBytes: 0 } }),
     },
   };
@@ -76,24 +78,33 @@ describe("uploadMedia", () => {
     object?.stream.destroy();
   });
 
-  it("commits bytes BEFORE creating the row, and removes the object if create fails", async () => {
+  it("inserts PUBLISHING before committing bytes, promotes to LIVE, and cleans up on commit failure", async () => {
     const store = new LocalMediaStore(root);
     const prisma = fakePrisma();
     prisma.mediaAsset.findFirst.mockResolvedValue(null);
 
     let idAtCreate: string | undefined;
+    let stateAtCreate: string | undefined;
     let bytesPresentAtCreate = false;
-    // When create runs, the bytes must already be committed — this proves the
-    // commit-before-create ordering that keeps a row from ever existing without
-    // its object. Then throw to exercise the failure cleanup.
-    prisma.mediaAsset.create.mockImplementation(async ({ data }: { data: { id: string } }) => {
-      idAtCreate = data.id;
-      const object = await store.getStream(data.id);
-      bytesPresentAtCreate = object !== null;
-      // Close the probe's lazy read stream before the cleanup removes the file: left open, it
-      // opens later and its ENOENT surfaces as an uncaught error in whichever test runs next.
-      object?.stream.destroy();
-      throw new Error("db exploded");
+    prisma.mediaAsset.create.mockImplementation(
+      async ({ data }: { data: { id: string; state: string } }) => {
+        idAtCreate = data.id;
+        stateAtCreate = data.state;
+        const object = await store.getStream(data.id);
+        bytesPresentAtCreate = object !== null;
+        object?.stream.destroy();
+        return { id: data.id, createdAt: new Date(1000) };
+      },
+    );
+
+    const commitSpy = vi.spyOn(store, "stage").mockImplementationOnce(async (src, opts) => {
+      const staged = await LocalMediaStore.prototype.stage.call(store, src, opts);
+      return {
+        ...staged,
+        commit: async () => {
+          throw new Error("disk exploded");
+        },
+      };
     });
 
     await expect(
@@ -105,16 +116,53 @@ describe("uploadMedia", () => {
         prisma: prisma as never,
         now: new Date(1000),
       }),
-    ).rejects.toThrow("db exploded");
+    ).rejects.toThrow("disk exploded");
+    commitSpy.mockRestore();
 
-    // Ordering: bytes were committed before the create call ran.
-    expect(bytesPresentAtCreate).toBe(true);
-    // Cleanup: the failed create left no orphan object behind.
+    expect(stateAtCreate).toBe("PUBLISHING");
+    expect(bytesPresentAtCreate).toBe(false);
     expect(idAtCreate).toBeTruthy();
+    expect(prisma.mediaAsset.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: idAtCreate, state: "PUBLISHING" },
+        data: expect.objectContaining({ state: "DELETING" }),
+      }),
+    );
+    expect(prisma.mediaAsset.deleteMany).toHaveBeenCalledWith({
+      where: { id: idAtCreate, state: "DELETING" },
+    });
     expect(await store.getStream(idAtCreate!)).toBeNull();
-    // No stray temp file either.
     const tmpEntries = await readdir(join(root, "tmp")).catch(() => [] as string[]);
     expect(tmpEntries).toEqual([]);
+  });
+
+  it("reconciles an ambiguous promotion error without deleting bytes when the row became LIVE (codex SM-03)", async () => {
+    const store = new LocalMediaStore(root);
+    const prisma = fakePrisma();
+    prisma.mediaAsset.findFirst.mockResolvedValue(null);
+    prisma.mediaAsset.create.mockImplementation(async ({ data }: { data: { id: string } }) => ({
+      id: data.id,
+      createdAt: new Date(1000),
+    }));
+    // Simulate a committed promotion whose client promise rejected due to a transport drop.
+    prisma.mediaAsset.updateMany.mockRejectedValueOnce(new Error("connection reset after commit"));
+    prisma.mediaAsset.findUnique.mockResolvedValueOnce({ state: "LIVE" });
+
+    const result = await uploadMedia({
+      source: source(PNG),
+      userId: "user-1",
+      store,
+      ttlHours: 24,
+      prisma: prisma as never,
+      now: new Date(1000),
+    });
+
+    expect(result.deduped).toBe(false);
+    const object = await store.getStream(result.id);
+    expect(object).not.toBeNull();
+    expect(object?.sizeBytes).toBe(PNG.length);
+    object?.stream.destroy();
+    expect(prisma.mediaAsset.deleteMany).not.toHaveBeenCalled();
   });
 
   it("rejects a non-allowlisted type and stores nothing", async () => {
@@ -174,7 +222,7 @@ describe("uploadMedia", () => {
     // Only one create total; the dedup path refreshes expiresAt instead.
     expect(prisma.mediaAsset.create).toHaveBeenCalledOnce();
     expect(prisma.mediaAsset.updateMany).toHaveBeenCalledWith({
-      where: { id: "asset-1", expiresAt: { gt: now } },
+      where: { id: "asset-1", state: "LIVE", expiresAt: { gt: now } },
       data: { expiresAt: new Date(now.getTime() + 24 * 60 * 60 * 1000) },
     });
   });
@@ -291,7 +339,7 @@ describe("uploadMedia", () => {
       sizeBytes: PNG.length,
       createdAt: new Date(0),
     });
-    prisma.mediaAsset.updateMany.mockResolvedValue({ count: 0 });
+    prisma.mediaAsset.updateMany.mockResolvedValueOnce({ count: 0 });
     prisma.mediaAsset.create.mockImplementation(async ({ data }: { data: { id: string } }) => ({
       id: data.id,
       createdAt: new Date(2000),

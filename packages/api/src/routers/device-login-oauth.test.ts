@@ -14,6 +14,7 @@ import type { Context } from "../context";
 vi.mock("@ws-model-proxy/auth", () => ({ auth: { api: {} } }));
 vi.mock("@ws-model-proxy/auth/force-two-factor-policy", () => ({
   isForceTwoFactorRequired: async () => false,
+  invalidateForceTwoFactorPolicyCache: () => undefined,
 }));
 
 // Load after the shared fixture has registered its memory database mock.

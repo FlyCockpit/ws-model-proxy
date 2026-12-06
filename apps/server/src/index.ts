@@ -37,6 +37,7 @@ import { flushNodeAudit, stopNodeAuditWriter } from "./relay/node-audit.js";
 import { sweepExpiredNodeCommands } from "./relay/node-commands.js";
 import { sweepExpiredFileOps } from "./relay/node-file-ops.js";
 import { flushNodeMetricsRollup, stopNodeMetricsRollup } from "./relay/node-metrics-rollup.js";
+import { startNodeRevocationListener } from "./relay/node-revocation-listener.js";
 import {
   installNodeFrameHandlers,
   startAgentUpdates,
@@ -233,6 +234,11 @@ const stopRelayMaintenance = startRelayMaintenance({
   stopNodeAudit: stopNodeAuditWriter,
   flushRollups: [flushRuntimeLoadRollup, flushNodeMetricsRollup],
 });
+const stopNodeRevocationListener = startNodeRevocationListener({
+  connectionString: env.DATABASE_URL,
+  onRevokedCredential: (credentialId) =>
+    relaySessionManager.closeSessionsForRevokedCredentials({ ids: [credentialId] }),
+});
 
 // ---------------------------------------------------------------------------
 // Graceful shutdown — drain in-flight requests, then close dependencies
@@ -260,6 +266,7 @@ installServerShutdown({
     stopRuntimeLoadRollup,
     stopNodeMetricsRollup,
     stopRelayMaintenance,
+    stopNodeRevocationListener,
     stopRuntimeLifecycle,
     stopAgentUpdates,
   ],

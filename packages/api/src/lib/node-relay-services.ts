@@ -4,6 +4,9 @@
  * in `relay/node-wiring.ts`. Every hook is optional so tests can leave it out; the procedures
  * degrade as each one documents.
  */
+/** PostgreSQL NOTIFY channel carrying revoked node credential IDs across replicas. */
+export const NODE_REVOCATION_NOTIFY_CHANNEL = "wsmp_node_revocation";
+
 export type NodeSecretWriteResult = {
   name: string;
   status: "set" | "deleted" | "not_found" | "refused";
@@ -37,8 +40,13 @@ export type NodeRelayServices = {
   rescan?: (nodeId: string) => Promise<void>;
   /** A person lowered trust: send `trust.lower` now if the node is online. */
   lowerTrust?: (nodeId: string) => Promise<void>;
-  /** Close the node's relay session (deleted node, revoked credential). */
+  /** Close the node's relay session (deleted node). */
   disconnect?: (nodeId: string, reason: "node_deleted" | "credential_revoked") => Promise<void>;
+  /** Close only relay sessions authenticated with the given revoked credential id(s). */
+  disconnectCredentials?: (
+    credentialIds: readonly string[],
+    reason: "credential_revoked",
+  ) => Promise<void>;
   /**
    * A profile apply committed its operation (holds already written): stop the listed instances
    * and start the planned ones through the runtime lifecycle.

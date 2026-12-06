@@ -17,6 +17,7 @@ function fakePrisma() {
       aggregate: vi.fn(),
       count: vi.fn(),
       findMany: vi.fn(),
+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
       deleteMany: vi.fn(),
     },
   };
@@ -46,7 +47,7 @@ describe("getMediaStats", () => {
 
     expect(stats).toEqual({ assetCount: 7, totalBytes: 4096, expiredCount: 2 });
     expect(prisma.mediaAsset.count).toHaveBeenCalledWith({
-      where: { expiresAt: { lte: now } },
+      where: { OR: [{ state: "DELETING" }, { expiresAt: { lte: now } }] },
     });
   });
 
@@ -90,8 +91,18 @@ describe("deleteAllMedia", () => {
     // Bytes are actually gone from disk.
     expect(await new LocalMediaStore(root).getStream("a")).toBeNull();
     expect(await new LocalMediaStore(root).getStream("b")).toBeNull();
-    expect(prisma.mediaAsset.deleteMany).toHaveBeenCalledWith({ where: { id: "a" } });
-    expect(prisma.mediaAsset.deleteMany).toHaveBeenCalledWith({ where: { id: "b" } });
+    expect(prisma.mediaAsset.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: "a", state: { in: ["PUBLISHING", "LIVE", "DELETING"] } },
+        data: expect.objectContaining({ state: "DELETING" }),
+      }),
+    );
+    expect(prisma.mediaAsset.deleteMany).toHaveBeenCalledWith({
+      where: { id: "a", state: "DELETING" },
+    });
+    expect(prisma.mediaAsset.deleteMany).toHaveBeenCalledWith({
+      where: { id: "b", state: "DELETING" },
+    });
   });
 
   it("is a no-op on an empty store", async () => {
@@ -121,7 +132,9 @@ describe("deleteAllMedia", () => {
         removed: 500,
         bytes: rows.reduce((sum, row) => sum + row.sizeBytes, 0) - 1,
       });
-      expect(prisma.mediaAsset.deleteMany).not.toHaveBeenCalledWith({ where: { id: "asset-0" } });
+      expect(prisma.mediaAsset.deleteMany).not.toHaveBeenCalledWith({
+        where: { id: "asset-0", state: "DELETING" },
+      });
       expect(prisma.mediaAsset.findMany).toHaveBeenCalledTimes(2);
       expect(prisma.mediaAsset.findMany).toHaveBeenLastCalledWith({
         where: { id: { notIn: ["asset-0"] } },

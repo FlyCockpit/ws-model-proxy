@@ -13,6 +13,7 @@ import type { z } from "zod";
 import { contractProcedure } from "../contract-procedure";
 import type { enrollmentCodeViewSchema } from "../contracts/nodes";
 import { nodesContract as c } from "../contracts/nodes";
+import { NODE_REVOCATION_NOTIFY_CHANNEL } from "../lib/node-relay-services";
 import { isConstraintViolation, notFound, refuse } from "../lib/refuse";
 import {
   enrollmentCodePrefix,
@@ -202,6 +203,20 @@ export const enrollmentProcedures = {
   }),
 };
 
+/** Best-effort cross-replica wake for revoked node credentials; heartbeats/sweeps reconcile too. */
+export async function notifyNodeCredentialsRevoked(
+  credentialIds: readonly string[],
+): Promise<void> {
+  for (const id of credentialIds) {
+    if (!id) continue;
+    try {
+      await prisma.$executeRaw`SELECT pg_notify(${NODE_REVOCATION_NOTIFY_CHANNEL}, ${id})`;
+    } catch {
+      // Cross-replica fallback is the heartbeat and periodic session authority recheck.
+    }
+  }
+}
+
 export const credentialProcedures = {
   list: contractProcedure(c.credentials.list).handler(async ({ context, input }) => {
     const rows = await prisma.nodeCredential.findMany({
@@ -242,17 +257,22 @@ export const credentialProcedures = {
     });
     if (!credential) throw notFound("That node credential does not exist.");
     if (credential.revokedAt === null) {
-      await prisma.nodeCredential.updateMany({
+      const revoked = await prisma.nodeCredential.updateMany({
         where: { id: credential.id, userId, revokedAt: null },
         data: { revokedAt: new Date() },
       });
-      const disconnect = context.services?.nodes?.disconnect;
-      if (disconnect) {
-        try {
-          await disconnect(credential.nodeId, "credential_revoked");
-        } catch {
-          // The relay re-checks the credential on its next use.
+      // Only close sockets authenticated with this exact credential, and only when this call
+      // won the revocation CAS (a racing replacement enrollment already revoked C1 and issued C2).
+      if (revoked.count === 1) {
+        const disconnectCredentials = context.services?.nodes?.disconnectCredentials;
+        if (disconnectCredentials) {
+          try {
+            await disconnectCredentials([credential.id], "credential_revoked");
+          } catch {
+            // The relay re-checks credential authority on heartbeat and periodic sweep.
+          }
         }
+        await notifyNodeCredentialsRevoked([credential.id]);
       }
     }
     return { ok: true as const };

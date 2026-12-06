@@ -8,6 +8,7 @@ const state = vi.hoisted(() => ({
   memory: {} as Record<string, Row[]>,
   grants: [] as Row[],
   enabled: true,
+  force2fa: false,
 }));
 vi.mock("@ws-model-proxy/env/server", () => ({
   env: {
@@ -125,7 +126,12 @@ vi.mock("@ws-model-proxy/db", () => {
     oauthRefreshToken: table("oauthRefreshToken"),
     oauthAccessToken: table("oauthAccessToken"),
     oauthConsent: table("oauthConsent"),
-    appSetting: { findUnique: vi.fn(async () => ({ value: String(state.enabled) })) },
+    appSetting: {
+      findUnique: vi.fn(async (args?: { where?: { key?: string } }) => {
+        if (args?.where?.key === "force2fa") return { value: String(state.force2fa) };
+        return { value: String(state.enabled) };
+      }),
+    },
     $queryRaw: vi.fn(async () => [{ acquired: true }]),
     $executeRaw: vi.fn(async () => 1),
     $transaction: vi.fn(async <T>(work: (tx: unknown) => Promise<T>) => work(db)),
@@ -133,6 +139,7 @@ vi.mock("@ws-model-proxy/db", () => {
   return { default: db };
 });
 
+import { invalidateForceTwoFactorPolicyCache } from "./force-two-factor-policy";
 import { resolveMcpPlugins } from "./mcp-plugins";
 import { seedModelClient } from "./model-client";
 import { DEVICE_GRANT_TYPE, MODEL_CLIENT_ID, MODEL_SCOPES } from "./model-login-config";
@@ -164,6 +171,8 @@ async function fixture() {
   );
   state.grants = [];
   state.enabled = true;
+  state.force2fa = false;
+  invalidateForceTwoFactorPolicyCache();
   const auth = betterAuth({
     baseURL: BASE,
     secret: "model-login-test-secret-at-least-thirty-two-characters",

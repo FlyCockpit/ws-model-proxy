@@ -760,6 +760,19 @@ try {
     `UPDATE node_command SET "ranMode" = 'shell', "ranShell" = 'sh' WHERE id = 'EEEEEEEEEEEEEEEEEEEEEE'`,
     "55000",
   );
+  await client.query(
+    `UPDATE node_command SET "cancelRequestedAt" = now() WHERE id = 'EEEEEEEEEEEEEEEEEEEEEE'`,
+  );
+  await expectFailure(
+    "node_command_transition cancelRequestedAt cannot be cleared once set",
+    `UPDATE node_command SET "cancelRequestedAt" = NULL WHERE id = 'EEEEEEEEEEEEEEEEEEEEEE'`,
+    "55000",
+  );
+  await expectFailure(
+    "node_command_transition finished command cannot set cancelRequestedAt",
+    `UPDATE node_command SET "cancelRequestedAt" = now() WHERE id = 'AAAAAAAAAAAAAAAAAAAAAA'`,
+    "55000",
+  );
   await expectFailure(
     "node_command_shape agent without a credential",
     `INSERT INTO node_command (id, "userId", "nodeId", actor, subject, "startedAt", "endsBy")
@@ -1645,6 +1658,77 @@ try {
     `SELECT jsonb_array_length(entries) FROM cache_affinity_residency WHERE "executionTargetId" = 't-m'`,
     1,
   );
+  // wsmp_affinity_generation_ready must require a non-retired, non-pending, unexpired observer on t-m's head node (node-a2)
+  await client.query(`UPDATE node SET "connectionGeneration" = 1 WHERE id = 'node-a2'`);
+  await expectValue(
+    "wsmp_affinity_generation_ready is false with no observer",
+    `SELECT wsmp_affinity_generation_ready('t-m')`,
+    false,
+  );
+  await client.query(`
+    INSERT INTO cache_affinity_observer
+      ("capacityId", "nodeId", "instanceHandle", "userId", "managerId", "connectionGeneration", version, "validUntil", pending, retired)
+    VALUES
+      ('inst-m', 'node-a2', 'i-aaaaaaaaaaaa', 'owner-a', '00000000-0000-0000-0000-000000000001', 1, '00000000-0000-0000-0000-000000000002', now() + interval '1 hour', false, true)`);
+  await expectValue(
+    "wsmp_affinity_generation_ready ignores retired observer",
+    `SELECT wsmp_affinity_generation_ready('t-m')`,
+    false,
+  );
+  await client.query(`
+    UPDATE cache_affinity_observer SET retired = false, pending = true
+    WHERE "capacityId" = 'inst-m' AND "nodeId" = 'node-a2' AND "instanceHandle" = 'i-aaaaaaaaaaaa'`);
+  await expectValue(
+    "wsmp_affinity_generation_ready ignores pending observer",
+    `SELECT wsmp_affinity_generation_ready('t-m')`,
+    false,
+  );
+  await client.query(`
+    UPDATE cache_affinity_observer SET pending = false, "validUntil" = now() - interval '1 minute'
+    WHERE "capacityId" = 'inst-m' AND "nodeId" = 'node-a2' AND "instanceHandle" = 'i-aaaaaaaaaaaa'`);
+  await expectValue(
+    "wsmp_affinity_generation_ready ignores expired observer",
+    `SELECT wsmp_affinity_generation_ready('t-m')`,
+    false,
+  );
+  await client.query(`
+    UPDATE cache_affinity_observer SET "validUntil" = now() + interval '1 hour'
+    WHERE "capacityId" = 'inst-m' AND "nodeId" = 'node-a2' AND "instanceHandle" = 'i-aaaaaaaaaaaa'`);
+  await expectValue(
+    "wsmp_affinity_generation_ready accepts active unexpired observer",
+    `SELECT wsmp_affinity_generation_ready('t-m')`,
+    true,
+  );
+  await client.query(`DELETE FROM cache_affinity_observer WHERE "capacityId" = 'inst-m'`); // policy: bounded-delete
+  await client.query(`UPDATE node SET "connectionGeneration" = 0 WHERE id = 'node-a2'`);
+  // media_asset_shape enforces explicit lifecycle states
+  await expectFailure(
+    "media_asset_shape rejects invalid state",
+    `INSERT INTO media_asset (id, "userId", mime, "sizeBytes", sha256, "expiresAt", state)
+     VALUES ('ma-bad', 'owner-a', 'image/png', 10, repeat('a', 64), now() + interval '1 hour', 'BOGUS')`,
+    "23514",
+    /media_asset_shape/,
+  );
+  await client.query(`
+    INSERT INTO media_asset (id, "userId", mime, "sizeBytes", sha256, "expiresAt", state)
+    VALUES ('ma-ok', 'owner-a', 'image/png', 10, repeat('a', 64), now() + interval '1 hour', 'PUBLISHING')`);
+  await client.query(`DELETE FROM media_asset WHERE id = 'ma-ok'`); // policy: bounded-delete
+  // provider_model_shape_check requires contextWindow and maxOutputTokens on enabled LLMs
+  await client.query(`
+    INSERT INTO provider_account (id, "userId", "providerType", label, "baseUrl", "endpointIdentity", "authType")
+    VALUES ('pa-a', 'owner-a', 'generic', 'A', 'https://provider-a.example.test', 'https://provider-a.example.test', 'API_KEY')`);
+  await expectFailure(
+    "provider_model_shape_check refuses enabled LLM without contextWindow/maxOutputTokens",
+    `INSERT INTO provider_model (id, "userId", "providerAccountId", "upstreamModelId", type, enabled, "contextWindow", "maxOutputTokens")
+     VALUES ('pm-llm-null', 'owner-a', 'pa-a', 'm-null', 'LLM', true, NULL, NULL)`,
+    "23514",
+    /provider_model_shape_check/,
+  );
+  await client.query(`
+    INSERT INTO provider_model (id, "userId", "providerAccountId", "upstreamModelId", type, enabled, "contextWindow", "maxOutputTokens")
+    VALUES ('pm-llm-disabled', 'owner-a', 'pa-a', 'm-disabled', 'LLM', false, NULL, NULL)`);
+  await client.query(`DELETE FROM provider_model WHERE id = 'pm-llm-disabled'`); // policy: bounded-delete
+  await client.query(`DELETE FROM provider_account WHERE id = 'pa-a'`); // policy: bounded-delete
   // stickiness and request telemetry
   await expectFailure(
     "response_stickiness_provider_binding_check",
@@ -1701,6 +1785,11 @@ try {
   await expectFailure(
     "session_refuse_deleting_user refuses an actively banned user",
     `INSERT INTO session (id, "expiresAt", token, "userId") VALUES ('s-2', now() + interval '1 hour', 't-2', 'banned-now')`,
+    "WMPD1",
+  );
+  await expectFailure(
+    "session_refuse_deleting_user also refuses impersonation of an actively banned user",
+    `INSERT INTO session (id, "expiresAt", token, "userId", "impersonatedBy") VALUES ('s-2-imp', now() + interval '1 hour', 't-2-imp', 'banned-now', 'owner-a')`,
     "WMPD1",
   );
   // An expired ban does not block (Better Auth lifts it on sign-in).

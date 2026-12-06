@@ -7,6 +7,7 @@ import {
 import { APIError } from "better-auth/api";
 import { z } from "zod";
 import { hasLiveCredentialSession } from "./credential-session";
+import { isForceTwoFactorRequired } from "./force-two-factor-policy";
 import {
   MODEL_CLIENT_ID,
   MODEL_CLIENT_NAME,
@@ -72,9 +73,26 @@ export async function createModelGrant(
     throw new APIError("UNAUTHORIZED", { message: "A live session is required." });
   const user = await tx.user.findUnique({
     where: { id: input.userId },
-    select: { banned: true, banExpires: true, deletionRequestedAt: true },
+    select: {
+      banned: true,
+      banExpires: true,
+      deletionRequestedAt: true,
+      twoFactorEnabled: true,
+    },
   });
   if (!user || userCredentialAccessBlocked(user, new Date())) throw invalidModelGrant();
+  const force2faRow = await tx.appSetting.findUnique({
+    where: { key: "force2fa" },
+    select: { value: true },
+  });
+  const forceTwoFactor =
+    force2faRow !== undefined ? force2faRow?.value === "true" : await isForceTwoFactorRequired();
+  if (forceTwoFactor && user.twoFactorEnabled !== true) {
+    throw new APIError("FORBIDDEN", {
+      error: "two_factor_required",
+      message: "Two-factor authentication setup is required.",
+    });
+  }
   if (input.access.poolIds !== null) {
     const pools = await tx.pool.findMany({
       where: {
@@ -126,7 +144,16 @@ export async function recordModelConsent(input: Parameters<typeof createModelGra
 export async function requireLiveModelGrant(userId: string, binding: string) {
   const grant = await prisma.apiKey.findUnique({
     where: { oauthBinding: binding },
-    include: { User: { select: { banned: true, banExpires: true, deletionRequestedAt: true } } },
+    include: {
+      User: {
+        select: {
+          banned: true,
+          banExpires: true,
+          deletionRequestedAt: true,
+          twoFactorEnabled: true,
+        },
+      },
+    },
   });
   if (
     !grant ||
@@ -136,7 +163,8 @@ export async function requireLiveModelGrant(userId: string, binding: string) {
     grant.revokedAt ||
     !grant.expiresAt ||
     grant.expiresAt.getTime() <= Date.now() ||
-    userCredentialAccessBlocked(grant.User, new Date())
+    userCredentialAccessBlocked(grant.User, new Date()) ||
+    (grant.User.twoFactorEnabled !== true && (await isForceTwoFactorRequired()))
   )
     throw invalidModelGrant();
   if (

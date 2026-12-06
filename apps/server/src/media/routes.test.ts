@@ -43,6 +43,7 @@ function fakePrisma() {
       findUnique: vi.fn(),
       create: vi.fn(),
       update: vi.fn(),
+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
       delete: vi.fn(),
       deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
       aggregate: vi.fn().mockResolvedValue({ _sum: { sizeBytes: 0 } }),
@@ -342,6 +343,7 @@ describe("GET /media/:id (signed fetch)", () => {
     prisma.mediaAsset.findUnique.mockResolvedValue({
       mime: "image/png",
       expiresAt: new Date(NOW - 1000), // already expired
+      state: "LIVE",
     });
     prisma.mediaAsset.delete.mockResolvedValue({});
 
@@ -360,8 +362,12 @@ describe("GET /media/:id (signed fetch)", () => {
     const res = await app.request(path);
 
     expect(res.status).toBe(404);
+    expect(prisma.mediaAsset.updateMany).toHaveBeenCalledWith({
+      where: { id: "asset-exp", state: "LIVE", expiresAt: { lte: new Date(NOW) } },
+      data: { state: "DELETING", stateChangedAt: new Date(NOW) },
+    });
     expect(prisma.mediaAsset.deleteMany).toHaveBeenCalledWith({
-      where: { id: "asset-exp", expiresAt: { lte: new Date(NOW) } },
+      where: { id: "asset-exp", state: "DELETING" },
     });
     // The bytes were removed too.
     expect(await new LocalMediaStore(root).getStream("asset-exp")).toBeNull();
@@ -385,6 +391,7 @@ describe("GET /media/:id (signed fetch)", () => {
     prisma.mediaAsset.findUnique.mockResolvedValue({
       mime: "image/png",
       expiresAt: new Date(NOW + 60_000),
+      state: "LIVE",
     });
 
     const app = new Hono();
@@ -416,6 +423,7 @@ describe("GET /media/:id (signed fetch)", () => {
     prisma.mediaAsset.findUnique.mockResolvedValue({
       mime: "image/png",
       expiresAt: new Date(NOW + 60_000),
+      state: "LIVE",
     });
     const opened: Readable[] = [];
     const original = LocalMediaStore.prototype.getStream;
@@ -584,10 +592,13 @@ describe("GET /api/internal/media/admin/stats", () => {
 describe("POST /api/internal/media/admin/purge-expired", () => {
   it("sweeps expired assets and returns the removed count", async () => {
     const prisma = fakePrisma();
-    // One batch of expired rows, then empty to end the sweep loop.
     prisma.mediaAsset.findMany
-      .mockResolvedValueOnce([{ id: "old-1" }, { id: "old-2" }])
+      .mockResolvedValueOnce([
+        { id: "old-1", state: "LIVE" },
+        { id: "old-2", state: "LIVE" },
+      ])
       .mockResolvedValueOnce([]);
+    prisma.mediaAsset.updateMany.mockResolvedValue({ count: 1 });
     prisma.mediaAsset.deleteMany.mockResolvedValue({ count: 1 });
 
     const app = withSession(new Hono<{ Variables: { session: unknown } }>(), "admin-1");
@@ -603,7 +614,12 @@ describe("POST /api/internal/media/admin/purge-expired", () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ removed: 2 });
     expect(prisma.mediaAsset.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { expiresAt: { lte: new Date(NOW) }, id: { notIn: [] } } }),
+      expect.objectContaining({
+        where: expect.objectContaining({
+          id: { notIn: [] },
+          OR: expect.arrayContaining([{ state: "LIVE", expiresAt: { lte: new Date(NOW) } }]),
+        }),
+      }),
     );
   });
 
@@ -712,8 +728,9 @@ describe("lazy media expiry races and failures", () => {
     prisma.mediaAsset.findUnique.mockResolvedValue({
       mime: "image/png",
       expiresAt: new Date(NOW - 1),
+      state: "LIVE",
     });
-    prisma.mediaAsset.deleteMany.mockResolvedValue({ count: 0 });
+    prisma.mediaAsset.updateMany.mockResolvedValue({ count: 0 });
     const app = new Hono();
     app.get(
       "/media/:id",
@@ -728,9 +745,11 @@ describe("lazy media expiry races and failures", () => {
     );
     const response = await app.request(signed.pathname + signed.search);
     expect(response.status).toBe(404);
-    expect(prisma.mediaAsset.deleteMany).toHaveBeenCalledWith({
-      where: { id: "refreshed", expiresAt: { lte: new Date(NOW) } },
+    expect(prisma.mediaAsset.updateMany).toHaveBeenCalledWith({
+      where: { id: "refreshed", state: "LIVE", expiresAt: { lte: new Date(NOW) } },
+      data: { state: "DELETING", stateChangedAt: new Date(NOW) },
     });
+    expect(prisma.mediaAsset.deleteMany).not.toHaveBeenCalled();
     const object = await store.getStream("refreshed");
     expect(object).not.toBeNull();
     object?.stream.destroy();
@@ -741,6 +760,7 @@ describe("lazy media expiry races and failures", () => {
     prisma.mediaAsset.findUnique.mockResolvedValue({
       mime: "image/png",
       expiresAt: new Date(NOW - 1),
+      state: "LIVE",
     });
     const store = new LocalMediaStore(root);
     const unlink = vi.spyOn(store, "delete").mockRejectedValue(new Error("private path"));
@@ -761,7 +781,11 @@ describe("lazy media expiry races and failures", () => {
       );
       const response = await app.request(signed.pathname + signed.search);
       expect(response.status).toBe(404);
-      expect(prisma.$transaction).toHaveBeenCalledOnce();
+      expect(prisma.mediaAsset.updateMany).toHaveBeenCalledWith({
+        where: { id: "failed", state: "LIVE", expiresAt: { lte: new Date(NOW) } },
+        data: { state: "DELETING", stateChangedAt: new Date(NOW) },
+      });
+      expect(prisma.mediaAsset.deleteMany).not.toHaveBeenCalled();
       expect(unlink).toHaveBeenCalledOnce();
       expect(warn).toHaveBeenCalledExactlyOnceWith(
         "[media] lazy expiry deletion failed; retained for retry.",
