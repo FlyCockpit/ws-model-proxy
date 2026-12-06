@@ -14,11 +14,7 @@ minimumReleaseAgeIgnoreMissingTime: false
 # permanent exemption from the gate. Prefer an exact `<pkg>@<version>` entry so a
 # newer, unvetted release stays gated, and keep the list in block style (the
 # checker does not parse flow style).
-minimumReleaseAgeExclude:
-  # GHSA-ghv9-86vm-4v8m: cross-spawn 7.1.2 (released 2026-11-29) fixes command
-  # injection on Windows when spawning batch files; it cannot wait out the gate.
-  # drop-after: 2026-12-06
-  - cross-spawn@7.1.2
+minimumReleaseAgeExclude: []
 overrides:
   picomatch@>=4 <4.0.4: ">=4.0.4" # CVE-2026-33671 (ReDoS via extglob)
   defu@<6.1.5: ">=6.1.5" # CVE-2026-35209 (prototype pollution)
@@ -102,7 +98,7 @@ catalog:
   "@fastify/busboy": 3.2.5
   # Off-site pre-migration / scheduled backups (scripts/backup/s3.mjs, BACKUP_S3_*).
   # A root dependency so the image's prod install (--include-workspace-root) ships it.
-  "@aws-sdk/client-s3": ^3.1178.0
+  "@aws-sdk/client-s3": ^3.1179.0
   dotenv: ^18.0.10
   zod: ^4.6.7
   "@types/node": ^26.6.11
@@ -114,11 +110,11 @@ catalog:
   # query_timeout normalization). Bump deliberately, re-check those lines,
   # and run the PostgreSQL suites that pg-internals.ts names.
   pg: 8.23.1
-  hono: ^4.13.22 # GHSA-39q9-qp46-w8xg
-  "@orpc/server": ^1.16.6
-  "@orpc/openapi": ^1.16.6
-  "@orpc/zod": ^1.16.6
-  "@orpc/tanstack-query": ^1.16.6
+  hono: ^4.13.23 # GHSA-39q9-qp46-w8xg
+  "@orpc/server": ^1.16.7
+  "@orpc/openapi": ^1.16.7
+  "@orpc/zod": ^1.16.7
+  "@orpc/tanstack-query": ^1.16.7
   # Exact pins: the 1.7.x family must stay aligned so @better-auth/core and
   # plugin types resolve to a single copy. 1.7.29 fixes cross-client refresh
   # family invalidation on revoke (with wsmp's guard kept as defense in depth)
@@ -131,21 +127,21 @@ catalog:
   # MCP SDK v2 (server transport). Exact pin: the handler/auth-adapter API
   # surface is versioned with the protocol; bump deliberately.
   "@modelcontextprotocol/server": 2.4.0
-  lucide-react: ^1.80.0
+  lucide-react: ^1.83.0
   next-themes: ^0.4.6
   react: ^19.3.1
   react-dom: ^19.3.1
   # Required recharts peer; keep aligned with react.
   react-is: ^19.3.1
   # shadcn chart component (packages/ui/src/components/chart.tsx).
-  recharts: ^3.11.1
+  recharts: ^3.11.2
   # Test page chat answers (apps/web/src/components/test/chat-markdown.tsx).
   # Exact pins; raw HTML stays off (no rehype-raw).
   react-markdown: 10.1.0
   remark-gfm: 4.0.1
   sileo: ^0.1.6
   "@prisma/client": ^7.10.1
-  "@orpc/client": ^1.16.6
+  "@orpc/client": ^1.16.7
   "@types/react": ^19.3.3
   "@types/react-dom": ^19.3.0
   "@testing-library/react": 16.3.3
@@ -154,29 +150,29 @@ catalog:
   # Keep on the same release as tailwindcss.
   "@tailwindcss/vite": ^4.3.5
   typescript: ^7.0.2
-  vite: ^8.3.8
+  vite: ^8.4.0
   "@vitejs/plugin-react": ^6.3.0
-  postcss: ^8.5.33
-  "@tanstack/react-form": ^1.33.5
+  postcss: ^8.5.34
+  "@tanstack/react-form": ^1.33.6
   "@tanstack/react-query": ^5.108.4
   "@tanstack/react-query-devtools": ^5.108.4
   "@tanstack/react-router": ^1.170.46
   "@tanstack/react-router-devtools": ^1.167.4
   "@tanstack/react-router-ssr-query": ^1.167.3
-  "@tanstack/react-start": ^1.169.7
+  "@tanstack/react-start": ^1.170.0
   tsx: ^4.23.15
   vitest: ^5.1.2
   vitest-mock-extended: ^6.0.1
-  rate-limiter-flexible: ^11.5.0
-  ws: ^8.23.0
+  rate-limiter-flexible: ^11.6.1
+  ws: ^8.23.1
   nodemailer: ^10.6.1
   "@types/nodemailer": ^8.0.2
   tsdown: ^0.23.7
-  i18next: ^27.2.9
-  jsdom: 31.0.0
+  i18next: ^27.2.10
+  jsdom: 31.0.1
   react-i18next: ^18.0.3
   i18next-browser-languagedetector: ^8.3.1
-  openai: ^7.64.0
+  openai: ^7.65.0
   "@anthropic-ai/sdk": ^1.14.0
   "qrcode.react": ^4.2.0
   "@fontsource-variable/inter": ^5.3.0

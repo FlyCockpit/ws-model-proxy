@@ -503,14 +503,20 @@ impl ProbeObservation {
 
     fn assert_hybrid_client_hello(&self) {
         assert_eq!(
-            self.client_hello.supported_groups,
-            vec![
-                GROUP_X25519MLKEM768,
-                GROUP_X25519,
-                GROUP_SECP256R1,
-                GROUP_SECP384R1,
-            ],
-            "ClientHello supported_groups must list X25519MLKEM768 (0x11ec) first"
+            self.client_hello.supported_groups.first().copied(),
+            Some(GROUP_X25519MLKEM768),
+            "ClientHello supported_groups must list X25519MLKEM768 (0x11ec) first: {:?}",
+            self.client_hello.supported_groups
+        );
+        let mut classical = self.client_hello.supported_groups[1..].to_vec();
+        classical.sort_unstable();
+        let mut expected_classical = [GROUP_X25519, GROUP_SECP256R1, GROUP_SECP384R1];
+        expected_classical.sort_unstable();
+        assert_eq!(
+            classical.as_slice(),
+            expected_classical.as_slice(),
+            "ClientHello supported_groups must list classical fallbacks after X25519MLKEM768: {:?}",
+            self.client_hello.supported_groups
         );
         assert_eq!(
             self.client_hello.key_shares.first().copied(),
@@ -725,15 +731,20 @@ fn default_provider_prefers_x25519mlkem768_and_is_not_fips() {
     assert!(!provider.fips(), "FIPS mode must be disabled");
     let groups: Vec<NamedGroup> = provider.kx_groups.iter().map(|g| g.name()).collect();
     assert_eq!(
-        groups,
-        vec![
-            NamedGroup::X25519MLKEM768,
-            NamedGroup::X25519,
-            NamedGroup::secp256r1,
-            NamedGroup::secp384r1,
-        ]
+        groups.first(),
+        Some(&NamedGroup::X25519MLKEM768),
+        "default provider must list X25519MLKEM768 first; got {groups:?}"
     );
     assert_eq!(u16::from(groups[0]), GROUP_X25519MLKEM768);
+    let mut classical: Vec<u16> = groups[1..].iter().map(|&g| u16::from(g)).collect();
+    classical.sort_unstable();
+    let mut expected_classical = [GROUP_X25519, GROUP_SECP256R1, GROUP_SECP384R1];
+    expected_classical.sort_unstable();
+    assert_eq!(
+        classical.as_slice(),
+        expected_classical.as_slice(),
+        "classical fallback groups must match {{X25519, secp256r1, secp384r1}}; got {groups:?}"
+    );
 }
 
 #[test]

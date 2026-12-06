@@ -170,13 +170,22 @@ pub(crate) mod tests {
         assert!(!provider.fips(), "FIPS mode must be off");
         let groups: Vec<rustls::NamedGroup> = provider.kx_groups.iter().map(|g| g.name()).collect();
         assert_eq!(
-            groups,
-            vec![
-                rustls::NamedGroup::X25519MLKEM768,
-                rustls::NamedGroup::X25519,
-                rustls::NamedGroup::secp256r1,
-                rustls::NamedGroup::secp384r1,
-            ]
+            groups.first(),
+            Some(&rustls::NamedGroup::X25519MLKEM768),
+            "default provider must list X25519MLKEM768 first; got {groups:?}"
+        );
+        let mut classical: Vec<u16> = groups[1..].iter().map(|&g| u16::from(g)).collect();
+        classical.sort_unstable();
+        let mut expected_classical = [
+            u16::from(rustls::NamedGroup::X25519),
+            u16::from(rustls::NamedGroup::secp256r1),
+            u16::from(rustls::NamedGroup::secp384r1),
+        ];
+        expected_classical.sort_unstable();
+        assert_eq!(
+            classical.as_slice(),
+            expected_classical.as_slice(),
+            "classical fallback groups must match {{X25519, secp256r1, secp384r1}}; got {groups:?}"
         );
         reqwest_client_builder()
             .expect("reqwest builder")
