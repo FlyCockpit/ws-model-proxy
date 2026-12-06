@@ -37,15 +37,16 @@ export function useTerminalLayout() {
   // Loaded once is enough: a failed background refetch keeps the cached order (and moves on).
   const ready = layout.data !== undefined;
   const current = layout.data ?? EMPTY;
+  const latestOrder = () => queryClient.getQueryData<TerminalLayout>(queryKey) ?? current;
   const store = (patch: Partial<TerminalLayout>) => {
+    // Apply the optimistic order synchronously before cancelling any in-flight refetch so rapid
+    // consecutive moves in the same tick compose instead of racing an async `.then()`.
+    queryClient.setQueryData<TerminalLayout>(queryKey, (old) => ({
+      ...(old ?? current),
+      ...patch,
+    }));
+    void queryClient.cancelQueries({ queryKey });
     save.mutate(patch);
-    // A fetch still running would overwrite the moved order when it lands; cancel it first.
-    void queryClient.cancelQueries({ queryKey }).then(() => {
-      queryClient.setQueryData<TerminalLayout>(queryKey, (old) => ({
-        ...(old ?? current),
-        ...patch,
-      }));
-    });
   };
   return {
     /** Whether the saved order has loaded, so moves can be made (and saved). */
@@ -58,14 +59,14 @@ export function useTerminalLayout() {
      */
     saveTabOrder: (shownIds: readonly (string | null)[]) => {
       if (!ready) return null;
-      const tabs = nextSavedOrder(shownIds, current.tabs);
+      const tabs = nextSavedOrder(shownIds, latestOrder().tabs);
       store({ tabs });
       return tabs;
     },
     /** Save the node order after a move: `shownIds` are the node ids as now shown. */
     saveNodeOrder: (shownIds: readonly string[]) => {
       if (!ready) return null;
-      const nodes = nextSavedOrder(shownIds, current.nodes);
+      const nodes = nextSavedOrder(shownIds, latestOrder().nodes);
       store({ nodes });
       return nodes;
     },

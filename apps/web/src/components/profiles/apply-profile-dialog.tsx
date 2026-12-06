@@ -90,6 +90,7 @@ export function ApplyProfileDialog({
               data.refusals.length > 0 ||
               apply.isPending ||
               preview.isFetching ||
+              preview.isError ||
               nodes.isPending
             }
             onClick={() => {

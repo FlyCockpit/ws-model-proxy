@@ -84,6 +84,7 @@ function DeviceLoginPage() {
     defaultValues: { userCode: "" },
     validators: { onSubmit: z.object({ userCode: z.string().regex(/^[A-Z0-9]{4}-[A-Z0-9]{4}$/) }) },
     onSubmit: async ({ value }) => {
+      lookup.reset();
       approve.reset();
       deny.reset();
       await lookup.mutateAsync({ userCode: value.userCode }).catch(() => undefined);
@@ -113,6 +114,9 @@ function DeviceLoginPage() {
   const errorKind = error ? deviceError(error) : null;
   const disabled = status.data?.enabled === false || errorKind === "disabled";
   const busy = approve.isPending || deny.isPending;
+  const isTransientActionError = Boolean(
+    (approve.error ?? deny.error) && (errorKind === "failed" || errorKind === "limited"),
+  );
   return (
     <div className="mx-auto flex w-full min-w-0 max-w-xl flex-col gap-4">
       {done ? (
@@ -153,17 +157,21 @@ function DeviceLoginPage() {
               {t(`codeLogin.errors.${errorKind}`)}
             </p>
           ) : null}
-          {lookup.data && !errorKind ? (
+          {lookup.data && (!errorKind || isTransientActionError) ? (
             <ModelAccessReview
               machineName={lookup.data.machineName}
               busy={busy}
               onApprove={async (access) => {
+                approve.reset();
+                deny.reset();
                 await approve
                   .mutateAsync({ userCode: lookup.data.userCode, ...access })
                   .then(() => finish("approved"))
                   .catch(() => undefined);
               }}
               onDeny={() => {
+                approve.reset();
+                deny.reset();
                 deny.mutate(
                   { userCode: lookup.data.userCode },
                   { onSuccess: () => finish("denied") },

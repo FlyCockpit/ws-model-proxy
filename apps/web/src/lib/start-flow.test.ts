@@ -59,6 +59,23 @@ describe("startFlowReducer", () => {
     ).toEqual({ kind: "previewed", target: onB, preview: { fingerprint: "fp-b" } });
   });
 
+  it("drops a stale preview reply for the same target when a newer attempt is in flight", () => {
+    const state = run([
+      { type: "previewRequested", target: onA, attempt: 1 },
+      { type: "picked" },
+      { type: "previewRequested", target: onA, attempt: 2 },
+      { type: "previewResolved", target: onA, preview: { fingerprint: "fp-old" }, attempt: 1 },
+      { type: "previewFailed", target: onA, attempt: 1 },
+    ]);
+    expect(state).toEqual({ kind: "previewing", target: onA, attempt: 2 });
+    expect(
+      run(
+        [{ type: "previewResolved", target: onA, preview: { fingerprint: "fp-new" }, attempt: 2 }],
+        state,
+      ),
+    ).toEqual({ kind: "previewed", target: onA, preview: { fingerprint: "fp-new" } });
+  });
+
   it("forgets a preview when the target changes, and cannot confirm without one", () => {
     const previewed = run([
       { type: "previewRequested", target: onA },

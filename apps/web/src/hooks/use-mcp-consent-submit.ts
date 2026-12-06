@@ -31,6 +31,7 @@ type ConsentBody = NonNullable<Parameters<typeof authClient.oauth2.consent>[0]> 
 export function useMcpConsentSubmit() {
   const [phase, setPhase] = useState<ConsentPhase>("review");
   const disposed = useRef(false);
+  const inFlight = useRef(false);
 
   // Setup RESTORES the active lifetime before returning the cleanup that
   // ends it (R87/R88 P1): the app mounts under root <React.StrictMode>
@@ -43,6 +44,7 @@ export function useMcpConsentSubmit() {
   // replacement).
   useEffect(() => {
     disposed.current = false;
+    inFlight.current = false;
     return () => {
       disposed.current = true;
     };
@@ -52,6 +54,8 @@ export function useMcpConsentSubmit() {
   // Denial carries only the decision; access always comes from the person's form.
   const submit = useCallback(
     async (accept: boolean, access?: EditableAgentAccess | { modelAccess: ModelAccess }) => {
+      if (disposed.current || inFlight.current) return;
+      inFlight.current = true;
       setPhase("submitting");
       try {
         // The signed oauth_query is attached by oauthProviderClient() from
@@ -77,6 +81,8 @@ export function useMcpConsentSubmit() {
         setPhase(accept ? "error" : "denied");
       } catch {
         if (!disposed.current) setPhase("error");
+      } finally {
+        inFlight.current = false;
       }
     },
     [],

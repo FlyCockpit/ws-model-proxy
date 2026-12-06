@@ -199,7 +199,10 @@ export function useRealtimeTranscription(): RealtimeTranscription {
         return;
       }
 
+      if (generation.current !== attempt || current.current !== resources)
+        return release(resources);
       pipeWorkletToSocket(resources.node, socket);
+      dispatch({ type: "live" });
     },
     [release, stop],
   );

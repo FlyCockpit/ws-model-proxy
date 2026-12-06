@@ -14,7 +14,7 @@ import { Label } from "@ws-model-proxy/ui/components/label";
 import { ResponsiveDialog } from "@ws-model-proxy/ui/components/responsive-dialog";
 import { Skeleton } from "@ws-model-proxy/ui/components/skeleton";
 import { toast } from "@ws-model-proxy/ui/lib/toast";
-import { useReducer, useState } from "react";
+import { useReducer, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { AddToSharedPool } from "@/components/access/contribute";
@@ -33,6 +33,7 @@ import { HeldPartsRelease } from "@/components/runtimes/release-unproven";
 import { RuntimeSharingCard } from "@/components/runtimes/runtime-sharing-card";
 import { ServedModelCapabilities } from "@/components/runtimes/served-model-capabilities";
 import { type PillTone, StatusPill } from "@/components/status-pill";
+import { useAbortOnUnmount } from "@/hooks/use-abort-on-unmount";
 import {
   refusalReservationOf,
   refusalText,
@@ -484,6 +485,11 @@ function StartDialog({
   // One node per rank, in rank order; all empty: the planner picks.
   const [nodeIds, setNodeIds] = useState<string[]>(() => Array(groupSize).fill(""));
   const [flow, dispatch] = useReducer(startFlowReducer<StartPreview>, START_FLOW_INITIAL);
+  const previewAttemptRef = useRef(0);
+  const activePreviewAttemptRef = useRef<number | null>(null);
+  const confirmingRef = useRef(false);
+  const abortRef = useRef<AbortController | null>(null);
+  const isMountedRef = useAbortOnUnmount(abortRef);
   const previewCall = useMutation({
     ...orpc.runtimes.start.mutationOptions(),
     meta: { skipGlobalErrorToast: true },
@@ -496,27 +502,46 @@ function StartDialog({
   const pickProblem = pickProblemOf(chosen, groupSize);
   const preview = shownPreview(flow);
   const busy = flow.kind === "previewing" || flow.kind === "confirming" || flow.kind === "done";
+  const handleClose = () => {
+    if (confirmingRef.current || flow.kind === "confirming" || flow.kind === "done") return;
+    onClose();
+  };
 
   const requestPreview = async () => {
-    // The preview is tagged with the target it plans; a reply for an older pick is dropped.
+    if (
+      activePreviewAttemptRef.current !== null ||
+      confirmingRef.current ||
+      flow.kind === "confirming" ||
+      flow.kind === "done"
+    )
+      return;
+    // Tag every preview with its target and monotonic attempt so a stale reply for the same
+    // target from an earlier attempt is dropped.
     const target = startTarget(instanceId, chosen, groupSize);
-    dispatch({ type: "previewRequested", target });
+    const attempt = ++previewAttemptRef.current;
+    activePreviewAttemptRef.current = attempt;
+    dispatch({ type: "previewRequested", target, attempt });
     try {
       const result = await previewCall.mutateAsync({
         runtimeId: runtime.id,
         ...target,
         preview: true,
       });
+      if (!isMountedRef.current) return;
       if (result.mode === "preview")
-        dispatch({ type: "previewResolved", target, preview: result.preview });
-      else dispatch({ type: "previewFailed", target });
+        dispatch({ type: "previewResolved", target, preview: result.preview, attempt });
+      else dispatch({ type: "previewFailed", target, attempt });
     } catch (error) {
-      dispatch({ type: "previewFailed", target });
-      toast.error(refusalText(error));
+      if (!isMountedRef.current) return;
+      dispatch({ type: "previewFailed", target, attempt });
+      if (previewAttemptRef.current === attempt) toast.error(refusalText(error));
+    } finally {
+      if (activePreviewAttemptRef.current === attempt) activePreviewAttemptRef.current = null;
     }
   };
   const confirm = async () => {
-    if (flow.kind !== "previewed") return;
+    if (flow.kind !== "previewed" || confirmingRef.current) return;
+    confirmingRef.current = true;
     // Confirm exactly what was previewed: its target with its fingerprint.
     const { target, preview: confirmed } = flow;
     dispatch({ type: "confirmRequested" });
@@ -529,10 +554,12 @@ function StartDialog({
       dispatch({ type: "confirmSucceeded" });
       await invalidate();
       toast.success(t("dashboard:runtime.startRequested"));
-      onClose();
+      if (isMountedRef.current) onClose();
     } catch (error) {
       toast.error(refusalText(error));
       dispatch({ type: "confirmFailed" });
+    } finally {
+      confirmingRef.current = false;
     }
   };
 
@@ -540,13 +567,18 @@ function StartDialog({
     <ResponsiveDialog
       open
       onOpenChange={(open) => {
-        if (!open) onClose();
+        if (!open) handleClose();
       }}
       title={instanceId ? t("dashboard:runtime.restart") : t("dashboard:runtime.start")}
       description={t("dashboard:runtime.startHint")}
       footer={
         <div className="flex flex-col gap-2 sm:flex-row sm:justify-end">
-          <Button variant="outline" size="touch" onClick={onClose}>
+          <Button
+            variant="outline"
+            size="touch"
+            disabled={flow.kind === "confirming" || flow.kind === "done"}
+            onClick={handleClose}
+          >
             {t("common:actions.cancel")}
           </Button>
           {preview && preview.refusals.length === 0 ? (
@@ -569,6 +601,8 @@ function StartDialog({
             value={nodeIds}
             disabled={flow.kind === "confirming" || flow.kind === "done"}
             onChange={(next) => {
+              previewAttemptRef.current += 1;
+              activePreviewAttemptRef.current = null;
               setNodeIds(next);
               dispatch({ type: "picked" });
             }}

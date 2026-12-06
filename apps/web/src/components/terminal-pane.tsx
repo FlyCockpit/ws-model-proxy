@@ -19,7 +19,11 @@ type TerminalPaneProps = {
   typedCommandNote?: TypedCommandNote | null;
   /** Dismiss on the note: the tab's command shows no note again. */
   dismissTypedCommandNote?: (localId: string) => void;
-  registerPasteMode?: (localId: string, read: (() => boolean) | null) => void;
+  registerPasteMode?: (
+    localId: string,
+    read: (() => boolean) | null,
+    isPending?: (() => boolean) | null,
+  ) => void;
   pasteModeChanged?: (localId: string) => void;
   localId: string;
   active: boolean;

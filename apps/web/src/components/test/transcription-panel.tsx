@@ -4,13 +4,14 @@ import { Button } from "@ws-model-proxy/ui/components/button";
 import { Input } from "@ws-model-proxy/ui/components/input";
 import { Label } from "@ws-model-proxy/ui/components/label";
 import { FileAudio, Loader2 } from "lucide-react";
-import { useId } from "react";
+import { useId, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { z } from "zod";
 
 import { FieldErrors } from "@/components/field-errors";
 import { LiveTranscriptionPanel } from "@/components/test/live-transcription-panel";
 import { TestErrorNotice } from "@/components/test/test-error";
+import { useAbortOnUnmount } from "@/hooks/use-abort-on-unmount";
 import { sendTestTranscription, type TestTarget, testErrorOf } from "@/lib/test-relay";
 
 /** The session Test routes take at most 10 MiB per request (the server's global body limit). */
@@ -23,13 +24,24 @@ const MAX_FILE_BYTES = 9.5 * 1024 * 1024;
 export function TranscriptionPanel({ target }: { target: TestTarget }) {
   const { t } = useTranslation(["dashboard"]);
   const ids = useId();
+  const abortControllerRef = useRef<AbortController | null>(null);
+  useAbortOnUnmount(abortControllerRef);
   const transcribe = useMutation({
-    mutationFn: (input: { file: File; language: string }) =>
-      sendTestTranscription({
-        model: target.model,
-        file: input.file,
-        ...(input.language ? { language: input.language } : {}),
-      }),
+    mutationFn: async (input: { file: File; language: string }) => {
+      abortControllerRef.current?.abort();
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+      try {
+        return await sendTestTranscription({
+          model: target.model,
+          file: input.file,
+          ...(input.language ? { language: input.language } : {}),
+          signal: controller.signal,
+        });
+      } finally {
+        if (abortControllerRef.current === controller) abortControllerRef.current = null;
+      }
+    },
     meta: { skipGlobalErrorToast: true },
   });
   const form = useForm({

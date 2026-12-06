@@ -73,6 +73,9 @@ export function AgentUpdateAllPanel({ overview }: { overview: AgentUpdateOvervie
   const outdated = overview.nodes.filter((node) => node.outdated).length;
   const batch = overview.batch;
   const running = batch?.state === "running";
+  // Reset choosing when eligibility disappears or a batch starts so the dialog cannot
+  // spontaneously reopen if eligibility later returns.
+  if (choosing && (eligible.length === 0 || running)) setChoosing(false);
   if (outdated === 0 && !batch) return null;
   return (
     <Card className="min-w-0">

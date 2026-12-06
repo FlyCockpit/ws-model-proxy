@@ -150,6 +150,8 @@ describe("useRealtimeTranscription", () => {
       FakeSocket.last?.serverEvent({ type: "session.created" });
     });
     expect(getUserMedia).toHaveBeenCalledOnce();
+    // Admission alone does not mark the UI live while microphone setup is still pending.
+    expect(hook.result.current.state.phase).toBe("starting");
     act(() => FakeSocket.last?.serverClose(1011));
     await act(async () => {
       grant({ getTracks: () => [track] });

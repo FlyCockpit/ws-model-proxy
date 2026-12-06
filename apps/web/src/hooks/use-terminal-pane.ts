@@ -20,7 +20,11 @@ import { useTerminalModifiers } from "@/stores/terminal-modifiers";
 export const TERMINAL_FONT_BADGE_MS = 1400;
 
 type TerminalPaneHandlers = {
-  registerPasteMode?: (localId: string, read: (() => boolean) | null) => void;
+  registerPasteMode?: (
+    localId: string,
+    read: (() => boolean) | null,
+    isPending?: (() => boolean) | null,
+  ) => void;
   pasteModeChanged?: (localId: string) => void;
   localId: string;
   active: boolean;
@@ -130,8 +134,12 @@ export function useTerminalPane(handlers: TerminalPaneHandlers): {
 
   useEffect(() => {
     if (!host) return;
-    handlersRef.current.registerPasteMode?.(localId, xtermRef.current.controls.bracketedPaste);
-    return () => handlersRef.current.registerPasteMode?.(localId, null);
+    handlersRef.current.registerPasteMode?.(
+      localId,
+      xtermRef.current.controls.bracketedPaste,
+      xtermRef.current.hasPendingWrites,
+    );
+    return () => handlersRef.current.registerPasteMode?.(localId, null, null);
   }, [handlersRef, host, localId, xtermRef]);
 
   // Subscribe only once xterm exists. Until then the session hook keeps the

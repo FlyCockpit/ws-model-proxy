@@ -99,6 +99,48 @@ function draftFromConfig(config: ReasoningConfig | undefined): SurfaceDraft {
   };
 }
 
+function pruneBudgetByLevel(
+  budgetByLevel: Partial<Record<ReasoningLevel, number>> | undefined,
+  allowedLevels: readonly ReasoningLevel[],
+): Partial<Record<ReasoningLevel, number>> | undefined {
+  if (!budgetByLevel) return undefined;
+  const entries = (Object.entries(budgetByLevel) as [ReasoningLevel, number | undefined][]).filter(
+    ([level, budget]) =>
+      budget !== undefined && (allowedLevels.length === 0 || allowedLevels.includes(level)),
+  );
+  if (entries.length === 0) return undefined;
+  return Object.fromEntries(entries) as Partial<Record<ReasoningLevel, number>>;
+}
+
+function isSurfaceDraftEmpty(draft: SurfaceDraft): boolean {
+  return (
+    draft.supportedLevels.length === 0 && draft.defaultLevel === "" && draft.encodingKind === ""
+  );
+}
+
+function seedAllDraftFromSurfaces(
+  surfaces: Record<ReasoningContractSurface, SurfaceDraft>,
+): SurfaceDraft {
+  const populated = reasoningContractSurfaces
+    .map((surface) => surfaces[surface])
+    .filter((draft) => draft.supportedLevels.length > 0 || draft.defaultLevel !== "");
+  if (populated.length === 0) return emptySurfaceDraft();
+  const first = populated[0];
+  if (!first) return emptySurfaceDraft();
+  const levels = orderReasoningLevels(populated.flatMap((draft) => draft.supportedLevels));
+  const defaults = new Set(
+    populated.map((draft) => draft.defaultLevel).filter((level) => level !== ""),
+  );
+  const sharedDefault = defaults.size === 1 ? ([...defaults][0] ?? "") : first.defaultLevel;
+  const defaultLevel =
+    sharedDefault && (levels.length === 0 || levels.includes(sharedDefault)) ? sharedDefault : "";
+  return {
+    supportedLevels: levels,
+    defaultLevel,
+    encodingKind: "",
+  };
+}
+
 function configFromDraft(draft: SurfaceDraft, allowEncoding: boolean): ReasoningConfig | undefined {
   const supportedLevels =
     draft.supportedLevels.length > 0 ? orderReasoningLevels(draft.supportedLevels) : undefined;
@@ -106,10 +148,13 @@ function configFromDraft(draft: SurfaceDraft, allowEncoding: boolean): Reasoning
     draft.defaultLevel && (!supportedLevels || supportedLevels.includes(draft.defaultLevel))
       ? draft.defaultLevel
       : undefined;
+  const prunedBudget = supportedLevels
+    ? pruneBudgetByLevel(draft.budgetByLevel, supportedLevels)
+    : draft.budgetByLevel;
   const encoding: ReasoningEncoding | undefined =
     allowEncoding && draft.encodingKind
-      ? draft.encodingKind === "anthropic_thinking" && draft.budgetByLevel
-        ? { kind: "anthropic_thinking", budgetByLevel: draft.budgetByLevel }
+      ? draft.encodingKind === "anthropic_thinking" && prunedBudget
+        ? { kind: "anthropic_thinking", budgetByLevel: prunedBudget }
         : ({ kind: draft.encodingKind } as ReasoningEncoding)
       : undefined;
   if (!supportedLevels && !defaultLevel && !encoding) return undefined;
@@ -335,10 +380,23 @@ function ReasoningConfigEditor({
                         : nextLevels.length > 0 && !nextLevels.includes(draft.defaultLevel))
                         ? ""
                         : draft.defaultLevel;
+                    const nextBudget =
+                      next !== true && draft.budgetByLevel
+                        ? pruneBudgetByLevel(
+                            Object.fromEntries(
+                              Object.entries(draft.budgetByLevel).filter(([key]) => key !== level),
+                            ) as Partial<Record<ReasoningLevel, number>>,
+                            nextLevels,
+                          )
+                        : nextLevels.length > 0
+                          ? pruneBudgetByLevel(draft.budgetByLevel, nextLevels)
+                          : draft.budgetByLevel;
+                    const { budgetByLevel: _dropped, ...draftRest } = draft;
                     onChange({
-                      ...draft,
+                      ...draftRest,
                       supportedLevels: nextLevels,
                       defaultLevel: nextDefault,
+                      ...(nextBudget ? { budgetByLevel: nextBudget } : {}),
                     });
                   }}
                 />
@@ -488,7 +546,11 @@ function CapabilityForm({ model, onDone }: { model: ServedModel; onDone: () => v
         if (allChanged) {
           const allConfig = configFromDraft(value.allReasoning, false);
           if (allConfig) reasoningConfig = allConfig;
-          else if (model.reasoningConfigOverridden) reasoningConfig = null;
+          // Only treat an empty "all" draft as clearing an override when the form started in
+          // "all" scope; switching from "per_surface" to "all" without choosing levels must not
+          // silently wipe existing per-surface overrides (use "Clear override" instead).
+          else if (initialReasoning.reasoningScope === "all" && model.reasoningConfigOverridden)
+            reasoningConfig = null;
         }
       } else {
         // Per-surface mode: send ONLY surfaces the user actually changed so untouched
@@ -662,7 +724,49 @@ function CapabilityForm({ model, onDone }: { model: ServedModel; onDone: () => v
                           {(field) => (
                             <SegmentedControl
                               value={field.state.value}
-                              onChange={field.handleChange}
+                              onChange={(nextScope) => {
+                                field.handleChange(nextScope);
+                                if (
+                                  nextScope === "all" &&
+                                  isSurfaceDraftEmpty(form.state.values.allReasoning)
+                                ) {
+                                  const seeded = seedAllDraftFromSurfaces(
+                                    form.state.values.surfaceReasoning,
+                                  );
+                                  if (!isSurfaceDraftEmpty(seeded)) {
+                                    form.setFieldValue("allReasoning", seeded);
+                                  }
+                                } else if (
+                                  nextScope === "per_surface" &&
+                                  !isSurfaceDraftEmpty(form.state.values.allReasoning) &&
+                                  JSON.stringify(form.state.values.allReasoning) !==
+                                    initialAllSnapshot &&
+                                  reasoningContractSurfaces.every(
+                                    (surface) =>
+                                      isSurfaceDraftEmpty(
+                                        form.state.values.surfaceReasoning[surface],
+                                      ) ||
+                                      (initialReasoning.reasoningScope === "all" &&
+                                        JSON.stringify(
+                                          form.state.values.surfaceReasoning[surface],
+                                        ) === initialSurfaceSnapshots[surface]),
+                                  )
+                                ) {
+                                  const shared: SurfaceDraft = {
+                                    supportedLevels: [
+                                      ...form.state.values.allReasoning.supportedLevels,
+                                    ],
+                                    defaultLevel: form.state.values.allReasoning.defaultLevel,
+                                    encodingKind: "",
+                                  };
+                                  for (const surface of reasoningContractSurfaces) {
+                                    form.setFieldValue(`surfaceReasoning.${surface}`, {
+                                      ...shared,
+                                      supportedLevels: [...shared.supportedLevels],
+                                    });
+                                  }
+                                }
+                              }}
                               items={scopeItems}
                               ariaLabel={t(
                                 "dashboard:runtime.capabilities.reasoningConfig.scopeLabel",

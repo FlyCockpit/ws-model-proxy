@@ -75,6 +75,30 @@ it("an unmounted consent transaction cannot navigate on a late response", async 
   expect(navigations).not.toHaveBeenCalled();
 });
 
+it("ignores duplicate concurrent submits while one consent request is in flight", async () => {
+  let finish = (_response: Response) => {};
+  fetchMock.mockImplementation(
+    () =>
+      new Promise<Response>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const { result } = renderHook(() => useMcpConsentSubmit());
+  let first: Promise<void>;
+  let second: Promise<void>;
+  act(() => {
+    first = result.current.submit(true);
+    second = result.current.submit(false);
+  });
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+  await act(async () => {
+    finish(Response.json({ redirect: true, url: "http://127.0.0.1:45123/callback?code=once" }));
+    await Promise.all([first, second]);
+  });
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  expect(navigations).toHaveBeenCalledExactlyOnceWith("http://127.0.0.1:45123/callback?code=once");
+});
+
 it.each(["email", "totp", "otp"])(
   "%s sign-in continuation leaves navigation to the caller",
   async (method) => {

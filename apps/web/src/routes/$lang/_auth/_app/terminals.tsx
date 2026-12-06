@@ -37,6 +37,7 @@ import { TerminalSettingsMenu } from "@/components/terminal-settings-menu";
 import { TerminalUtilities } from "@/components/terminal-utilities";
 import { TimeAgo } from "@/components/time-ago";
 import { WideContent } from "@/components/wide-content";
+import { useAbortOnUnmount } from "@/hooks/use-abort-on-unmount";
 import { useHideAppChrome } from "@/hooks/use-hide-app-chrome";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { type ReorderDrag, usePointerReorder } from "@/hooks/use-pointer-reorder";
@@ -997,10 +998,12 @@ function WaitingStep({
       }),
     ]);
   };
+  const attachAbortRef = useRef<AbortController | null>(null);
+  const isMountedRef = useAbortOnUnmount(attachAbortRef);
   const attach = useMutation(
     orpc.runtimes.steps.attach.mutationOptions({
       onSuccess: (data) => {
-        if (nodeId)
+        if (isMountedRef.current && nodeId)
           sessions.openTicket({ cliDeviceId: nodeId, ticket: data.ticket, stepId: item.stepId });
       },
       onError: (error) => toast.error(stepRefusalText(error, t)),
@@ -1136,7 +1139,9 @@ function QueuedCommands({
                 <Button
                   type="button"
                   size="touch"
-                  disabled={!ready || run.isPending || terminalsOff(item.nodeId)}
+                  disabled={
+                    !ready || run.isPending || dismiss.isPending || terminalsOff(item.nodeId)
+                  }
                   onClick={() => run.mutate({ queuedCommandId: item.id, ...INITIAL_SIZE })}
                 >
                   {t("terminals:run")}
@@ -1145,7 +1150,7 @@ function QueuedCommands({
                   type="button"
                   variant="ghost"
                   size="touch"
-                  disabled={dismiss.isPending}
+                  disabled={run.isPending || dismiss.isPending}
                   onClick={() => dismiss.mutate({ queuedCommandId: item.id })}
                 >
                   {t("terminals:dismiss")}

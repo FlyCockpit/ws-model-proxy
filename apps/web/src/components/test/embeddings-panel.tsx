@@ -4,12 +4,13 @@ import { Button } from "@ws-model-proxy/ui/components/button";
 import { Label } from "@ws-model-proxy/ui/components/label";
 import { Textarea } from "@ws-model-proxy/ui/components/textarea";
 import { Loader2, Send } from "lucide-react";
-import { useId } from "react";
+import { useId, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { z } from "zod";
 import { FieldErrors } from "@/components/field-errors";
 import { TestErrorNotice } from "@/components/test/test-error";
 import { WideContent } from "@/components/wide-content";
+import { useAbortOnUnmount } from "@/hooks/use-abort-on-unmount";
 import {
   type EmbeddingSummary,
   sendTestEmbeddings,
@@ -34,8 +35,23 @@ function inputLines(text: string): string[] {
 export function EmbeddingsPanel({ target }: { target: TestTarget }) {
   const { t } = useTranslation(["dashboard"]);
   const id = useId();
+  const abortControllerRef = useRef<AbortController | null>(null);
+  useAbortOnUnmount(abortControllerRef);
   const embed = useMutation({
-    mutationFn: (inputs: string[]) => sendTestEmbeddings({ model: target.model, inputs }),
+    mutationFn: async (inputs: string[]) => {
+      abortControllerRef.current?.abort();
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+      try {
+        return await sendTestEmbeddings({
+          model: target.model,
+          inputs,
+          signal: controller.signal,
+        });
+      } finally {
+        if (abortControllerRef.current === controller) abortControllerRef.current = null;
+      }
+    },
     meta: { skipGlobalErrorToast: true },
   });
   const form = useForm({

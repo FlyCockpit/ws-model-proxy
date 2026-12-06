@@ -260,20 +260,18 @@ describe("device login", () => {
     expect(screen.queryByText("codeLogin.done")).toBeNull();
   });
   it.each(["approve", "deny"] as const)(
-    "retries the same code after a transient %s failure",
+    "keeps the review card mounted to retry directly after a transient %s failure",
     async (action) => {
       mocks[action].mockRejectedValueOnce({ code: "INTERNAL_SERVER_ERROR", message: "try again" });
       await mount();
       await lookup();
       fireEvent.click(await screen.findByRole("button", { name: `modelLogin.${action}` }));
       expect((await screen.findByRole("alert")).textContent).toBe("codeLogin.errors.failed");
-      // Submit unchanged: onChange must not be needed to clear the old error.
-      fireEvent.click(screen.getByRole("button", { name: "codeLogin.continue" }));
-      expect(await screen.findByText("workstation")).toBeTruthy();
-      expect(screen.queryByRole("alert")).toBeNull();
+      // The review stays mounted so the person can retry Approve/Deny directly.
+      expect(screen.getByText("workstation")).toBeTruthy();
       fireEvent.click(screen.getByRole("button", { name: `modelLogin.${action}` }));
       expect(await screen.findByText("codeLogin.done")).toBeTruthy();
-      expect(mocks.lookup).toHaveBeenCalledTimes(2);
+      expect(mocks.lookup).toHaveBeenCalledTimes(1);
     },
   );
   it("denies without granting model access", async () => {

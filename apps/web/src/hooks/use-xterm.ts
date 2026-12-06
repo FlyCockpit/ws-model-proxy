@@ -148,6 +148,8 @@ export function useXterm(options: XtermOptions): {
   followResize: (size: TerminalSize) => void;
   /** The scrollback and screen as plain text, for Select text mode. */
   snapshot: () => string;
+  /** Whether xterm still has queued writes not yet parsed (bracketed paste mode may change). */
+  hasPendingWrites: () => boolean;
   /** On-screen controls for this terminal (a stable object). */
   controls: TerminalControls;
 } {
@@ -836,6 +838,8 @@ export function useXterm(options: XtermOptions): {
     return lines.join("\n");
   }, []);
 
+  const hasPendingWrites = useCallback(() => !termRef.current || pendingWritesRef.current > 0, []);
+
   return {
     containerRef: setContainer,
     host: container,
@@ -846,6 +850,7 @@ export function useXterm(options: XtermOptions): {
     focus,
     followResize,
     snapshot,
+    hasPendingWrites,
     controls,
   };
 }

@@ -439,7 +439,11 @@ export function useTerminalSessions(options: UseTerminalSessionsOptions = {}): {
    */
   sendInput: (localId: string, data: string | Uint8Array, origin?: TerminalInputOrigin) => void;
   /** Register this pane's live, fully parsed xterm paste-mode reader. */
-  registerPasteMode: (localId: string, read: (() => boolean) | null) => void;
+  registerPasteMode: (
+    localId: string,
+    read: (() => boolean) | null,
+    isPending?: (() => boolean) | null,
+  ) => void;
   pasteModeChanged: (localId: string) => void;
   /** Dismiss on a tab's command note: that command shows no note again. */
   dismissTypedCommandNote: (localId: string) => void;
@@ -564,6 +568,7 @@ export function useTerminalSessions(options: UseTerminalSessionsOptions = {}): {
   /** State outlives an attach: a command is typed at most once per tab. */
   const typedCommandsRef = useRef(new Map<string, TypedCommand>());
   const pasteModeRef = useRef(new Map<string, () => boolean>());
+  const pastePendingRef = useRef(new Map<string, () => boolean>());
   const pasteGraceOverRef = useRef(new Set<string>());
   const pasteNoticeTimersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   /**
@@ -715,7 +720,7 @@ export function useTerminalSessions(options: UseTerminalSessionsOptions = {}): {
     [attachments],
   );
 
-  const removeTab = useCallback(
+  const disposeTabResources = useCallback(
     (tab: TerminalTab) => {
       const localId = tab.localId;
       if (!tab.terminalId) {
@@ -726,6 +731,7 @@ export function useTerminalSessions(options: UseTerminalSessionsOptions = {}): {
       typedCommandsRef.current.delete(localId);
       typedReadyRef.current.delete(localId);
       pasteModeRef.current.delete(localId);
+      pastePendingRef.current.delete(localId);
       pasteGraceOverRef.current.delete(localId);
       clearTimer(pasteNoticeTimersRef.current, localId);
       clearTimer(typedTimersRef.current, localId);
@@ -751,16 +757,24 @@ export function useTerminalSessions(options: UseTerminalSessionsOptions = {}): {
       viewRef.current.delete(localId);
       ownSizeRef.current.delete(localId);
       pendingResizeRef.current.delete(localId);
+      measurableRef.current.delete(localId);
+    },
+    [abandonHandshake, attachments, clearTimer, closes],
+  );
+
+  const removeTab = useCallback(
+    (tab: TerminalTab) => {
+      const localId = tab.localId;
+      disposeTabResources(tab);
       const remaining = tabsRef.current.filter((item) => item.localId !== localId);
       tabsRef.current = remaining;
       setTabs((current) => current.filter((item) => item.localId !== localId));
       if (activeRef.current === localId) {
         setActiveLocalId(remaining[remaining.length - 1]?.localId ?? null);
       }
-      measurableRef.current.delete(localId);
       if (selectingRef.current === localId) changeSelecting(null);
     },
-    [abandonHandshake, attachments, changeSelecting, clearTimer, closes, setActiveLocalId],
+    [changeSelecting, disposeTabResources, setActiveLocalId],
   );
 
   /**
@@ -889,6 +903,11 @@ export function useTerminalSessions(options: UseTerminalSessionsOptions = {}): {
     [],
   );
 
+  const pasteModePending = useCallback(
+    (localId: string) => pastePendingRef.current.get(localId)?.() === true,
+    [],
+  );
+
   const typedAllowed = useCallback(
     (localId: string, item: InputItem): boolean => {
       if (item.origin !== "typed") return true;
@@ -941,9 +960,11 @@ export function useTerminalSessions(options: UseTerminalSessionsOptions = {}): {
   );
 
   const registerPasteMode = useCallback(
-    (localId: string, read: (() => boolean) | null) => {
+    (localId: string, read: (() => boolean) | null, isPending?: (() => boolean) | null) => {
       if (read) pasteModeRef.current.set(localId, read);
       else pasteModeRef.current.delete(localId);
+      if (isPending) pastePendingRef.current.set(localId, isPending);
+      else pastePendingRef.current.delete(localId);
       scheduleTypedCommand(localId);
     },
     [scheduleTypedCommand],
@@ -955,12 +976,13 @@ export function useTerminalSessions(options: UseTerminalSessionsOptions = {}): {
         command?.phase === "waiting" &&
         pasteGraceOverRef.current.has(localId) &&
         commandNeedsPaste(command.text) &&
-        !safePasteReady(localId)
+        !safePasteReady(localId) &&
+        !pasteModePending(localId)
       )
         notTypable(localId);
       scheduleTypedCommand(localId);
     },
-    [notTypable, safePasteReady, scheduleTypedCommand],
+    [notTypable, pasteModePending, safePasteReady, scheduleTypedCommand],
   );
 
   /** Output as delivered to a pane: marked `retired` when its attach has ended. */
@@ -998,7 +1020,12 @@ export function useTerminalSessions(options: UseTerminalSessionsOptions = {}): {
             setTimeout(() => {
               pasteNoticeTimersRef.current.delete(localId);
               pasteGraceOverRef.current.add(localId);
-              if (command.phase === "waiting" && !safePasteReady(localId)) notTypable(localId);
+              if (
+                command.phase === "waiting" &&
+                !safePasteReady(localId) &&
+                !pasteModePending(localId)
+              )
+                notTypable(localId);
             }, TYPED_COMMAND_PASTE_GRACE_MS),
           );
         }
@@ -1019,7 +1046,7 @@ export function useTerminalSessions(options: UseTerminalSessionsOptions = {}): {
       if (queued.length > OUTPUT_BUFFER_EVENTS) queued.shift();
       buffersRef.current.set(localId, queued);
     },
-    [attachments, delivered, notTypable, safePasteReady, scheduleTypedCommand],
+    [attachments, delivered, notTypable, pasteModePending, safePasteReady, scheduleTypedCommand],
   );
 
   const applyPtySize = useCallback(
@@ -1164,7 +1191,8 @@ export function useTerminalSessions(options: UseTerminalSessionsOptions = {}): {
             if (
               pasteGraceOverRef.current.has(localId) &&
               commandNeedsPaste(command.text) &&
-              !safePasteReady(localId)
+              !safePasteReady(localId) &&
+              !pasteModePending(localId)
             )
               notTypable(localId);
           }
@@ -1173,7 +1201,7 @@ export function useTerminalSessions(options: UseTerminalSessionsOptions = {}): {
       }
       if (restored) scheduleTypedCommand(localId);
     },
-    [notTypable, safePasteReady, scheduleTypedCommand],
+    [notTypable, pasteModePending, safePasteReady, scheduleTypedCommand],
   );
 
   /**
@@ -2310,7 +2338,7 @@ export function useTerminalSessions(options: UseTerminalSessionsOptions = {}): {
       });
     const kept = settle(tabsRef.current);
     for (const tab of tabsRef.current)
-      if (!kept.some((item) => item.localId === tab.localId)) attachments.delete(tab.localId);
+      if (!kept.some((item) => item.localId === tab.localId)) disposeTabResources(tab);
     tabsRef.current = kept;
     setTabs(settle);
     // Settling removes opening tabs: the active tab (and Select text with it) must still name a
@@ -2318,7 +2346,7 @@ export function useTerminalSessions(options: UseTerminalSessionsOptions = {}): {
     const remaining = tabsRef.current;
     if (activeRef.current !== null && !remaining.some((tab) => tab.localId === activeRef.current))
       setActiveLocalId(remaining[remaining.length - 1]?.localId ?? null);
-  }, [attachments, closes, retireAttachment, setActiveLocalId]);
+  }, [attachments, closes, disposeTabResources, retireAttachment, setActiveLocalId]);
 
   /**
    * A new socket: nothing sent before it opened reached the relay. Drop those
@@ -2502,17 +2530,17 @@ export function useTerminalSessions(options: UseTerminalSessionsOptions = {}): {
     }
   }, [attachments, identity.status, retryTab]);
 
+  const socketStatusRef = useLatestRef(socket.status);
   const selectTab = useCallback(
     (localId: string) => {
       setActiveLocalId(localId);
+      if (socketStatusRef.current !== "open") return;
       const tab = tabsRef.current.find((item) => item.localId === localId);
       if (!tab || !canAttach(tab)) return;
       attach(tab);
     },
-    [attach, canAttach],
+    [attach, canAttach, setActiveLocalId, socketStatusRef],
   );
-
-  const socketStatusRef = useLatestRef(socket.status);
   const refreshClis = useCallback((): Promise<void> => {
     if (socketStatusRef.current !== "open") return Promise.resolve();
     return new Promise<void>((resolve) => {
@@ -2644,6 +2672,8 @@ export function useTerminalSessions(options: UseTerminalSessionsOptions = {}): {
       for (const event of queued) listener(delivered(localId, event));
       return () => {
         if (listenersRef.current.get(localId) === listener) listenersRef.current.delete(localId);
+        if (reset && resettersRef.current.get(localId) === reset)
+          resettersRef.current.delete(localId);
         if (retire && retireRef.current.get(localId) === retire) retireRef.current.delete(localId);
       };
     },

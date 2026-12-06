@@ -14,7 +14,7 @@ export type StartTarget =
 
 export type StartFlow<Preview> =
   | { kind: "picking" }
-  | { kind: "previewing"; target: StartTarget }
+  | { kind: "previewing"; target: StartTarget; attempt?: number }
   | { kind: "previewed"; target: StartTarget; preview: Preview }
   | { kind: "confirming"; target: StartTarget; preview: Preview }
   | { kind: "done" };
@@ -22,9 +22,9 @@ export type StartFlow<Preview> =
 export type StartFlowEvent<Preview> =
   /** The person changed the target: any preview is for another target now. */
   | { type: "picked" }
-  | { type: "previewRequested"; target: StartTarget }
-  | { type: "previewResolved"; target: StartTarget; preview: Preview }
-  | { type: "previewFailed"; target: StartTarget }
+  | { type: "previewRequested"; target: StartTarget; attempt?: number }
+  | { type: "previewResolved"; target: StartTarget; preview: Preview; attempt?: number }
+  | { type: "previewFailed"; target: StartTarget; attempt?: number }
   | { type: "confirmRequested" }
   /** The confirm was refused (stale fingerprint, a new refusal...): preview again. */
   | { type: "confirmFailed" }
@@ -67,14 +67,22 @@ export function startFlowReducer<Preview>(
       return state.kind === "confirming" || state.kind === "done" ? state : { kind: "picking" };
     case "previewRequested":
       return state.kind === "picking" || state.kind === "previewed"
-        ? { kind: "previewing", target: event.target }
+        ? {
+            kind: "previewing",
+            target: event.target,
+            ...(event.attempt !== undefined ? { attempt: event.attempt } : {}),
+          }
         : state;
     case "previewResolved":
-      return state.kind === "previewing" && sameStartTarget(state.target, event.target)
+      return state.kind === "previewing" &&
+        state.attempt === event.attempt &&
+        sameStartTarget(state.target, event.target)
         ? { kind: "previewed", target: state.target, preview: event.preview }
         : state;
     case "previewFailed":
-      return state.kind === "previewing" && sameStartTarget(state.target, event.target)
+      return state.kind === "previewing" &&
+        state.attempt === event.attempt &&
+        sameStartTarget(state.target, event.target)
         ? { kind: "picking" }
         : state;
     case "confirmRequested":

@@ -2199,6 +2199,36 @@ describe("useTerminalSessions terminal tickets", () => {
     },
   );
 
+  it("waits to declare a multi-line command unsupported while xterm still has pending writes", async () => {
+    const view = await openWith("echo a\necho b");
+    const cli = await openAsCli();
+    await waitFor(() => expect(view.result.current.tabs[0]?.status.phase).toBe("live"));
+    const localId = view.result.current.tabs[0]?.localId ?? "";
+    let pending = true;
+    let supported = false;
+    act(() => {
+      view.result.current.registerPasteMode(
+        localId,
+        () => !pending && supported,
+        () => pending,
+      );
+    });
+    useFakeClock();
+    await liveOutput(cli, "\x1b[?2004h$ ");
+    await settle();
+    // Grace timer fires while xterm has not yet parsed the queued write.
+    await advanceClock(2100);
+    expect(view.result.current.tabs[0]?.typedCommandNote).toBeUndefined();
+    // Once xterm parses the write and enables bracketed paste, the command types normally.
+    pending = false;
+    supported = true;
+    act(() => view.result.current.pasteModeChanged(localId));
+    await advanceClock(400);
+    await settle();
+    expect(view.result.current.tabs[0]?.typedCommandNote).toBeUndefined();
+    expect(socket.sendFrame).toHaveBeenCalled();
+  });
+
   it.each(["echo queued", "echo a\necho b"])(
     "cancels %j as soon as an image upload starts, before the quiet timeout",
     async (command) => {

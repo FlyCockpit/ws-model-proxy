@@ -91,7 +91,9 @@ function applyEvent(state: RealtimeState, raw: unknown): RealtimeState {
   const itemId = text(event.item_id);
   switch (event.type) {
     case "session.created":
-      return { ...state, phase: "live" };
+      // Admission alone does not mean audio capture is ready; the hook dispatches `live`
+      // only after microphone and AudioWorklet setup complete.
+      return state;
     case "input_audio_buffer.committed":
       return itemId ? { ...state, items: upsert(state.items, itemId, (item) => item) } : state;
     case "conversation.item.input_audio_transcription.delta": {

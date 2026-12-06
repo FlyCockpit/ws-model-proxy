@@ -47,12 +47,14 @@ describe("realtime transcription helpers", () => {
 });
 
 describe("realtimeReducer", () => {
-  const live = realtimeReducer(realtimeReducer(initialRealtimeState, { type: "starting" }), {
+  const admitted = realtimeReducer(realtimeReducer(initialRealtimeState, { type: "starting" }), {
     type: "event",
     event: { type: "session.created" },
   });
+  const live = realtimeReducer(admitted, { type: "live" });
 
-  it("goes live on session.created and builds items from deltas and results", () => {
+  it("stays starting on session.created until live, then builds items from deltas and results", () => {
+    expect(admitted.phase).toBe("starting");
     expect(live.phase).toBe("live");
     let state = realtimeReducer(live, {
       type: "event",

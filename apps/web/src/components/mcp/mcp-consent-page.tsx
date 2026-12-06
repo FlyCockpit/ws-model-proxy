@@ -332,20 +332,29 @@ function McpConsentReview({
             </div>
           ) : null}
           <p className="text-xs text-muted-foreground">{t("auth:mcpConsent.manageNote")}</p>
-          <div className="space-y-2">
-            {/* Submitting renders the skeleton above, so these are only
-                reachable in the review phase. */}
-            <Button className="min-h-[44px] w-full" onClick={() => void form.handleSubmit()}>
-              {t("auth:mcpConsent.accept")}
-            </Button>
-            <Button
-              variant="outline"
-              className="min-h-[44px] w-full"
-              onClick={() => void submit(false)}
-            >
-              {t("auth:mcpConsent.deny")}
-            </Button>
-          </div>
+          <form.Subscribe selector={(state) => state.isSubmitting}>
+            {(isSubmitting) => (
+              <div className="space-y-2">
+                {/* Submitting renders the skeleton above, so these are only
+                    reachable in the review phase; also disabled during async validation. */}
+                <Button
+                  className="min-h-[44px] w-full"
+                  disabled={isSubmitting}
+                  onClick={() => void form.handleSubmit()}
+                >
+                  {t("auth:mcpConsent.accept")}
+                </Button>
+                <Button
+                  variant="outline"
+                  className="min-h-[44px] w-full"
+                  disabled={isSubmitting}
+                  onClick={() => void submit(false)}
+                >
+                  {t("auth:mcpConsent.deny")}
+                </Button>
+              </div>
+            )}
+          </form.Subscribe>
         </CardContent>
       </Card>
     </div>

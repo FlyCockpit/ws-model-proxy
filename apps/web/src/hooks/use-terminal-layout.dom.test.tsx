@@ -133,4 +133,19 @@ describe("useTerminalLayout", () => {
     });
     expect(client.getQueryData(["terminalLayout"])).toEqual({ tabs: ["b", "a"], nodes: [] });
   });
+
+  it("composes rapid consecutive moves synchronously in the same tick", async () => {
+    getFn.mockResolvedValueOnce({ tabs: ["a", "b", "c"], nodes: ["n1", "n2"] });
+    updateFn.mockImplementation(async (input) => ({ tabs: [], nodes: [], ...input }));
+    const { result, client } = setup();
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    act(() => {
+      result.current.saveTabOrder(["b", "a", "c"]);
+      result.current.saveNodeOrder(["n2", "n1"]);
+    });
+    expect(client.getQueryData(["terminalLayout"])).toEqual({
+      tabs: ["b", "a", "c"],
+      nodes: ["n2", "n1"],
+    });
+  });
 });
