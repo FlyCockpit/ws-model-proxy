@@ -95,7 +95,7 @@ allowBuilds:
 # Catalog: single-version deps shared across workspace packages.
 # Bump shared dependency versions here, not in individual package.json files.
 catalog:
-  "@fastify/busboy": 3.2.5
+  "@fastify/busboy": 3.2.6
   # Off-site pre-migration / scheduled backups (scripts/backup/s3.mjs, BACKUP_S3_*).
   # A root dependency so the image's prod install (--include-workspace-root) ships it.
   "@aws-sdk/client-s3": ^3.1179.0
@@ -145,7 +145,7 @@ catalog:
   "@types/react": ^19.3.3
   "@types/react-dom": ^19.3.0
   "@testing-library/react": 16.3.3
-  "@testing-library/user-event": 14.6.8
+  "@testing-library/user-event": 14.6.13
   tailwindcss: ^4.3.5
   # Keep on the same release as tailwindcss.
   "@tailwindcss/vite": ^4.3.5
