@@ -95,7 +95,7 @@ allowBuilds:
 # Catalog: single-version deps shared across workspace packages.
 # Bump shared dependency versions here, not in individual package.json files.
 catalog:
-  "@fastify/busboy": 3.2.5
+  "@fastify/busboy": 3.2.6
   # Off-site pre-migration / scheduled backups (scripts/backup/s3.mjs, BACKUP_S3_*).
   # A root dependency so the image's prod install (--include-workspace-root) ships it.
   "@aws-sdk/client-s3": ^3.1180.0
@@ -111,10 +111,10 @@ catalog:
   # and run the PostgreSQL suites that pg-internals.ts names.
   pg: 8.23.1
   hono: ^4.13.23 # GHSA-39q9-qp46-w8xg
-  "@orpc/server": ^1.16.7
-  "@orpc/openapi": ^1.16.7
-  "@orpc/zod": ^1.16.7
-  "@orpc/tanstack-query": ^1.16.7
+  "@orpc/server": ^1.17.0
+  "@orpc/openapi": ^1.17.0
+  "@orpc/zod": ^1.17.0
+  "@orpc/tanstack-query": ^1.17.0
   # Exact pins: the 1.7.x family must stay aligned so @better-auth/core and
   # plugin types resolve to a single copy. 1.7.29 fixes cross-client refresh
   # family invalidation on revoke (with wsmp's guard kept as defense in depth)
@@ -141,11 +141,11 @@ catalog:
   remark-gfm: 4.0.1
   sileo: ^0.1.6
   "@prisma/client": ^7.10.1
-  "@orpc/client": ^1.16.7
+  "@orpc/client": ^1.17.0
   "@types/react": ^19.3.3
   "@types/react-dom": ^19.3.0
   "@testing-library/react": 16.3.3
-  "@testing-library/user-event": 14.6.8
+  "@testing-library/user-event": 14.6.13
   tailwindcss: ^4.3.5
   # Keep on the same release as tailwindcss.
   "@tailwindcss/vite": ^4.3.5

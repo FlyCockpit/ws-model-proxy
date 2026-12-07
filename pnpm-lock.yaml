@@ -180,8 +180,8 @@ catalogs:
       specifier: 1.7.29
       version: 1.7.29
     '@fastify/busboy':
-      specifier: 3.2.5
-      version: 3.2.5
+      specifier: 3.2.6
+      version: 3.2.6
     '@fontsource-variable/inter':
       specifier: ^5.3.0
       version: 5.3.0
@@ -189,20 +189,20 @@ catalogs:
       specifier: 2.4.0
       version: 2.4.0
     '@orpc/client':
-      specifier: ^1.16.7
-      version: 1.16.7
+      specifier: ^1.17.0
+      version: 1.17.0
     '@orpc/openapi':
-      specifier: ^1.16.7
-      version: 1.16.7
+      specifier: ^1.17.0
+      version: 1.17.0
     '@orpc/server':
-      specifier: ^1.16.7
-      version: 1.16.7
+      specifier: ^1.17.0
+      version: 1.17.0
     '@orpc/tanstack-query':
-      specifier: ^1.16.7
-      version: 1.16.7
+      specifier: ^1.17.0
+      version: 1.17.0
     '@orpc/zod':
-      specifier: ^1.16.7
-      version: 1.16.7
+      specifier: ^1.17.0
+      version: 1.17.0
     '@prisma/client':
       specifier: ^7.10.1
       version: 7.10.1
@@ -234,8 +234,8 @@ catalogs:
       specifier: 16.3.3
       version: 16.3.3
     '@testing-library/user-event':
-      specifier: 14.6.8
-      version: 14.6.8
+      specifier: 14.6.13
+      version: 14.6.13
     '@types/node':
       specifier: ^26.6.11
       version: 26.6.11
@@ -448,7 +448,7 @@ importers:
         version: 1.7.29(13e52537a6c265eb5fbcfbceb420b9cd)
       '@fastify/busboy':
         specifier: 'catalog:'
-        version: 3.2.5
+        version: 3.2.6
       '@hono/node-server':
         specifier: ^2.1.11
         version: 2.1.11(hono@4.13.23)
@@ -457,13 +457,13 @@ importers:
         version: 2.4.0
       '@orpc/openapi':
         specifier: 'catalog:'
-        version: 1.16.7(@opentelemetry/api@1.10.0)(ws@8.23.1)
+        version: 1.17.0(@opentelemetry/api@1.10.0)(ws@8.23.1)
       '@orpc/server':
         specifier: 'catalog:'
-        version: 1.16.7(@opentelemetry/api@1.10.0)(ws@8.23.1)
+        version: 1.17.0(@opentelemetry/api@1.10.0)(ws@8.23.1)
       '@orpc/zod':
         specifier: 'catalog:'
-        version: 1.16.7(@opentelemetry/api@1.10.0)(@orpc/contract@1.16.7(@opentelemetry/api@1.10.0))(@orpc/server@1.16.7(@opentelemetry/api@1.10.0)(ws@8.23.1))(ws@8.23.1)(zod@4.6.7)
+        version: 1.17.0(@opentelemetry/api@1.10.0)(@orpc/contract@1.17.0(@opentelemetry/api@1.10.0))(@orpc/server@1.17.0(@opentelemetry/api@1.10.0)(ws@8.23.1))(ws@8.23.1)(zod@4.6.7)
       '@types/ws':
         specifier: 'catalog:'
         version: 8.18.2
@@ -527,10 +527,10 @@ importers:
         version: 5.3.0
       '@orpc/client':
         specifier: 'catalog:'
-        version: 1.16.7(@opentelemetry/api@1.10.0)
+        version: 1.17.0(@opentelemetry/api@1.10.0)
       '@orpc/tanstack-query':
         specifier: 'catalog:'
-        version: 1.16.7(@opentelemetry/api@1.10.0)(@orpc/client@1.16.7(@opentelemetry/api@1.10.0))(@tanstack/query-core@5.108.4)
+        version: 1.17.0(@opentelemetry/api@1.10.0)(@orpc/client@1.17.0(@opentelemetry/api@1.10.0))(@tanstack/query-core@5.108.4)
       '@prisma/client':
         specifier: 'catalog:'
         version: 7.10.1(prisma@7.10.1(@types/node@26.6.11)(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(magicast@0.5.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(typescript@7.0.2))(typescript@7.0.2)
@@ -627,7 +627,7 @@ importers:
     devDependencies:
       '@orpc/server':
         specifier: 'catalog:'
-        version: 1.16.7(@opentelemetry/api@1.10.0)(ws@8.23.1)
+        version: 1.17.0(@opentelemetry/api@1.10.0)(ws@8.23.1)
       '@tailwindcss/vite':
         specifier: 'catalog:'
         version: 4.3.5(vite@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
@@ -642,7 +642,7 @@ importers:
         version: 16.3.3(@testing-library/dom@10.4.2)(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@testing-library/user-event':
         specifier: 'catalog:'
-        version: 14.6.8(@testing-library/dom@10.4.2)
+        version: 14.6.13(@testing-library/dom@10.4.2)
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.11
@@ -696,10 +696,10 @@ importers:
     dependencies:
       '@orpc/openapi':
         specifier: 'catalog:'
-        version: 1.16.7(@opentelemetry/api@1.10.0)(ws@8.23.1)
+        version: 1.17.0(@opentelemetry/api@1.10.0)(ws@8.23.1)
       '@orpc/server':
         specifier: 'catalog:'
-        version: 1.16.7(@opentelemetry/api@1.10.0)(ws@8.23.1)
+        version: 1.17.0(@opentelemetry/api@1.10.0)(ws@8.23.1)
       '@ws-model-proxy/auth':
         specifier: workspace:*
         version: link:../auth
@@ -2008,8 +2008,8 @@ packages:
       '@noble/hashes':
         optional: true
 
-  '@fastify/busboy@3.2.5':
-    resolution: {integrity: sha512-y8MTAeBlEQUNVnskmZQwpseZN3EgCksQNOULlfxWY6o6VEqh01+oExMgbM7gN6YLQ8pNDYeweNPKJRt8jQm2ZQ==}
+  '@fastify/busboy@3.2.6':
+    resolution: {integrity: sha512-UPXdyAMbz/gNvjS8HONpJR2TDaHM3wQKMtSRPFkoh2LTeRRtnm+ICVYKgBYkTwlPOVzDNynOd34EH8qapwfelQ==}
 
   '@floating-ui/core@1.8.0':
     resolution: {integrity: sha512-0CIZ5itps/8x7BG8dEIhs53BvCUH2PCoogtakwRTut+Arm58sJooJ0AuZhLw2HJYIR5cMLNPBSS728sPho2khQ==}
@@ -2483,26 +2483,26 @@ packages:
     resolution: {integrity: sha512-aOP45mbcOKbQVvFWfQmgoOPT8R2iwbbbgl83k4CujGV9BrJhFr3qG55MFpwFs4YLabpuW3HhzUY9eQxPlDqaZw==}
     engines: {node: '>=14'}
 
-  '@orpc/client@1.16.7':
-    resolution: {integrity: sha512-RcfmhaoUW8sKV1mhjVjsLcu6xZlbUNTBqiKCQCEFVkcTxyGerqrjJNYONwC+vRDWW6BOD+3DikHvp+L6HwU5BQ==}
+  '@orpc/client@1.17.0':
+    resolution: {integrity: sha512-ilXvfrQkpE6Dw3GPGDkzCfu7ZSuyc7/YaJReJ4AJ+PDmlE1/09OS9F0mMlymbgDZwTgIIALbOjAoja+Qwp7F5Q==}
 
-  '@orpc/contract@1.16.7':
-    resolution: {integrity: sha512-oiMPTYQjgwLEaxVk2+NZCjnUm1aPRWQSqzss2Uxpb1eOInAu9OUd0LEp9IuLY9RJitz9IKQmak6QL+k6UNUJ7g==}
+  '@orpc/contract@1.17.0':
+    resolution: {integrity: sha512-ulfK2fIr7U7vxjpaQI2AFpyIPhSOPBXtIAcXhtU2a781fXOfrArzf7LbUg27XTI/n7qOdtPKhaUi5K8A1gnSIg==}
 
-  '@orpc/interop@1.16.7':
-    resolution: {integrity: sha512-3SONkXR+l0qXyyqwvyD1MSsGx7mlTcLLvaAHyjWw7gl4WK+AkthrCCI1NRSwXZgn7dCpjOd8GaBQgd9t5wqyaA==}
+  '@orpc/interop@1.17.0':
+    resolution: {integrity: sha512-4acTUGRxhqrAqbh0uxC2xdbA1zGNyI+l7KQf5IRPUkGsJuV1haC9ssL/+l9+tJS5MMF/VWmNM6R1hJ4oWO/btQ==}
 
-  '@orpc/json-schema@1.16.7':
-    resolution: {integrity: sha512-dhcA901NPqmwWeVg270RbL3+fsNgC8UqluDIekkmDZJDACPzmUu6URQ6Of+aA4y+P8uZP22Im8TCUw0qYDbKJA==}
+  '@orpc/json-schema@1.17.0':
+    resolution: {integrity: sha512-avfGw5uxByRrF2sJDLT3ruD9nfQu2RD44vypUfAkQBSzuv8qHqvZh+Xuvtw37Hd+Cr7e8d0NeLraBV1xgBn3/A==}
 
-  '@orpc/openapi-client@1.16.7':
-    resolution: {integrity: sha512-DjyHU9OfFfzMAyA6jEs2xrbuRfHOPQ3G6MsvH110Do0vNeOI7dtbqb3PqrKt2kkncVEfDIKTEYq+Uw70LSiKNg==}
+  '@orpc/openapi-client@1.17.0':
+    resolution: {integrity: sha512-aaTnaqthEnaaU7teJWyWVH9F4067Ufzub3hS6VJMnv51M0aPkPh/O0AL4Boh1d3c+4/eK2lTK8Vuod3WKARC1w==}
 
-  '@orpc/openapi@1.16.7':
-    resolution: {integrity: sha512-pHOxioFdslSGzLX8fMznOK7f1cINo2ioJFd/EiGy/eU42GFwMRwBhU/4rl+XM0vJKMQLCRpxXcMjnIx/nJXQYg==}
+  '@orpc/openapi@1.17.0':
+    resolution: {integrity: sha512-TJ+tOKpwP5y2b7ofNC4TzA0C80pvTklBiXbggYGxjluNpILKVaaWZzFcAFUvBlVx2hNwO9Y255ZQ7yRYiqdLMA==}
 
-  '@orpc/server@1.16.7':
-    resolution: {integrity: sha512-TnyYIx4zU/DhWgyJ/2YGPW+YIhtXb0N4bdrEsuBFt6GRGiyzwgyg9VhUJs1whoym79HFbUjUCU+FqXwN3sTxwg==}
+  '@orpc/server@1.17.0':
+    resolution: {integrity: sha512-Qm3gyJtwm4aBeQukdlhuK1lkZHh9q1exO+DPBnyQpdk7FzbUpv0QKKggSblIeXevuJ2LMa9ioODNc+YveFCFwg==}
     peerDependencies:
       crossws: '>=0.3.4'
       ws: '>=8.18.1'
@@ -2512,48 +2512,48 @@ packages:
       ws:
         optional: true
 
-  '@orpc/shared@1.16.7':
-    resolution: {integrity: sha512-Z/veZ3GYvI72dDUlAxbwl8qJA2jRVwGyVfzZV2488QPtLF6ohf+Man/8GxDOShs5I5+IcAw7LukVM/nIiMZ4nA==}
+  '@orpc/shared@1.17.0':
+    resolution: {integrity: sha512-5f82hFHhvpOoc46ViYwA901DnTUUlMI/YvxPWY9W9n0MOcKFCCdZ1fv32wGiD9TouVZ0BuBqmLNy7u1HECsmvQ==}
     peerDependencies:
       '@opentelemetry/api': '>=1.9.0'
     peerDependenciesMeta:
       '@opentelemetry/api':
         optional: true
 
-  '@orpc/standard-server-aws-lambda@1.16.7':
-    resolution: {integrity: sha512-KZwJKEP/k72lZY7CMhYXh0W9Z+Z7h/NzvWA0aS2ZN+KTZd71I/di8+1gFN3PNLJp1lt9wu1mUXXQrB6K2jkMYg==}
+  '@orpc/standard-server-aws-lambda@1.17.0':
+    resolution: {integrity: sha512-8CiDRAiaW9ajPGaUtlsHlucUul76nFiOCIb1VrALzTIFbfIcA6R13hRy6adedNYn+Wn6ZIKk2/51qxqhTnb85Q==}
 
-  '@orpc/standard-server-fastify@1.16.7':
-    resolution: {integrity: sha512-IHglPNfRMxfEFu2n6+fA5tmiGQUYHBrrCh1sjDwGrt1gjjh6audEXYNiSEkS8VsSweblW/W+14ZEp3iSLFI5vg==}
+  '@orpc/standard-server-fastify@1.17.0':
+    resolution: {integrity: sha512-b56ewO7VsyCpeLcltCPKWrfcl8dcuqTaALs1kv+QYHoxu23Pum14LUKuiXYSnlBxDTcITYL4UOOMRw96mC0a5w==}
     peerDependencies:
       fastify: '>=5.6.1'
     peerDependenciesMeta:
       fastify:
         optional: true
 
-  '@orpc/standard-server-fetch@1.16.7':
-    resolution: {integrity: sha512-Vcz0W0j3dAV/6lJJWRpD+EjBx3sDWCG993QujG1P1xKvisRZfqjt5nqJNcca4I6W1Y4XPgs0oS8PpM3syPZlGw==}
+  '@orpc/standard-server-fetch@1.17.0':
+    resolution: {integrity: sha512-uGYyfKS6n/s/bLyc7hYVI+Egp9gbQcCP0N+2YlWOBDtVS9NzeqgsjfgSZZPWmlcxNc8Og6wUnMhwuqy7Y/A+xQ==}
 
-  '@orpc/standard-server-node@1.16.7':
-    resolution: {integrity: sha512-X1tjmOOsll4+LXokifAtdvLoOaL+sFzm3t6OdMVy+pvbVrlugCmLJt/Rexs5YMUsA6koZ/+LqhfIkAz+Geofaw==}
+  '@orpc/standard-server-node@1.17.0':
+    resolution: {integrity: sha512-+e3S56CvPRlpNHQdRd3+66GBzDSWO/LVX8lnSKFOP57CynIrgS0840Hrf5dvdzKn2SBCtiEhYo3oW++qzAJZXg==}
 
-  '@orpc/standard-server-peer@1.16.7':
-    resolution: {integrity: sha512-OXiJNjRMZodZhsIT8eH0IT43KEcioWNEXkNnSIyTihwk/8PNxDJXHEV4UV192IwD12ZtmSkdS3+0X+ytdp8SQg==}
+  '@orpc/standard-server-peer@1.17.0':
+    resolution: {integrity: sha512-IMpyNHVrB6aXsVUX9wjYRiauX/pXid/JdbdyD2x69mmB6rkMfTgJbMrxwcwHOqKtdU5vm2ZvBAo6cUhps1OawA==}
 
-  '@orpc/standard-server@1.16.7':
-    resolution: {integrity: sha512-JjVjSS0Tor6zX+RudvDqk/ncHSNCtYAcAaaf8yn1VB1+BV957cA8EMVPsmISGRf7PwncXHCWm5tIIFiwd/NPEA==}
+  '@orpc/standard-server@1.17.0':
+    resolution: {integrity: sha512-+3yUl8xnqE17wUULU99qHJ/ikcKxJRqvYVkEuYlhj1xodbBmTlcgPT66wX0eDcXZfkUvut1joFzqdCNCyB4UPw==}
 
-  '@orpc/tanstack-query@1.16.7':
-    resolution: {integrity: sha512-lt3In2zPLn7P7mlg3My/eOVdOUsq7q7zYkWhBLnWlD6rk03iGqvcObOz54QIdhkRu69Wbt5kReAu2ZRwN9jZvA==}
+  '@orpc/tanstack-query@1.17.0':
+    resolution: {integrity: sha512-RCkD8yVpECNTYvxUb0CTCwDJljcQx+7OxTNe90cYLGDGVDX9G2YrT+4M/lwuSJqIJoj0aVKAURby73gnDby1xQ==}
     peerDependencies:
-      '@orpc/client': 1.16.7
+      '@orpc/client': 1.17.0
       '@tanstack/query-core': '>=5.80.2'
 
-  '@orpc/zod@1.16.7':
-    resolution: {integrity: sha512-T4HN1dr/z46kY9bgEoG6oiyItebjpMkOrUgaxlclk3UIEd32TA0P3yDKZRdpaNnkAhnrskj+aoBZCQbGy9yK/w==}
+  '@orpc/zod@1.17.0':
+    resolution: {integrity: sha512-33ptHs3S6UjmA6boUd3Ro4Qpbta3zE0BZRPF6zv7XUChxcxf2BpkI32BWQZY+g41PSDtp/oOjVfStVZqJbBONQ==}
     peerDependencies:
-      '@orpc/contract': 1.16.7
-      '@orpc/server': 1.16.7
+      '@orpc/contract': 1.17.0
+      '@orpc/server': 1.17.0
       zod: 4.6.7
 
   '@oxc-parser/binding-android-arm-eabi@0.148.0':
@@ -4155,8 +4155,8 @@ packages:
       '@types/react-dom':
         optional: true
 
-  '@testing-library/user-event@14.6.8':
-    resolution: {integrity: sha512-vgSSqnANMnkcYR/vUNDbwS7aM3OErRLNUG8vCVVlj4oc6cKffUrccX7UAS5AmJQQNZTSibi9z5GvvRZ0aYgUCQ==}
+  '@testing-library/user-event@14.6.13':
+    resolution: {integrity: sha512-2LVZGptuB5un1Cu/u31o9adkCwbsUTMp4B4p04xupI7uobvTIpgKidSdShqZiReo/mQmvR9xjgdgTgge4oAbYA==}
     engines: {node: '>=12', npm: '>=6'}
     peerDependencies:
       '@testing-library/dom': '>=7.21.4'
@@ -8815,7 +8815,7 @@ snapshots:
     optionalDependencies:
       '@noble/hashes': 2.4.0
 
-  '@fastify/busboy@3.2.5': {}
+  '@fastify/busboy@3.2.6': {}
 
   '@floating-ui/core@1.8.0':
     dependencies:
@@ -9226,33 +9226,33 @@ snapshots:
 
   '@opentelemetry/semantic-conventions@1.45.0': {}
 
-  '@orpc/client@1.16.7(@opentelemetry/api@1.10.0)':
+  '@orpc/client@1.17.0(@opentelemetry/api@1.10.0)':
     dependencies:
-      '@orpc/shared': 1.16.7(@opentelemetry/api@1.10.0)
-      '@orpc/standard-server': 1.16.7(@opentelemetry/api@1.10.0)
-      '@orpc/standard-server-fetch': 1.16.7(@opentelemetry/api@1.10.0)
-      '@orpc/standard-server-peer': 1.16.7(@opentelemetry/api@1.10.0)
+      '@orpc/shared': 1.17.0(@opentelemetry/api@1.10.0)
+      '@orpc/standard-server': 1.17.0(@opentelemetry/api@1.10.0)
+      '@orpc/standard-server-fetch': 1.17.0(@opentelemetry/api@1.10.0)
+      '@orpc/standard-server-peer': 1.17.0(@opentelemetry/api@1.10.0)
     transitivePeerDependencies:
       - '@opentelemetry/api'
 
-  '@orpc/contract@1.16.7(@opentelemetry/api@1.10.0)':
+  '@orpc/contract@1.17.0(@opentelemetry/api@1.10.0)':
     dependencies:
-      '@orpc/client': 1.16.7(@opentelemetry/api@1.10.0)
-      '@orpc/shared': 1.16.7(@opentelemetry/api@1.10.0)
+      '@orpc/client': 1.17.0(@opentelemetry/api@1.10.0)
+      '@orpc/shared': 1.17.0(@opentelemetry/api@1.10.0)
       '@standard-schema/spec': 1.1.0
       openapi-types: 12.1.3
     transitivePeerDependencies:
       - '@opentelemetry/api'
 
-  '@orpc/interop@1.16.7': {}
+  '@orpc/interop@1.17.0': {}
 
-  '@orpc/json-schema@1.16.7(@opentelemetry/api@1.10.0)(ws@8.23.1)':
+  '@orpc/json-schema@1.17.0(@opentelemetry/api@1.10.0)(ws@8.23.1)':
     dependencies:
-      '@orpc/contract': 1.16.7(@opentelemetry/api@1.10.0)
-      '@orpc/interop': 1.16.7
-      '@orpc/openapi': 1.16.7(@opentelemetry/api@1.10.0)(ws@8.23.1)
-      '@orpc/server': 1.16.7(@opentelemetry/api@1.10.0)(ws@8.23.1)
-      '@orpc/shared': 1.16.7(@opentelemetry/api@1.10.0)
+      '@orpc/contract': 1.17.0(@opentelemetry/api@1.10.0)
+      '@orpc/interop': 1.17.0
+      '@orpc/openapi': 1.17.0(@opentelemetry/api@1.10.0)(ws@8.23.1)
+      '@orpc/server': 1.17.0(@opentelemetry/api@1.10.0)(ws@8.23.1)
+      '@orpc/shared': 1.17.0(@opentelemetry/api@1.10.0)
       json-schema-typed: 8.0.2
     transitivePeerDependencies:
       - '@opentelemetry/api'
@@ -9260,24 +9260,24 @@ snapshots:
       - fastify
       - ws
 
-  '@orpc/openapi-client@1.16.7(@opentelemetry/api@1.10.0)':
+  '@orpc/openapi-client@1.17.0(@opentelemetry/api@1.10.0)':
     dependencies:
-      '@orpc/client': 1.16.7(@opentelemetry/api@1.10.0)
-      '@orpc/contract': 1.16.7(@opentelemetry/api@1.10.0)
-      '@orpc/shared': 1.16.7(@opentelemetry/api@1.10.0)
-      '@orpc/standard-server': 1.16.7(@opentelemetry/api@1.10.0)
+      '@orpc/client': 1.17.0(@opentelemetry/api@1.10.0)
+      '@orpc/contract': 1.17.0(@opentelemetry/api@1.10.0)
+      '@orpc/shared': 1.17.0(@opentelemetry/api@1.10.0)
+      '@orpc/standard-server': 1.17.0(@opentelemetry/api@1.10.0)
     transitivePeerDependencies:
       - '@opentelemetry/api'
 
-  '@orpc/openapi@1.16.7(@opentelemetry/api@1.10.0)(ws@8.23.1)':
+  '@orpc/openapi@1.17.0(@opentelemetry/api@1.10.0)(ws@8.23.1)':
     dependencies:
-      '@orpc/client': 1.16.7(@opentelemetry/api@1.10.0)
-      '@orpc/contract': 1.16.7(@opentelemetry/api@1.10.0)
-      '@orpc/interop': 1.16.7
-      '@orpc/openapi-client': 1.16.7(@opentelemetry/api@1.10.0)
-      '@orpc/server': 1.16.7(@opentelemetry/api@1.10.0)(ws@8.23.1)
-      '@orpc/shared': 1.16.7(@opentelemetry/api@1.10.0)
-      '@orpc/standard-server': 1.16.7(@opentelemetry/api@1.10.0)
+      '@orpc/client': 1.17.0(@opentelemetry/api@1.10.0)
+      '@orpc/contract': 1.17.0(@opentelemetry/api@1.10.0)
+      '@orpc/interop': 1.17.0
+      '@orpc/openapi-client': 1.17.0(@opentelemetry/api@1.10.0)
+      '@orpc/server': 1.17.0(@opentelemetry/api@1.10.0)(ws@8.23.1)
+      '@orpc/shared': 1.17.0(@opentelemetry/api@1.10.0)
+      '@orpc/standard-server': 1.17.0(@opentelemetry/api@1.10.0)
       json-schema-typed: 8.0.2
       rou3: 0.7.12
     transitivePeerDependencies:
@@ -9286,18 +9286,18 @@ snapshots:
       - fastify
       - ws
 
-  '@orpc/server@1.16.7(@opentelemetry/api@1.10.0)(ws@8.23.1)':
+  '@orpc/server@1.17.0(@opentelemetry/api@1.10.0)(ws@8.23.1)':
     dependencies:
-      '@orpc/client': 1.16.7(@opentelemetry/api@1.10.0)
-      '@orpc/contract': 1.16.7(@opentelemetry/api@1.10.0)
-      '@orpc/interop': 1.16.7
-      '@orpc/shared': 1.16.7(@opentelemetry/api@1.10.0)
-      '@orpc/standard-server': 1.16.7(@opentelemetry/api@1.10.0)
-      '@orpc/standard-server-aws-lambda': 1.16.7(@opentelemetry/api@1.10.0)
-      '@orpc/standard-server-fastify': 1.16.7(@opentelemetry/api@1.10.0)
-      '@orpc/standard-server-fetch': 1.16.7(@opentelemetry/api@1.10.0)
-      '@orpc/standard-server-node': 1.16.7(@opentelemetry/api@1.10.0)
-      '@orpc/standard-server-peer': 1.16.7(@opentelemetry/api@1.10.0)
+      '@orpc/client': 1.17.0(@opentelemetry/api@1.10.0)
+      '@orpc/contract': 1.17.0(@opentelemetry/api@1.10.0)
+      '@orpc/interop': 1.17.0
+      '@orpc/shared': 1.17.0(@opentelemetry/api@1.10.0)
+      '@orpc/standard-server': 1.17.0(@opentelemetry/api@1.10.0)
+      '@orpc/standard-server-aws-lambda': 1.17.0(@opentelemetry/api@1.10.0)
+      '@orpc/standard-server-fastify': 1.17.0(@opentelemetry/api@1.10.0)
+      '@orpc/standard-server-fetch': 1.17.0(@opentelemetry/api@1.10.0)
+      '@orpc/standard-server-node': 1.17.0(@opentelemetry/api@1.10.0)
+      '@orpc/standard-server-peer': 1.17.0(@opentelemetry/api@1.10.0)
       cookie: 1.1.1
     optionalDependencies:
       ws: 8.23.1
@@ -9305,73 +9305,73 @@ snapshots:
       - '@opentelemetry/api'
       - fastify
 
-  '@orpc/shared@1.16.7(@opentelemetry/api@1.10.0)':
+  '@orpc/shared@1.17.0(@opentelemetry/api@1.10.0)':
     dependencies:
       radash: 12.1.1
       type-fest: 5.10.0
     optionalDependencies:
       '@opentelemetry/api': 1.10.0
 
-  '@orpc/standard-server-aws-lambda@1.16.7(@opentelemetry/api@1.10.0)':
+  '@orpc/standard-server-aws-lambda@1.17.0(@opentelemetry/api@1.10.0)':
     dependencies:
-      '@orpc/shared': 1.16.7(@opentelemetry/api@1.10.0)
-      '@orpc/standard-server': 1.16.7(@opentelemetry/api@1.10.0)
-      '@orpc/standard-server-fetch': 1.16.7(@opentelemetry/api@1.10.0)
-      '@orpc/standard-server-node': 1.16.7(@opentelemetry/api@1.10.0)
+      '@orpc/shared': 1.17.0(@opentelemetry/api@1.10.0)
+      '@orpc/standard-server': 1.17.0(@opentelemetry/api@1.10.0)
+      '@orpc/standard-server-fetch': 1.17.0(@opentelemetry/api@1.10.0)
+      '@orpc/standard-server-node': 1.17.0(@opentelemetry/api@1.10.0)
     transitivePeerDependencies:
       - '@opentelemetry/api'
 
-  '@orpc/standard-server-fastify@1.16.7(@opentelemetry/api@1.10.0)':
+  '@orpc/standard-server-fastify@1.17.0(@opentelemetry/api@1.10.0)':
     dependencies:
-      '@orpc/shared': 1.16.7(@opentelemetry/api@1.10.0)
-      '@orpc/standard-server': 1.16.7(@opentelemetry/api@1.10.0)
-      '@orpc/standard-server-node': 1.16.7(@opentelemetry/api@1.10.0)
+      '@orpc/shared': 1.17.0(@opentelemetry/api@1.10.0)
+      '@orpc/standard-server': 1.17.0(@opentelemetry/api@1.10.0)
+      '@orpc/standard-server-node': 1.17.0(@opentelemetry/api@1.10.0)
     transitivePeerDependencies:
       - '@opentelemetry/api'
 
-  '@orpc/standard-server-fetch@1.16.7(@opentelemetry/api@1.10.0)':
+  '@orpc/standard-server-fetch@1.17.0(@opentelemetry/api@1.10.0)':
     dependencies:
-      '@orpc/shared': 1.16.7(@opentelemetry/api@1.10.0)
-      '@orpc/standard-server': 1.16.7(@opentelemetry/api@1.10.0)
+      '@orpc/shared': 1.17.0(@opentelemetry/api@1.10.0)
+      '@orpc/standard-server': 1.17.0(@opentelemetry/api@1.10.0)
     transitivePeerDependencies:
       - '@opentelemetry/api'
 
-  '@orpc/standard-server-node@1.16.7(@opentelemetry/api@1.10.0)':
+  '@orpc/standard-server-node@1.17.0(@opentelemetry/api@1.10.0)':
     dependencies:
-      '@orpc/shared': 1.16.7(@opentelemetry/api@1.10.0)
-      '@orpc/standard-server': 1.16.7(@opentelemetry/api@1.10.0)
-      '@orpc/standard-server-fetch': 1.16.7(@opentelemetry/api@1.10.0)
+      '@orpc/shared': 1.17.0(@opentelemetry/api@1.10.0)
+      '@orpc/standard-server': 1.17.0(@opentelemetry/api@1.10.0)
+      '@orpc/standard-server-fetch': 1.17.0(@opentelemetry/api@1.10.0)
     transitivePeerDependencies:
       - '@opentelemetry/api'
 
-  '@orpc/standard-server-peer@1.16.7(@opentelemetry/api@1.10.0)':
+  '@orpc/standard-server-peer@1.17.0(@opentelemetry/api@1.10.0)':
     dependencies:
-      '@orpc/shared': 1.16.7(@opentelemetry/api@1.10.0)
-      '@orpc/standard-server': 1.16.7(@opentelemetry/api@1.10.0)
+      '@orpc/shared': 1.17.0(@opentelemetry/api@1.10.0)
+      '@orpc/standard-server': 1.17.0(@opentelemetry/api@1.10.0)
     transitivePeerDependencies:
       - '@opentelemetry/api'
 
-  '@orpc/standard-server@1.16.7(@opentelemetry/api@1.10.0)':
+  '@orpc/standard-server@1.17.0(@opentelemetry/api@1.10.0)':
     dependencies:
-      '@orpc/shared': 1.16.7(@opentelemetry/api@1.10.0)
+      '@orpc/shared': 1.17.0(@opentelemetry/api@1.10.0)
     transitivePeerDependencies:
       - '@opentelemetry/api'
 
-  '@orpc/tanstack-query@1.16.7(@opentelemetry/api@1.10.0)(@orpc/client@1.16.7(@opentelemetry/api@1.10.0))(@tanstack/query-core@5.108.4)':
+  '@orpc/tanstack-query@1.17.0(@opentelemetry/api@1.10.0)(@orpc/client@1.17.0(@opentelemetry/api@1.10.0))(@tanstack/query-core@5.108.4)':
     dependencies:
-      '@orpc/client': 1.16.7(@opentelemetry/api@1.10.0)
-      '@orpc/shared': 1.16.7(@opentelemetry/api@1.10.0)
+      '@orpc/client': 1.17.0(@opentelemetry/api@1.10.0)
+      '@orpc/shared': 1.17.0(@opentelemetry/api@1.10.0)
       '@tanstack/query-core': 5.108.4
     transitivePeerDependencies:
       - '@opentelemetry/api'
 
-  '@orpc/zod@1.16.7(@opentelemetry/api@1.10.0)(@orpc/contract@1.16.7(@opentelemetry/api@1.10.0))(@orpc/server@1.16.7(@opentelemetry/api@1.10.0)(ws@8.23.1))(ws@8.23.1)(zod@4.6.7)':
+  '@orpc/zod@1.17.0(@opentelemetry/api@1.10.0)(@orpc/contract@1.17.0(@opentelemetry/api@1.10.0))(@orpc/server@1.17.0(@opentelemetry/api@1.10.0)(ws@8.23.1))(ws@8.23.1)(zod@4.6.7)':
     dependencies:
-      '@orpc/contract': 1.16.7(@opentelemetry/api@1.10.0)
-      '@orpc/json-schema': 1.16.7(@opentelemetry/api@1.10.0)(ws@8.23.1)
-      '@orpc/openapi': 1.16.7(@opentelemetry/api@1.10.0)(ws@8.23.1)
-      '@orpc/server': 1.16.7(@opentelemetry/api@1.10.0)(ws@8.23.1)
-      '@orpc/shared': 1.16.7(@opentelemetry/api@1.10.0)
+      '@orpc/contract': 1.17.0(@opentelemetry/api@1.10.0)
+      '@orpc/json-schema': 1.17.0(@opentelemetry/api@1.10.0)(ws@8.23.1)
+      '@orpc/openapi': 1.17.0(@opentelemetry/api@1.10.0)(ws@8.23.1)
+      '@orpc/server': 1.17.0(@opentelemetry/api@1.10.0)(ws@8.23.1)
+      '@orpc/shared': 1.17.0(@opentelemetry/api@1.10.0)
       escape-string-regexp: 5.0.0
       wildcard-match: 5.1.6
       zod: 4.6.7
@@ -10674,7 +10674,7 @@ snapshots:
       '@types/react': 19.3.3
       '@types/react-dom': 19.3.0(@types/react@19.3.3)
 
-  '@testing-library/user-event@14.6.8(@testing-library/dom@10.4.2)':
+  '@testing-library/user-event@14.6.13(@testing-library/dom@10.4.2)':
     dependencies:
       '@testing-library/dom': 10.4.2
 
