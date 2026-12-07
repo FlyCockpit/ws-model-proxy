@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./app-name": "./src/app-name.ts",
     "./shared": "./src/shared.ts",
     "./server": "./src/server.ts",
     "./web": "./src/web.ts",

@@ -231,3 +231,50 @@ it("production account creation records the initial signup credential before ins
     record.mockRestore();
   }
 });
+
+describe("production two-factor issuer and otpauth URI wiring", () => {
+  it("sets Better Auth appName and rewrites otpauth URIs with issuer and image", async () => {
+    expect(production.options.appName).toBe("WS Model Proxy");
+
+    const beforeHook = production.options.hooks?.before;
+    const body: Record<string, unknown> = {
+      password: "pw",
+      method: "totp",
+      issuer: "spoofed-slug",
+    };
+    await beforeHook?.({
+      path: "/two-factor/enable",
+      body,
+      query: {},
+      headers: new Headers(),
+      context: {},
+    } as never);
+    expect(body.issuer).toBe("WS Model Proxy");
+
+    const afterHook = production.options.hooks?.after;
+    const json = vi.fn((payload: Record<string, unknown>) => payload);
+    const rewritten = await afterHook?.({
+      path: "/two-factor/get-totp-uri",
+      body: {},
+      context: {
+        returned: {
+          totpURI:
+            "otpauth://totp/Better%20Auth:alice%40example.test?secret=JBSWY3DPEHPK3PXP&issuer=Better%20Auth",
+        },
+      },
+      json,
+    } as never);
+    expect(rewritten).toEqual({
+      totpURI:
+        "otpauth://totp/WS%20Model%20Proxy:alice%40example.test?secret=JBSWY3DPEHPK3PXP&issuer=WS%20Model%20Proxy&image=https%3A%2F%2Fapp.example.test%2Fpwa-512x512.png",
+    });
+
+    const otpPassthrough = await afterHook?.({
+      path: "/two-factor/enable",
+      body: {},
+      context: { returned: { method: "otp" } },
+      json,
+    } as never);
+    expect(otpPassthrough).toBeUndefined();
+  });
+});

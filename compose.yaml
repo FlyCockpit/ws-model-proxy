@@ -19,6 +19,8 @@ services:
   app:
     build:
       context: .
+      args:
+        VITE_APP_NAME: ${VITE_APP_NAME:-}
     environment:
       NODE_ENV: production
       DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:?set a random database password}@postgres:5432/ws-model-proxy
@@ -28,6 +30,7 @@ services:
       TRUST_PROXY_HOPS: ${TRUST_PROXY_HOPS:?set the actual number of reverse proxies}
       ADMIN_EMAIL: ${ADMIN_EMAIL:?set the bootstrap owner email}
       # Optional: passed through when set in the env file, empty (= unset) otherwise.
+      VITE_APP_NAME: ${VITE_APP_NAME:-}
       WMP_PROVIDER_CREDENTIAL_ENCRYPTION_KEYS: ${WMP_PROVIDER_CREDENTIAL_ENCRYPTION_KEYS:-}
       SMTP_HOST: ${SMTP_HOST:-}
       SMTP_PORT: ${SMTP_PORT:-}

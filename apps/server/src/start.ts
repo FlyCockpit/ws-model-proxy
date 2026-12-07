@@ -11,7 +11,12 @@
 // ---------------------------------------------------------------------------
 
 import "@ws-model-proxy/env/load-dotenv";
+import { loadWebAppNameFallback } from "@ws-model-proxy/env/root-dotenv";
 import { reportBootError } from "./boot-error.js";
+
+if (process.env.WSMP_DISABLE_DOTENV !== "1") {
+  loadWebAppNameFallback();
+}
 
 try {
   await import("./index.js");

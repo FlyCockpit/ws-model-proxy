@@ -77,12 +77,13 @@ RUN node -e "const f='package.json';const p=JSON.parse(require('fs').readFileSyn
 RUN find apps/web/src/routes -name '*.js' -delete 2>/dev/null || true
 
 # Build-time client env. Vite inlines VITE_* into the SPA bundle during the
-# build below — they are NOT read at runtime, so they must be present here.
-# Some platforms do not automatically expose runtime env vars to Docker builds.
-# Pass these as build args when building the image. All three are optional; an
-# empty value falls back to the app default (VITE_APP_NAME -> "WS Model Proxy",
-# VITE_SERVER_URL -> window.location.origin, client-side push registration
-# disabled). Changing any of them requires a REBUILD, not just a restart.
+# build below; VITE_APP_NAME is also carried into the runner stage so the
+# server's 2FA TOTP issuer matches the built display name (and runtime env
+# overrides it). Some platforms do not automatically expose runtime env vars
+# to Docker builds. Pass these as build args when building the image. All are
+# optional; an empty value falls back to the app default (VITE_APP_NAME ->
+# "WS Model Proxy", VITE_SERVER_URL -> window.location.origin). Changing the
+# inlined web bundle values requires a REBUILD, not just a restart.
 ARG VITE_APP_NAME=""
 ARG VITE_SERVER_URL=""
 ENV VITE_APP_NAME=$VITE_APP_NAME \
@@ -97,6 +98,10 @@ ENV VITE_APP_NAME=$VITE_APP_NAME \
 # commit SHA in your image build pipeline to make it stable.
 ARG BUILD_VERSION=""
 ENV BUILD_VERSION=$BUILD_VERSION
+# Carry the build-time display name into the server runtime so the 2FA TOTP
+# issuer matches the web title/header (a runtime `-e VITE_APP_NAME=...` overrides it).
+ARG VITE_APP_NAME=""
+ENV VITE_APP_NAME=$VITE_APP_NAME
 
 # --- Turborepo Remote Cache ---
 # Optional and off by default: with no token, turbo reports NotLinked and the build runs
@@ -174,6 +179,10 @@ ENV NODE_ENV=production
 # apart. Empty: nodes are compared by version only.
 ARG BUILD_VERSION=""
 ENV BUILD_VERSION=$BUILD_VERSION
+# Carry the build-time display name into the server runtime so the 2FA TOTP
+# issuer matches the web title/header (a runtime `-e VITE_APP_NAME=...` overrides it).
+ARG VITE_APP_NAME=""
+ENV VITE_APP_NAME=$VITE_APP_NAME
 ENV NODE_OPTIONS="--max-old-space-size=512"
 WORKDIR /app
 

@@ -1,5 +1,6 @@
 import { createEnv } from "@t3-oss/env-core";
 import { z } from "zod";
+import { APP_NAME_MAX_LENGTH, normalizeAppNameInput } from "./app-name.js";
 import { EnvConfigError } from "./config-error.js";
 import { mcpOriginProblem } from "./mcp-origin.js";
 import { env as sharedEnv, strictBooleanFlag } from "./shared.js";
@@ -48,6 +49,13 @@ export const env = createEnv({
     BETTER_AUTH_SECRET_PREVIOUS: z.string().min(32).optional(),
     BETTER_AUTH_URL: originUrl("BETTER_AUTH_URL"),
     CORS_ORIGIN: originUrl("CORS_ORIGIN").optional(),
+    // Deployment display name shared with the web app (page title, header, PWA
+    // manifest) and used as the 2FA authenticator issuer label. Defaults to
+    // "WS Model Proxy" when unset.
+    VITE_APP_NAME: z.preprocess(
+      normalizeAppNameInput,
+      z.string().min(1).max(APP_NAME_MAX_LENGTH).optional(),
+    ),
     SIGNUP_ENABLED: strictBooleanFlag(),
     // Automatic migration/pre-drop backups are opt-in, even when storage is mounted.
     BACKUP_ENABLED: strictBooleanFlag(),

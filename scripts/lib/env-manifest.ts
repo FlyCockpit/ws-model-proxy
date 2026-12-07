@@ -776,7 +776,7 @@ export const ENV_VARS: EnvVar[] = [
     default: "WS Model Proxy",
     defaultFrom: "app",
     example: "WS Model Proxy",
-    comment: ["Used in the app shell title/header."],
+    comment: ["Used in the app shell title/header and as the 2FA authenticator issuer label."],
   },
   {
     key: "VITE_SERVER_URL",

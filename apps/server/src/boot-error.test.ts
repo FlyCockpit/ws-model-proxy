@@ -106,6 +106,7 @@ describe("server process entry", () => {
     const imports = start.match(/^import .*$/gm) ?? [];
     expect(imports).toEqual([
       'import "@ws-model-proxy/env/load-dotenv";',
+      'import { loadWebAppNameFallback } from "@ws-model-proxy/env/root-dotenv";',
       'import { reportBootError } from "./boot-error.js";',
     ]);
     expect(start).toContain('await import("./index.js")');

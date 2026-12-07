@@ -1,5 +1,6 @@
 import { createEnv } from "@t3-oss/env-core";
 import { z } from "zod";
+import { APP_NAME_MAX_LENGTH, DEFAULT_APP_NAME, normalizeAppNameInput } from "./app-name.js";
 import { originUrl } from "./url.js";
 
 // Narrow type-only shim for `window.location.origin` so this file compiles
@@ -11,7 +12,10 @@ declare const window: { location: { origin: string } } | undefined;
 const baseEnv = createEnv({
   clientPrefix: "VITE_",
   client: {
-    VITE_APP_NAME: z.string().min(1).max(80).optional(),
+    VITE_APP_NAME: z.preprocess(
+      normalizeAppNameInput,
+      z.string().min(1).max(APP_NAME_MAX_LENGTH).optional(),
+    ),
     VITE_SERVER_URL: originUrl("VITE_SERVER_URL").optional(),
     VITE_DEV_PORT: z.coerce.number().int().min(1).max(65_535).optional(),
     VITE_DEV_SERVER_URL: originUrl("VITE_DEV_SERVER_URL").optional(),
@@ -26,7 +30,7 @@ const baseEnv = createEnv({
 export const env = {
   ...baseEnv,
   get VITE_APP_NAME() {
-    return baseEnv.VITE_APP_NAME ?? "WS Model Proxy";
+    return baseEnv.VITE_APP_NAME ?? DEFAULT_APP_NAME;
   },
   get VITE_SERVER_URL() {
     return (

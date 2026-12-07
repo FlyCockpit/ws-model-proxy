@@ -8,10 +8,10 @@ import { execSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-
 import tailwindcss from "@tailwindcss/vite";
 import { tanstackStart } from "@tanstack/react-start/plugin/vite";
 import react from "@vitejs/plugin-react";
+import { resolveAppName } from "@ws-model-proxy/env/app-name";
 import { defineConfig, loadEnv, type Plugin } from "vite";
 import { type VitePluginPWAAPI, VitePWA } from "vite-plugin-pwa";
 
@@ -110,7 +110,7 @@ export default defineConfig(({ mode }) => {
   // app-local env files (`apps/web/.env*`) that the client runtime uses.
   const envDir = import.meta.dirname;
   const env = loadEnv(mode, envDir, "VITE_");
-  const appName = env.VITE_APP_NAME || "WS Model Proxy";
+  const appName = resolveAppName(env.VITE_APP_NAME);
   const devPort = parseDevPort(
     process.env.VITE_DEV_PORT ?? env.VITE_DEV_PORT ?? process.env.PORT,
     3001,

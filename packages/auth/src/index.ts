@@ -76,6 +76,12 @@ import {
   refuseSignUpInputBeforeLookup,
   releaseClaimOfFailedSignUp,
 } from "./signup-response";
+import {
+  enforceTwoFactorIssuerOnBeforeHook,
+  resolveTwoFactorIssuer,
+  resolveTwoFactorLogoUrl,
+  rewriteTwoFactorTotpUriResponse,
+} from "./two-factor-totp-uri";
 import { notifyUserBanned } from "./user-ban-listeners";
 import {
   isAdminCreateUserPath,
@@ -96,6 +102,12 @@ import { withVerificationCallback } from "./verification-callback";
 const isCrossOrigin = !!env.CORS_ORIGIN;
 /** Email/SMTP is optional; when configured, verification is required. */
 const emailConfigured = isEmailConfigured();
+/** Canonical 2FA TOTP display-name issuer and logo URL for every otpauth:// URI. */
+const twoFactorIssuer = resolveTwoFactorIssuer(env.VITE_APP_NAME);
+const twoFactorLogoUrl = resolveTwoFactorLogoUrl({
+  appOrigin: env.CORS_ORIGIN,
+  baseUrl: env.BETTER_AUTH_URL,
+});
 
 /** Invite acceptance never fails the sign-up or update that triggered it. */
 async function acceptInvitesQuietly(user: unknown): Promise<void> {
@@ -314,6 +326,7 @@ export const passwordPepper = createPasswordPepper({
 });
 
 export const auth = betterAuth({
+  appName: twoFactorIssuer,
   // The shared client from @ws-model-proxy/db is ALREADY wrapped by the
   // db-seam shutdown fence (Part G pass 2, G1): the fence now covers BOTH
   // better-auth's adapter operations AND the direct procedure/diagnostic
@@ -455,7 +468,7 @@ export const auth = betterAuth({
       defaultRole: "user",
     }),
     twoFactor({
-      issuer: "WS Model Proxy",
+      issuer: twoFactorIssuer,
       // Email OTP as a second factor — only wired when SMTP is configured.
       // TOTP + backup codes always remain available regardless.
       //
@@ -513,6 +526,7 @@ export const auth = betterAuth({
       await refuseUnexpectedIdentity(ctx);
       await refuseImpersonatedAuthWrite(ctx);
       await refuseAdminRestoreOfDeletingUser(ctx);
+      enforceTwoFactorIssuerOnBeforeHook(ctx, twoFactorIssuer);
       // A reset link the admin was shown (not mailed) is spendable only while the account is a
       // pending invite, so one left over after activation is dead here even if the activation's
       // tidy-up failed. Refused exactly like an expired token, which the reset page already
@@ -549,6 +563,11 @@ export const auth = betterAuth({
       if (userId)
         await revokeUserCredentials(userId.userId, { keepSessionToken: userId.keepSessionToken });
       await releaseClaimOfFailedSignUp(ctx);
+      const totpResponse = rewriteTwoFactorTotpUriResponse(ctx, {
+        issuer: twoFactorIssuer,
+        imageUrl: twoFactorLogoUrl,
+      });
+      if (totpResponse !== undefined) return totpResponse;
       return neutralizeSignUpResponse(ctx, { requireEmailVerification: emailConfigured });
     }),
   },

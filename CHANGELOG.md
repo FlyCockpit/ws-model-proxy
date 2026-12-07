@@ -5,6 +5,13 @@ style. See [release notes](docs/release-notes/) for the 0.4.x history.
 
 ## [Unreleased]
 
+### Changed
+
+- 2FA TOTP `otpauth://` URIs now derive their issuer and label from the configured display name
+  (`VITE_APP_NAME`, defaulting to `WS Model Proxy`, with colons stripped) and include a
+  URL-encoded `image` parameter pointing to the deployment's `/pwa-512x512.png` icon; existing
+  authenticator enrollments keep working without re-enrollment.
+
 ## [1.1.1] - 2026-12-07
 
 ### Fixed
