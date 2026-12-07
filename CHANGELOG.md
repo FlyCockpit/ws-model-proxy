@@ -5,6 +5,30 @@ style. See [release notes](docs/release-notes/) for the 0.4.x history.
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-07
+
+### Fixed
+
+- Web toasts: long or multi-line messages now expand into a wrapped popover card under a short
+  localized status heading instead of clipping on narrow phones; eager screen-reader live regions
+  announce each toast once without duplicate decorative SVG labels.
+- `wsmp` (Unix/macOS): local relay control messages are now newline-framed (while staying
+  compatible with EOF-framed peers), eliminating a macOS `shutdown(SHUT_WR)` EOF wakeup race that
+  could stall local control requests.
+- `wsmp` (Windows): child process trees now use a completion-port-free anonymous Windows Job Object,
+  so root process exits are observed immediately while descendants stay owned by the job and
+  long-lived sessions do not accumulate undrained kernel notifications.
+- Docker: pre-create `/var/lib/wmp/media` owned by `node:node` in the container image so fresh
+  named volumes mounted for `MEDIA_STORAGE=local` are writable without manual `chown`.
+
+### Changed
+
+- Added [Deploying WS Model Proxy](docs/deploy.md) covering the published GHCR image, minimal
+  Compose stack, optional local media/backup storage, and one-click Dokploy setup.
+- Pinned released CLI `1.1.0` in the update-channel compatibility matrix.
+- Dependency updates within existing version ranges, including `@aws-sdk/client-s3` 3.1180.0,
+  `lucide-react` 1.84.0, `recharts` 3.11.3, and `rate-limiter-flexible` 11.6.2.
+
 ## [1.1.0] - 2026-12-06
 
 ### Added

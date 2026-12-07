@@ -98,7 +98,7 @@ catalog:
   "@fastify/busboy": 3.2.5
   # Off-site pre-migration / scheduled backups (scripts/backup/s3.mjs, BACKUP_S3_*).
   # A root dependency so the image's prod install (--include-workspace-root) ships it.
-  "@aws-sdk/client-s3": ^3.1179.0
+  "@aws-sdk/client-s3": ^3.1180.0
   dotenv: ^18.0.10
   zod: ^4.6.7
   "@types/node": ^26.6.11
@@ -127,14 +127,14 @@ catalog:
   # MCP SDK v2 (server transport). Exact pin: the handler/auth-adapter API
   # surface is versioned with the protocol; bump deliberately.
   "@modelcontextprotocol/server": 2.4.0
-  lucide-react: ^1.83.0
+  lucide-react: ^1.84.0
   next-themes: ^0.4.6
   react: ^19.3.1
   react-dom: ^19.3.1
   # Required recharts peer; keep aligned with react.
   react-is: ^19.3.1
   # shadcn chart component (packages/ui/src/components/chart.tsx).
-  recharts: ^3.11.2
+  recharts: ^3.11.3
   # Test page chat answers (apps/web/src/components/test/chat-markdown.tsx).
   # Exact pins; raw HTML stays off (no rehype-raw).
   react-markdown: 10.1.0
@@ -163,7 +163,7 @@ catalog:
   tsx: ^4.23.15
   vitest: ^5.1.2
   vitest-mock-extended: ^6.0.1
-  rate-limiter-flexible: ^11.6.1
+  rate-limiter-flexible: ^11.6.2
   ws: ^8.23.1
   nodemailer: ^10.6.1
   "@types/nodemailer": ^8.0.2
