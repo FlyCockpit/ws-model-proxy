@@ -13,6 +13,7 @@ style. See [release notes](docs/release-notes/) for the 0.4.x history.
 - Tool requests adapted for Anthropic now accept empty input schemas. Adapted requests to OpenAI
   and Anthropic identify invalid tool names before sending them upstream.
 - `wsmp` updates `serde_json` to address RUSTSEC-2026-0649.
+- `wsmp` uses Serde 1.0.230, replacing the yanked 1.0.229 releases.
 
 ### Changed
 
