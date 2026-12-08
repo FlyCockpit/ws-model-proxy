@@ -8,7 +8,7 @@
 
 [package]
 name = "wsmp"
-version = "1.1.1"
+version = "1.1.2"
 edition = "2024"
 publish = false
 # Minimum Supported Rust Version. Edition 2024 requires >= 1.85; this crate's

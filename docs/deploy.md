@@ -15,7 +15,7 @@ ghcr.io/flycockpit/ws-model-proxy:sha-<commit-sha>
 ghcr.io/flycockpit/ws-model-proxy:latest   # when publish_latest is true
 ```
 
-Pin a version tag (for example `ghcr.io/flycockpit/ws-model-proxy:1.1.1`) for reproducible upgrades.
+Pin a version tag (for example `ghcr.io/flycockpit/ws-model-proxy:1.1.2`) for reproducible upgrades.
 
 ### Minimal Compose stack
 
@@ -37,7 +37,7 @@ services:
     restart: unless-stopped
 
   app:
-    image: ghcr.io/flycockpit/ws-model-proxy:1.1.1
+    image: ghcr.io/flycockpit/ws-model-proxy:1.1.2
     environment:
       NODE_ENV: production
       DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:?set a random database password}@postgres:5432/ws-model-proxy
