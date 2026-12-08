@@ -31,7 +31,8 @@ const DEFAULT_MODELS: ReadonlyArray<{ id: string; providers?: string[] }> = [
   { id: "deepseek/deepseek-v4.1-flash" },
   { id: "mistralai/mistral-small-2603" },
   { id: "qwen/qwen3.8-max-0902" },
-  { id: "meta-llama/llama-4-scout" },
+  // Multiple standard OpenRouter endpoints support tools for this Llama model.
+  { id: "meta-llama/llama-3.3-70b-instruct" },
 ];
 
 const models = process.env.LIVE_TOOL_SCHEMA_MODELS
