@@ -17,6 +17,7 @@ import {
 } from "./index";
 import { advertisedToolList } from "./mcp-tools";
 import { metricsQueryInputSchema } from "./metrics";
+import { PORTABLE_TOOL_NAME, portableSchema, portableSchemaIssues } from "./portable-schema";
 
 /** Every published procedure keeps its declared access level and schemas. */
 const INVENTORY = [
@@ -552,10 +553,122 @@ describe("0.4.0 MCP tool manifest", () => {
         );
       }
     const nodeUpdate = advertisedToolList().find((entry) => entry.name === "node_update");
-    const fields = (nodeUpdate?.inputSchema.properties ?? {}) as Record<string, { type?: unknown }>;
-    // metricCommands is a list in nodes.update; hardware takes null to clear.
+    const fields = (nodeUpdate?.inputSchema.properties ?? {}) as Record<
+      string,
+      { type?: unknown; anyOf?: unknown }
+    >;
+    // metricCommands is a list in nodes.update; hardware takes null to clear (anyOf, never a
+    // type array: Gemini refuses those).
     expect(fields.metricCommands?.type).toBe("array");
-    expect(fields.hardware?.type).toEqual(["object", "null"]);
+    expect(fields.hardware?.anyOf).toEqual([{ type: "object" }, { type: "null" }]);
+  });
+
+  it("advertises only provider-portable input schemas and tool names", () => {
+    const issues = advertisedToolList().flatMap((tool) => [
+      ...(PORTABLE_TOOL_NAME.test(tool.name) ? [] : [`${tool.name}: name`]),
+      ...portableSchemaIssues(tool.inputSchema).map((issue) => `${tool.name}${issue}`),
+    ]);
+    expect(issues).toEqual([]);
+  });
+
+  it("lints the shapes providers reject", () => {
+    const root = (properties: Record<string, unknown>) => ({
+      type: "object",
+      properties,
+      additionalProperties: false,
+    });
+    expect(portableSchemaIssues(root({ a: { type: ["string", "array"] } }))).toEqual([
+      ".a: type array",
+    ]);
+    expect(portableSchemaIssues(root({ a: { const: "x" } }))).toEqual([".a: const", ".a: no type"]);
+    expect(portableSchemaIssues(root({ a: { enum: [1, 2] } }))).toEqual([
+      ".a: no type",
+      ".a: non-string enum",
+    ]);
+    expect(
+      portableSchemaIssues(root({ a: { type: "array", prefixItems: [{}], items: false } })),
+    ).toEqual([".a: prefixItems", ".a: array without items", ".a: tuple items"]);
+    expect(
+      portableSchemaIssues(
+        root({
+          a: { type: "object", propertyNames: { type: "string" }, additionalProperties: {} },
+        }),
+      ),
+    ).toEqual([".a: propertyNames", ".a: additionalProperties other than false"]);
+    expect(portableSchemaIssues(root({ a: { oneOf: [{ $ref: "#/$defs/x" }] } }))).toEqual([
+      ".a: oneOf",
+      ".a: no type",
+      ".a|oneOf0: $ref",
+      ".a|oneOf0: no type",
+    ]);
+    expect(portableSchemaIssues(root({ a: {} }))).toEqual([".a: no type"]);
+    expect(portableSchemaIssues(root({ "a.b": { type: "string" } }))).toEqual([
+      ".a.b: property name",
+    ]);
+    expect(portableSchemaIssues({ type: "object", properties: {} })).toEqual([
+      "(root): additionalProperties is not false",
+      "(root): empty properties",
+    ]);
+    expect(PORTABLE_TOOL_NAME.test("server.tool")).toBe(false);
+    expect(PORTABLE_TOOL_NAME.test(`a${"b".repeat(64)}`)).toBe(false);
+    expect(PORTABLE_TOOL_NAME.test("node_file_read")).toBe(true);
+  });
+
+  it("projects non-portable shapes onto portable ones", () => {
+    const projected = portableSchema({
+      $schema: "https://json-schema.org/draft/2020-12/schema",
+      type: "object",
+      properties: {
+        compat: { type: ["object", "null"], description: "d" },
+        value: { type: ["string", "null"], maxLength: 4 },
+        range: {
+          type: "array",
+          prefixItems: [{ type: "integer" }, { type: "integer" }],
+          items: false,
+        },
+        confirm: { type: "string", const: "DELETE" },
+        cancel: { type: "boolean", const: true },
+        map: { type: "object", propertyNames: { type: "string" }, additionalProperties: {} },
+        prices: {
+          type: "object",
+          propertyNames: { type: "string", pattern: "^[a-z]+$" },
+          additionalProperties: { type: "string" },
+        },
+        level: { type: ["string", "null"], enum: ["low", "high", null] },
+        pick: { oneOf: [{ type: "string" }, { type: "integer" }] },
+        pair: {
+          type: "array",
+          prefixItems: [{ type: "string" }, { type: "integer" }],
+          items: false,
+        },
+        none: { type: "object", properties: {}, additionalProperties: false },
+      },
+      additionalProperties: false,
+    });
+    expect(projected).toEqual({
+      type: "object",
+      properties: {
+        compat: { anyOf: [{ type: "object" }, { type: "null" }], description: "d" },
+        value: { anyOf: [{ type: "string", maxLength: 4 }, { type: "null" }] },
+        range: { type: "array", items: { type: "integer" }, minItems: 2, maxItems: 2 },
+        confirm: { type: "string", enum: ["DELETE"] },
+        cancel: { type: "boolean", description: "Only true; omit it rather than send false." },
+        map: { type: "object" },
+        prices: { type: "object", description: "Keys match ^[a-z]+$. Values: string." },
+        level: { anyOf: [{ type: "string", enum: ["low", "high"] }, { type: "null" }] },
+        pick: { anyOf: [{ type: "string" }, { type: "integer" }] },
+        pair: {
+          type: "array",
+          items: { anyOf: [{ type: "string" }, { type: "integer" }] },
+          minItems: 2,
+          maxItems: 2,
+          description: "Positions: [string, integer].",
+        },
+        none: { type: "object", additionalProperties: false },
+      },
+      additionalProperties: false,
+    });
+    expect(portableSchemaIssues(projected)).toEqual([]);
   });
 
   it("keeps secret values out of generic inputs (only the sensitive secret tool takes one)", () => {

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   adaptNonstreamResponse,
+  checksToolNames,
   createProtocolAdaptationTransform,
   estimateInputTokens,
   parseCanonicalRequest,
@@ -60,6 +61,122 @@ describe("protocol adaptation orchestration", () => {
       renderCanonicalRequest({ request: canonical, target: "openai-responses", model: "up" }),
     ).toMatchObject({ model: "up", input: [{ role: "user" }] });
     expect(canonical).toEqual(before);
+  });
+
+  it("gives Anthropic an object input_schema for OpenAI tools declared with {} or no parameters", () => {
+    const canonical = parseCanonicalRequest("openai-chat", {
+      model: "pool",
+      messages: [{ role: "user", content: "hello" }],
+      tools: [
+        { type: "function", function: { name: "empty", parameters: {} } },
+        { type: "function", function: { name: "absent" } },
+        {
+          type: "function",
+          function: { name: "full", parameters: { type: "object", properties: {} } },
+        },
+      ],
+      parallel_tool_calls: false,
+    });
+    const rendered = renderCanonicalRequest({
+      request: canonical,
+      target: "anthropic-messages",
+      model: "up",
+    });
+    expect(rendered.tools).toEqual([
+      { name: "empty", input_schema: { type: "object" } },
+      { name: "absent", input_schema: { type: "object" } },
+      { name: "full", input_schema: { type: "object", properties: {} } },
+    ]);
+    // Any other root is the client's schema, forwarded as given (pass-through).
+    const notObject = parseCanonicalRequest("openai-chat", {
+      model: "pool",
+      messages: [{ role: "user", content: "hello" }],
+      tools: [{ type: "function", function: { name: "s", parameters: { type: "string" } } }],
+      parallel_tool_calls: false,
+    });
+    expect(
+      renderCanonicalRequest({ request: notObject, target: "anthropic-messages", model: "up" })
+        .tools,
+    ).toEqual([{ name: "s", input_schema: { type: "string" } }]);
+  });
+
+  it("refuses tool names a hosted provider's wire rejects before dispatch, not as an upstream 400", () => {
+    const withName = (surface: "openai-chat" | "anthropic-messages", name: string) =>
+      parseCanonicalRequest(
+        surface,
+        surface === "openai-chat"
+          ? {
+              model: "pool",
+              messages: [{ role: "user", content: "hello" }],
+              tools: [{ type: "function", function: { name, parameters: { type: "object" } } }],
+              parallel_tool_calls: false,
+            }
+          : {
+              model: "pool",
+              max_tokens: 16,
+              messages: [{ role: "user", content: "hello" }],
+              tools: [{ name, input_schema: { type: "object" } }],
+              tool_choice: { type: "auto", disable_parallel_tool_use: true },
+            },
+      );
+    // Dots (MCP server.tool names) fail Anthropic and OpenAI.
+    expect(() =>
+      renderCanonicalRequest({
+        request: withName("openai-chat", "server.tool"),
+        target: "anthropic-messages",
+        model: "up",
+        checkToolNames: true,
+      }),
+    ).toThrow(
+      /tools\[0\]\.function\.name must match \^\[A-Za-z0-9_-\]\{1,128\}\$ to be adapted to anthropic-messages/,
+    );
+    // 65–128 characters: Anthropic accepts, OpenAI does not.
+    const long = `a${"b".repeat(99)}`;
+    expect(() =>
+      renderCanonicalRequest({
+        request: withName("anthropic-messages", long),
+        target: "openai-responses",
+        model: "up",
+        checkToolNames: true,
+      }),
+    ).toThrow(expect.objectContaining({ code: "invalid_request", parameter: "tools[0].name" }));
+    expect(
+      renderCanonicalRequest({
+        request: withName("openai-chat", "a".repeat(64)),
+        target: "anthropic-messages",
+        model: "up",
+        checkToolNames: true,
+      }).tools,
+    ).toHaveLength(1);
+    // Local runtimes (no hosted limit) and same-wire renders forward the client's names.
+    expect(
+      renderCanonicalRequest({
+        request: withName("openai-chat", "server.tool"),
+        target: "anthropic-messages",
+        model: "up",
+      }).tools,
+    ).toHaveLength(1);
+    expect(
+      renderCanonicalRequest({
+        request: withName("openai-chat", "server.tool"),
+        target: "openai-chat",
+        model: "up",
+        checkToolNames: true,
+      }).tools,
+    ).toHaveLength(1);
+  });
+
+  it("checks tool names only for OpenAI's and Anthropic's own APIs", () => {
+    expect(checksToolNames("https://api.openai.com/v1")).toBe(true);
+    expect(checksToolNames("https://api.anthropic.com")).toBe(true);
+    for (const other of [
+      "https://openrouter.ai/api",
+      "https://generativelanguage.googleapis.com/v1beta/openai",
+      "http://10.0.0.5:8000/v1",
+      "https://api.openai.com.example.net/v1",
+      "not a url",
+    ])
+      expect(checksToolNames(other), other).toBe(false);
   });
 
   it("renders nonstream responses into the requested envelope", () => {

@@ -496,10 +496,12 @@ export function parseTools(
       unsupported(`${parameter}[${index}].strict`, "structured output is not safely adaptable");
     if (tool.description !== undefined && typeof tool.description !== "string")
       invalid(`${parameter}[${index}].description`, "must be text");
-    const schema = object(
-      tool.parameters ?? tool.input_schema,
-      `${parameter}[${index}].input_schema`,
-    );
+    // OpenAI lets a function omit `parameters` (no arguments); Anthropic requires input_schema.
+    const declared =
+      shape !== "anthropic" && tool.parameters === undefined && tool.input_schema === undefined
+        ? {}
+        : (tool.parameters ?? tool.input_schema);
+    const schema = object(declared, `${parameter}[${index}].input_schema`);
     return {
       name: string(tool.name, `${parameter}[${index}].name`),
       ...(typeof tool.description === "string" ? { description: tool.description } : {}),
@@ -512,6 +514,48 @@ export function parseTools(
     names.add(tool.name);
   }
   return tools;
+}
+
+/**
+ * Hosted APIs whose tool-name rules the adapter checks before dispatch. Other providers
+ * (OpenRouter, any-URL generic accounts) and local runtimes may accept more, so their names
+ * are forwarded as sent.
+ */
+const TOOL_NAME_CHECKED_HOSTS: ReadonlySet<string> = new Set([
+  "api.openai.com",
+  "api.anthropic.com",
+]);
+
+export function checksToolNames(endpointIdentity: string): boolean {
+  try {
+    return TOOL_NAME_CHECKED_HOSTS.has(new URL(endpointIdentity).hostname);
+  } catch {
+    return false;
+  }
+}
+
+/** Tool name rules of each target wire (Anthropic 128, OpenAI 64; letters, digits, `_`, `-`). */
+const TARGET_TOOL_NAME: Readonly<Record<ProtocolSurface, { pattern: RegExp; text: string }>> = {
+  "anthropic-messages": { pattern: /^[A-Za-z0-9_-]{1,128}$/, text: "^[A-Za-z0-9_-]{1,128}$" },
+  "openai-chat": { pattern: /^[A-Za-z0-9_-]{1,64}$/, text: "^[A-Za-z0-9_-]{1,64}$" },
+  "openai-responses": { pattern: /^[A-Za-z0-9_-]{1,64}$/, text: "^[A-Za-z0-9_-]{1,64}$" },
+};
+
+/**
+ * Refuses (400 before dispatch) a declared tool name the target wire rejects, instead of
+ * letting the upstream answer an opaque 400 for an adapted request.
+ */
+export function assertTargetToolNames(
+  tools: readonly CanonicalTool[],
+  source: ProtocolSurface,
+  target: ProtocolSurface,
+) {
+  const rule = TARGET_TOOL_NAME[target];
+  // The path in the client's own request shape.
+  const field = source === "openai-chat" ? "function.name" : "name";
+  for (const [index, tool] of tools.entries())
+    if (!rule.pattern.test(tool.name))
+      invalid(`tools[${index}].${field}`, `must match ${rule.text} to be adapted to ${target}`);
 }
 
 export function validateToolChoice(

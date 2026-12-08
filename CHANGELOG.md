@@ -11,6 +11,18 @@ style. See [release notes](docs/release-notes/) for the 0.4.x history.
   (`VITE_APP_NAME`, defaulting to `WS Model Proxy`, with colons stripped) and include a
   URL-encoded `image` parameter pointing to the deployment's `/pwa-512x512.png` icon; existing
   authenticator enrollments keep working without re-enrollment.
+- MCP `tools/list` now advertises provider-portable input schemas, so Gemini (and every other
+  model family) accepts the full tool list: nullable fields use `anyOf` with `null` instead of
+  `type` arrays, literals are one-value string enums (`markStopped` and `cancel` are plain
+  booleans), `portRange` is a two-port list, `pool_update.sidecars` is a compact field, and
+  `providers_get` has no empty `properties`. Calls are still validated against the full
+  contract, and a test lints the advertised list and tool names.
+- Protocol adaptation to Anthropic Messages gives tool schemas declared as `parameters: {}` (or
+  without `parameters`) the required root `type: "object"`, and a request adapted for a provider
+  account on OpenAI's or Anthropic's own API whose tool name that API rejects (Anthropic:
+  `[A-Za-z0-9_-]{1,128}`, OpenAI: 64 characters) now gets a 400 naming the tool instead of an
+  opaque upstream error. Other providers, local runtimes and native requests still receive the
+  names as sent.
 
 ## [1.1.1] - 2026-12-07
 

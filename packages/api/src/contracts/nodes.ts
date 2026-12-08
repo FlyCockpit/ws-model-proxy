@@ -602,7 +602,7 @@ export const nodesContract = {
       .object({
         nodeId: idSchema,
         labels: runtimeLabelsSchema.optional(),
-        portRange: portRangeSchema.optional(),
+        portRange: portRangeSchema.optional().describe("[first, last] port, first <= last."),
         /** Replaces the browser/agent declaration; null clears it. */
         hardware: declaredHardwareSchema.nullable().optional(),
         metricCommands: nodeMetricCommandsSchema.optional(),

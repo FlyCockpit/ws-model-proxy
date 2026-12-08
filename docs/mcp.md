@@ -63,6 +63,16 @@ requests and metrics.
   person's confirmation where one is required.
 - **Previews.** `runtime_start` and `profile_apply` accept a preview first: it
   shows placements, what stops and hold changes. Preview when unsure.
+- **Portable input schemas.** MCP clients send every tool's `inputSchema` to
+  their model with each turn, so `tools/list` advertises only shapes OpenAI,
+  Anthropic and Gemini all accept (`portableSchema` in
+  `packages/api/src/contracts/portable-schema.ts`): nullable fields are `anyOf`
+  with `{"type": "null"}` (never a `type` array), literals are one-value string
+  enums (`markStopped` and `cancel` are booleans that take only `true`;
+  omit them otherwise), `portRange` is a list of two ports, records are plain objects,
+  and a tool without arguments has no `properties`. No `const`, tuples,
+  `oneOf`/`allOf`, `$ref` or `propertyNames`. The tool's full contract still
+  validates every call; `contracts.test.ts` lints the advertised list.
 
 ### Commands versus runtimes
 

@@ -12,6 +12,10 @@ import { type AdapterLogContext, logAdapterRejection } from "./errors.js";
 import { parseProtocolResponse, renderProtocolResponse } from "./nonstream.js";
 import { parseOpenAiChatRequest, renderOpenAiChatRequest } from "./openai-chat.js";
 import { parseOpenAiResponsesRequest, renderOpenAiResponsesRequest } from "./openai-responses.js";
+import { assertTargetToolNames } from "./parse-utils.js";
+
+export { checksToolNames } from "./parse-utils.js";
+
 import type { ReasoningRenderControl } from "./request-controls.js";
 import { CanonicalStreamParser, CanonicalStreamRenderer } from "./streams.js";
 
@@ -29,6 +33,7 @@ export function renderCanonicalRequest({
   acceptsTopK = false,
   streamUsage = true,
   reasoning,
+  checkToolNames = false,
 }: {
   request: CanonicalRequest;
   target: ProtocolSurface;
@@ -39,7 +44,15 @@ export function renderCanonicalRequest({
   /** Chat targets that accept `stream_options.include_usage`. Default asks. */
   streamUsage?: boolean;
   reasoning?: ReasoningRenderControl;
+  /**
+   * The target is OpenAI's or Anthropic's own API: refuse (400 before dispatch) a tool name
+   * its wire rejects instead of an opaque upstream 400. Other providers and local runtimes may
+   * accept more, so they are not checked, and a same-surface render forwards the client's names.
+   */
+  checkToolNames?: boolean;
 }): Record<string, unknown> {
+  if (checkToolNames && target !== request.source)
+    assertTargetToolNames(request.tools, request.source, target);
   if (target === "openai-chat")
     return renderOpenAiChatRequest(request, model, { acceptsTopK, reasoning, streamUsage });
   if (target === "openai-responses")

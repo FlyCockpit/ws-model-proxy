@@ -32,6 +32,7 @@ import {
   nodesContract,
 } from "./nodes";
 import { modelAliasNameSchema, poolsContract, poolViewSchema } from "./pools";
+import { portableSchema } from "./portable-schema";
 import { profilesContract, profileViewSchema } from "./profiles";
 import { providersContract } from "./providers";
 import {
@@ -103,20 +104,22 @@ function compactField(full: JsonSchema, description: string): JsonSchema {
   const base: JsonSchema = types.includes("array")
     ? { type: "array", items: { type: "object" } }
     : { type: "object" };
-  if (types.includes("null")) base.type = [base.type, "null"];
+  if (types.includes("null")) return { anyOf: [base, { type: "null" }], description };
   return { ...base, description };
 }
 
-/** The `inputSchema` a tool advertises in `tools/list` (compact fields replaced). */
+/**
+ * The `inputSchema` a tool advertises in `tools/list`: compact fields replaced, then the
+ * provider-portable projection (`portableSchema`; the contract still validates every call).
+ */
 export function advertisedInputSchema(contract: McpToolContract): JsonSchema {
   const schema = z.toJSONSchema(contract.input, { io: "input" }) as JsonSchema;
-  delete schema.$schema;
   const properties = schema.properties as Record<string, JsonSchema> | undefined;
   for (const [field, description] of Object.entries(contract.compactFields ?? {})) {
     const full = properties?.[field];
     if (properties && full) properties[field] = compactField(full, description);
   }
-  return schema;
+  return portableSchema(schema);
 }
 
 /** What `tools/list` returns for these tools (the budget test measures it). */
@@ -425,6 +428,8 @@ export const MCP_TOOLS: readonly McpToolContract[] = [
       aliases: "{set: [{name, apiKeyId?}], remove: [aliasId]}; names like gpt-4o.",
       routing: "Priority class, pool cap, kept slots, borrowing.",
       cloud: "{embeddingContract}.",
+      sidecars:
+        "[{input: IMAGE|AUDIO|VIDEO, targetPoolId (null removes), prompt?, timeoutMs?, maxAssets?}], up to 3.",
       advanced: ADVANCED,
     },
   }),

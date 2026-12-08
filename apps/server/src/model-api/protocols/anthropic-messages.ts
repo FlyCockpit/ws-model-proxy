@@ -222,6 +222,14 @@ function validateMessageToolIds(messages: readonly CanonicalMessage[]) {
   }
 }
 
+/**
+ * Anthropic requires a tool's input_schema to have root `type: "object"`; OpenAI accepts
+ * `parameters: {}` (or none). Add the missing root type; anything else is forwarded as given.
+ */
+function anthropicInputSchema(schema: Record<string, unknown>): Record<string, unknown> {
+  return schema.type === undefined ? { type: "object", ...schema } : schema;
+}
+
 export function renderAnthropicMessagesRequest(
   request: CanonicalRequest,
   model: string,
@@ -299,7 +307,7 @@ export function renderAnthropicMessagesRequest(
           tools: request.tools.map((tool) => ({
             name: tool.name,
             ...(tool.description ? { description: tool.description } : {}),
-            input_schema: tool.inputSchema,
+            input_schema: anthropicInputSchema(tool.inputSchema),
           })),
         }
       : {}),

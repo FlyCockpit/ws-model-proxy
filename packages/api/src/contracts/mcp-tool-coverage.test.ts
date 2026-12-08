@@ -21,10 +21,12 @@ const code = (text: string) => `\`${text}\``;
 
 function confirmLiteral(tool: McpToolContract): string {
   const schema = advertisedInputSchema(tool) as {
-    properties?: Record<string, { const?: unknown }>;
+    properties?: Record<string, { enum?: unknown[] }>;
     required?: string[];
   };
-  const literal = schema.properties?.confirm?.const;
+  // A confirm literal is advertised as a one-value enum (portable; no `const`).
+  const values = schema.properties?.confirm?.enum;
+  const literal = values?.length === 1 ? values[0] : undefined;
   if (typeof literal !== "string") return "—";
   return schema.required?.includes("confirm") ? code(literal) : `${code(literal)} (optional)`;
 }

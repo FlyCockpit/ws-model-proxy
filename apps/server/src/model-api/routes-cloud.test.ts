@@ -554,6 +554,32 @@ describe("provider-only refusals name their cause", () => {
     expect(JSON.stringify(await response.json())).toMatch(/parallel_tool_calls/u);
   });
 
+  it("a tool name Anthropic's own API rejects is a 400 naming the tool, never sent", async () => {
+    const ANTHROPIC_API = { ...MESSAGES_ONLY, endpointIdentity: "https://api.anthropic.com" };
+    const tools = [
+      { type: "function", function: { name: "server.tool", parameters: { type: "object" } } },
+    ];
+    resolve.listCallableTargetsForApiKey.mockResolvedValue({ pools: [adaptingPool], tests: [] });
+    overflow.listPublicOverflowTargets.mockResolvedValue(listing([ANTHROPIC_API]));
+    const response = await chatBody({ tools, parallel_tool_calls: false });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({
+      error: {
+        param: "tools[0].function.name",
+        message: expect.stringMatching(/anthropic-messages/u),
+      },
+    });
+    expect(overflow.dispatchPublicOverflow).not.toHaveBeenCalled();
+    // Any other endpoint (OpenRouter here) gets the name as sent.
+    overflow.listPublicOverflowTargets.mockResolvedValue(listing([MESSAGES_ONLY]));
+    overflow.dispatchPublicOverflow.mockResolvedValue({
+      dispatched: false,
+      reason: "PROVIDER_UNAVAILABLE",
+    });
+    await chatBody({ tools, parallel_tool_calls: false });
+    expect(overflow.dispatchPublicOverflow).toHaveBeenCalledOnce();
+  });
+
   it("an unknown model is 404 model_not_found, as documented (BUG-9)", async () => {
     const response = await app().request("/chat/completions", {
       method: "POST",

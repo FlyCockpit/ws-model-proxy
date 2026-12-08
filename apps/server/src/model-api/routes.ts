@@ -205,6 +205,7 @@ import {
   adaptNonstreamResponse,
   type CanonicalRequest,
   CanonicalStreamRenderer,
+  checksToolNames,
   createProtocolAdaptationTransform,
   executionTargetAcceptsTopK,
   executionTargetSupportsStreamUsage,
@@ -2283,6 +2284,7 @@ function renderForExecutionTarget({
   allowLossyDeveloperRoleCollapse,
   capabilities,
   extras,
+  hostedProvider = false,
 }: {
   request: CanonicalRequest;
   target: ProtocolSurface;
@@ -2291,11 +2293,14 @@ function renderForExecutionTarget({
   capabilities: OpenAiCompatibleCapabilities | null | undefined;
   /** A runtime's gates on fields the proxy adds (absent: providers, by capabilities only). */
   extras?: ProxyExtras;
+  /** OpenAI's or Anthropic's own API: refuse tool names its wire rejects (`checksToolNames`). */
+  hostedProvider?: boolean;
 }) {
   return renderCanonicalRequest({
     request,
     target,
     model,
+    checkToolNames: hostedProvider,
     allowLossyDeveloperRoleCollapse,
     acceptsTopK: extras?.topK ?? executionTargetAcceptsTopK({ capabilityInventory: capabilities }),
     streamUsage: executionTargetSupportsStreamUsage(capabilities) && (extras?.streamUsage ?? true),
@@ -4846,6 +4851,7 @@ async function relayPool({
                 ? false
                 : operation.adaptation?.allowLossyDeveloperRoleCollapse,
               capabilities: providerTarget.capabilityInventory,
+              hostedProvider: checksToolNames(providerTarget.endpointIdentity),
             });
             const headers = new Headers({ "content-type": "application/json" });
             if (providerTarget.protocol === "anthropic")
@@ -4935,6 +4941,7 @@ async function relayPool({
               ? false
               : operation.adaptation?.allowLossyDeveloperRoleCollapse,
             capabilities: providerTarget.capabilityInventory,
+            hostedProvider: checksToolNames(providerTarget.endpointIdentity),
           });
         } catch (error) {
           if (isRequestDepthError(error)) {
