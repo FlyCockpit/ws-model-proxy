@@ -5,7 +5,7 @@ import type {
   CanonicalUsage,
   ProtocolSurface,
 } from "./canonical.js";
-import { AdapterError, invalid, unsupported } from "./errors.js";
+import { AdapterError, adapterParameterIdentifier, invalid, unsupported } from "./errors.js";
 
 export function object(value: unknown, parameter = "body"): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value))
@@ -26,8 +26,11 @@ export function rejectUnknown(
 ) {
   const set = new Set(allowed);
   const unknown = Object.keys(value).find((key) => !set.has(key));
-  if (unknown)
-    unsupported(`${path}.${unknown}`, "has unknown semantics and is not safely adaptable");
+  if (unknown !== undefined) {
+    // Strict objects reject every unknown key, including empty keys.
+    const field = adapterParameterIdentifier(unknown);
+    unsupported(`${path}.${field}`, "has unknown semantics and is not safely adaptable");
+  }
 }
 
 const MAX_LOGGED_FIELDS = 10;
@@ -79,24 +82,16 @@ export function ignoreUnknownEnvelopeFields(
   });
 }
 
-const chatEnvelopeNullFields = [
-  "prompt_logprobs",
-  "prompt_token_ids",
-  "prompt_text",
-  "kv_transfer_params",
-  "ec_transfer_params",
-  "metrics",
-] as const;
-
-const chatChoiceNullFields = ["token_ids", "routed_experts"] as const;
-
-function acceptNullOnly(value: Record<string, unknown>, path: string, fields: readonly string[]) {
-  for (const field of fields) if (value[field] != null) unsupported(`${path}.${field}`);
-}
-
 /**
- * Chat envelope fields that carry no cross-protocol answer. Null means absent.
- * Unknown keys are ignored.
+ * I1. Envelope and choice keys that carry no answer are ignored whatever their value, and
+ * logged by name only: engine telemetry such as vLLM/SGLang `metrics`, `kv_transfer_params`,
+ * `ec_transfer_params`, `prompt_logprobs`, `prompt_token_ids`, `prompt_text`, and per-choice
+ * `token_ids` / `routed_experts`. Answer containers (message, delta, tool calls) stay strict.
+ *
+ * I2. No adapted client request can ask for those fields or for logprobs: the request parsers
+ * reject unknown root keys and the rendered upstream body is built fresh. If wmp ever exposes
+ * such a feature on adapted routes, check the target's support at request time (400 before
+ * dispatch), never by rejecting the reply after it streamed.
  */
 export function acceptChatEnvelopeExtras(
   body: Record<string, unknown>,
@@ -115,12 +110,10 @@ export function acceptChatEnvelopeExtras(
       "usage",
       "system_fingerprint",
       ...(mode === "final" ? (["service_tier"] as const) : []),
-      ...chatEnvelopeNullFields,
     ],
     path,
     seen,
   );
-  acceptNullOnly(body, path, chatEnvelopeNullFields);
 }
 
 /**
@@ -146,12 +139,17 @@ function carriesContent(value: unknown): boolean {
   return true;
 }
 
-/**
- * `stop_reason` on a chat choice is an internal token id, not a protocol stop
- * reason, so any value is ignored. `token_ids` and `routed_experts` are absent
- * only when null. Content-bearing keys outside `contentKey` are rejected when
- * non-empty (strict on content). Other unknown choice keys are ignored.
- */
+/** Absent, null, or `{content, refusal}` holding only null or empty arrays: no logprobs. */
+export function isEmptyChatLogprobs(value: unknown): boolean {
+  if (value == null) return true;
+  if (typeof value !== "object" || Array.isArray(value)) return false;
+  return Object.entries(value).every(
+    ([key, entry]) =>
+      (key === "content" || key === "refusal") &&
+      (entry === null || (Array.isArray(entry) && entry.length === 0)),
+  );
+}
+
 export function acceptChatChoiceExtras(
   choice: Record<string, unknown>,
   path: string,
@@ -163,11 +161,18 @@ export function acceptChatChoiceExtras(
       unsupported(`${path}.${key}`, `carries answer content outside ${contentKey}`);
   ignoreUnknownEnvelopeFields(
     choice,
-    ["index", contentKey, "finish_reason", "logprobs", "stop_reason", ...chatChoiceNullFields],
+    [
+      "index",
+      contentKey,
+      "finish_reason",
+      // Callers reject non-empty logprobs; an empty one is absence.
+      "logprobs",
+      // An internal token id on some engines, not a protocol stop reason: any value is ignored.
+      "stop_reason",
+    ],
     path,
     seen,
   );
-  acceptNullOnly(choice, path, chatChoiceNullFields);
 }
 
 const chatMessageFields = [
@@ -196,6 +201,7 @@ export function acceptChatMessageExtras(
   path: string,
   mode: "final" | "delta",
 ): { droppedReasoningText: boolean } {
+  // I1. Content containers stay strict even when the enclosing engine metadata is ignored.
   rejectUnknown(message, chatMessageFields, path);
   if (message.audio !== undefined && message.audio !== null) unsupported(`${path}.audio`);
   if (message.function_call !== undefined && message.function_call !== null)
@@ -245,6 +251,7 @@ type UsageFields = {
   nullable: readonly string[];
   /** Known detail objects (null means absent) and the counts validated inside. */
   details: Readonly<Record<string, readonly string[]>>;
+  nullableDetailCounts?: boolean;
   /**
    * Where the surface reports cache reads and writes. `[key]` is a top-level
    * count (an input part); `[detail, key]` is a count inside a detail object.
@@ -259,7 +266,8 @@ const usageFields: Record<ProtocolSurface, UsageFields> = {
     output: "completion_tokens",
     total: "total_tokens",
     inputParts: [],
-    nullable: [],
+    nullable: ["total_tokens"],
+    nullableDetailCounts: true,
     details: {
       prompt_tokens_details: ["cached_tokens", "audio_tokens"],
       completion_tokens_details: [
@@ -359,14 +367,19 @@ export function parseProtocolUsageCounts(
   const inputParts: Record<string, number | undefined> = {};
   for (const key of fields.inputParts)
     inputParts[key] = usageCount(usage, key, path, nullable.has(key));
-  if (fields.total) usageCount(usage, fields.total, path, false);
+  if (fields.total) usageCount(usage, fields.total, path, nullable.has(fields.total));
   const detailCounts: Record<string, Record<string, number | undefined>> = {};
   for (const [key, counts] of Object.entries(fields.details)) {
     if (usage[key] === undefined || usage[key] === null) continue;
     const details = usageObject(usage[key], `${path}.${key}`);
     detailCounts[key] = {};
     for (const count of counts)
-      detailCounts[key][count] = usageCount(details, count, `${path}.${key}`, false);
+      detailCounts[key][count] = usageCount(
+        details,
+        count,
+        `${path}.${key}`,
+        fields.nullableDetailCounts === true,
+      );
   }
   const cacheCount = (location: UsageFields["cacheRead"]) =>
     location === undefined

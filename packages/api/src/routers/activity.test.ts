@@ -54,7 +54,7 @@ const request = {
   userId: "owner",
   createdAt: t0,
   source: "API_KEY" as const,
-  status: "SUCCEEDED" as const,
+  status: "FAILED" as const,
   poolId: "pool1",
   external: true,
   operation: "chat",
@@ -73,7 +73,8 @@ const request = {
   usageEstimated: false,
   compat: null,
   rejection: null,
-  errorClass: null,
+  errorClass: "protocol_error",
+  adapterError: "unsupported_feature:choices[0].delta.unknown",
   upstreamErrorExcerpt: "messages must be a list",
   httpStatusCode: 200,
   attemptCount: 1,
@@ -109,12 +110,14 @@ describe("agent request row projections", () => {
           nodeId: "foreign",
           instanceId: "i1",
           upstreamError: request.upstreamErrorExcerpt,
+          adapterError: request.adapterError,
         });
         expect(page.items[1]).toMatchObject({
           nodeId: null,
           instanceId: null,
           route: null,
           upstreamError: null,
+          adapterError: null,
         });
         expect(page.items[2]?.nodeId).toBeNull();
         expect(page.nextCursor).toBeNull();
@@ -206,7 +209,14 @@ describe("agent request row projections", () => {
 
 describe("request log", () => {
   it("lists the caller's requests and requests to the caller's resources, prompt-free", async () => {
-    db.relayRequest.findMany.mockResolvedValue([request, { ...request, id: "r1" }] as never);
+    const rejectedRequest = {
+      ...request,
+      adapterError: "unsupported_feature:choices[0].delta.<unknown_key>",
+    };
+    db.relayRequest.findMany.mockResolvedValue([
+      rejectedRequest,
+      { ...rejectedRequest, id: "r1" },
+    ] as never);
     db.pool.findMany.mockResolvedValue([
       { id: "pool1", slug: "chat", User: { slug: "owner" } },
     ] as never);
@@ -218,6 +228,7 @@ describe("request log", () => {
       ttftMs: 250,
       attempts: 1,
       upstreamError: "messages must be a list",
+      adapterError: rejectedRequest.adapterError,
     });
     expect(page.nextCursor).not.toBeNull();
     const where = db.relayRequest.findMany.mock.calls[0]?.[0]?.where;
@@ -226,9 +237,11 @@ describe("request log", () => {
     expect(next.items).toHaveLength(1);
     expect(JSON.stringify(db.relayRequest.findMany.mock.calls[1]?.[0]?.where)).toContain('"lt"');
     // A share holder's request to my pool: its runtime error stays with that requester.
-    db.relayRequest.findMany.mockResolvedValueOnce([{ ...request, userId: "grantee" }] as never);
+    db.relayRequest.findMany.mockResolvedValueOnce([
+      { ...rejectedRequest, userId: "grantee" },
+    ] as never);
     const theirs = await client().requests.list({ limit: 1 });
-    expect(theirs.items[0]?.upstreamError).toBeNull();
+    expect(theirs.items[0]).toMatchObject({ upstreamError: null, adapterError: null });
   });
 
   it("hides where another owner's pool ran my request, and keeps placement filters to mine", async () => {
@@ -247,6 +260,7 @@ describe("request log", () => {
       providerModelId: null,
       route: null,
       upstreamError: null,
+      adapterError: null,
     });
     await client().requests.list({ limit: 10, nodeId: "their-node" });
     expect(JSON.stringify(db.relayRequest.findMany.mock.calls[1]?.[0]?.where)).not.toContain(

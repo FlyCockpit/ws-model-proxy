@@ -2502,6 +2502,15 @@ ALTER TABLE relay_request ADD CONSTRAINT relay_request_execution_telemetry_check
   AND (status <> 'PENDING' OR "completedAt" IS NULL)
   AND ("upstreamErrorExcerpt" IS NULL OR char_length("upstreamErrorExcerpt") BETWEEN 1 AND 300)
 );
+
+-- I6. Store a bounded adapter code and optional printable parameter path only.
+ALTER TABLE relay_request DROP CONSTRAINT IF EXISTS relay_request_adapter_error_check;
+ALTER TABLE relay_request ADD CONSTRAINT relay_request_adapter_error_check CHECK (
+  "adapterError" IS NULL OR (
+    char_length("adapterError") <= 192 AND "adapterError" ~ '^[a-z0-9_]{1,64}(:[ -~]{1,127})?$'
+  )
+);
+
 -- Usage attribution, derived and pinned: the requested pool's owner, else the served model's
 -- owner (direct tests), else the requester. Never trusted from the writer.
 CREATE OR REPLACE FUNCTION derive_relay_request_resource_owner()

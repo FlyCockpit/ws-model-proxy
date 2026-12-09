@@ -350,6 +350,11 @@ function RequestsTab({ input, onPage }: { input: PageInput; onPage: (page: numbe
               <span className="break-all text-destructive"> · {request.errorClass}</span>
             ) : null}
           </p>
+          {request.adapterError ? (
+            <p className="min-w-0 break-all text-xs text-muted-foreground">
+              {t("activity:requests.adapterError", { detail: request.adapterError })}
+            </p>
+          ) : null}
         </>
       )}
     />

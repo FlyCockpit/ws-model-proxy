@@ -30,6 +30,9 @@ describe("Chat Completions normalization", () => {
         { index: 2, finish_reason: "tool_calls" },
         { index: 3, finish_reason: null },
         { index: 4, finish_reason: "weird" },
+        { index: 5, finish_reason: "eos_token" },
+        { index: 6, finish_reason: "model_length" },
+        { index: 7, finish_reason: "constructor" },
       ],
     };
     expect(normalizeChatObject(body, auto)).toBe(true);
@@ -39,6 +42,9 @@ describe("Chat Completions normalization", () => {
       "tool_calls",
       null,
       "weird",
+      "stop",
+      "length",
+      "constructor",
     ]);
     expect(normalizeChatObject({ choices: [{ finish_reason: "stop" }] }, auto)).toBe(false);
   });

@@ -1753,6 +1753,29 @@ try {
     "owner-a",
   );
 
+  await expectValue(
+    "existing relay requests have no adapter rejection detail",
+    `SELECT ("adapterError" IS NULL)::text FROM relay_request WHERE id = 'rr-1'`,
+    "true",
+  );
+  await client.query(
+    `UPDATE relay_request SET "adapterError" = repeat('a', 64) || ':' || repeat('x', 127)
+      WHERE id = 'rr-1'`,
+  );
+  await expectFailure(
+    "relay request adapter detail must be bounded and printable",
+    `UPDATE relay_request SET "adapterError" = 'unsupported_feature:' || chr(10) WHERE id = 'rr-1'`,
+    "23514",
+    /relay_request_adapter_error_check/,
+  );
+  await expectFailure(
+    "relay request adapter detail rejects oversized parameters",
+    `UPDATE relay_request SET "adapterError" = 'unsupported_feature:' || repeat('x', 128)
+      WHERE id = 'rr-1'`,
+    "23514",
+    /relay_request_adapter_error_check/,
+  );
+
   // ── auth ──
   await client.query(`INSERT INTO mcp_grant (id, "userId", "clientId", "referenceId", "allNodes") VALUES
     ('grant-a', 'owner-a', 'client-a', 'r', false), ('grant-b', 'owner-b', 'client-b', 'r', false)`);

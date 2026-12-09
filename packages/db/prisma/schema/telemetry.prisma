@@ -90,6 +90,8 @@ model RelayRequest {
   /// A local runtime's error answer (HTTP >= 400): one redacted line, at most 300 characters.
   /// Messages only (never echoed input); see apps/server/src/model-api/upstream-error-excerpt.ts.
   upstreamErrorExcerpt    String?
+  /// Bounded adapter rejection code and optional parameter path for the failed outcome.
+  adapterError            String?
   contextTokenCount       Int?
   contextCountMethod      String?
   contextCountExact       Boolean?

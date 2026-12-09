@@ -8,7 +8,7 @@ import type {
   CanonicalUsage,
   ProtocolSurface,
 } from "./canonical.js";
-import { type AdapterLogContext, logAdapterRejection } from "./errors.js";
+import { AdapterError, type AdapterLogContext, logAdapterRejection } from "./errors.js";
 import { parseProtocolResponse, renderProtocolResponse } from "./nonstream.js";
 import { parseOpenAiChatRequest, renderOpenAiChatRequest } from "./openai-chat.js";
 import { parseOpenAiResponsesRequest, renderOpenAiResponsesRequest } from "./openai-responses.js";
@@ -204,11 +204,20 @@ export function createProtocolAdaptationTransform({
   const prepare = (event: CanonicalEvent) =>
     withAnthropicInitialUsage(withCumulativeUsage(event), target, request);
   const recover = (error: unknown, controller: TransformStreamDefaultController<Uint8Array>) => {
+    // I5/I6. One rule decides whether a rejection owns the attempt's outcome: it does iff it
+    // happens before the client-facing stream carried its terminal event (source order).
+    // Later records (after a complete reply) are logged but neither recorded nor claimed.
+    const decisive = !renderer.terminated;
     // Every parser and renderer failure passes here, recovered or rethrown.
-    logAdapterRejection(error, { source, target }, logContext);
+    logAdapterRejection(
+      error,
+      { source, target },
+      decisive ? logContext : { ...logContext, onRejection: undefined },
+    );
+    if (error instanceof AdapterError && error.code === "cancelled") throw error;
     if (!recoverProtocolErrors || (!hasOutput && !recoverBeforeOutput)) throw error;
     failed = true;
-    onProtocolError?.(error);
+    if (!decisive) return;
     try {
       for (const output of renderer.push({
         type: "error",
@@ -220,8 +229,12 @@ export function createProtocolAdaptationTransform({
       }))
         controller.enqueue(output);
     } catch {
-      // A target stop barrier is already observable; never append a second terminal.
+      // A stop is already rendered and the target allows no error after it; the reply
+      // still lacks its terminal, so the rejection owns the outcome all the same. The body
+      // is not errored here: that would cancel a still-open source and turn this rejection
+      // into a cancellation (the missing wire terminal is a recorded follow-up).
     }
+    onProtocolError?.(error);
   };
   return new TransformStream({
     transform(chunk, controller) {

@@ -55,6 +55,8 @@ export const requestRowSchema = z
     errorClass: z.string().nullable(),
     /** The runtime's own error message (redacted, one line), for own runtimes. */
     upstreamError: z.string().nullable(),
+    /** Bounded adapter detail with the same visibility as the upstream error. */
+    adapterError: z.string().nullable(),
     httpStatusCode: z.number().int().nullable(),
     attempts: z.number().int(),
   })

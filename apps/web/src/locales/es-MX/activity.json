@@ -29,6 +29,7 @@
     "attempts_other": "{{count}} intentos",
     "rejection": "Rechazada: {{reason}}",
     "error": "Error: {{reason}}",
+    "adapterError": "El adaptador rechazó la respuesta del proveedor: {{detail}}",
     "upstreamError": "El runtime respondió: {{message}}",
     "empty": "Ninguna solicitud coincide.",
     "loadMore": "Cargar más",

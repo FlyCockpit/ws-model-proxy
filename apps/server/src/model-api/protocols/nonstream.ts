@@ -6,8 +6,10 @@ import type {
   ProtocolResponseMetadata,
   ProtocolSurface,
 } from "./canonical.js";
+import { normalizeChatFinishReason } from "./chat-finish-reason.js";
 import {
   AdapterError,
+  adapterParameterIdentifier,
   assertResponseJsonDepth,
   invalid,
   parseResponseEmbeddedJson,
@@ -20,6 +22,7 @@ import {
   acceptDirectToolCaller,
   acceptMessagePhase,
   ignoreUnknownEnvelopeFields,
+  isEmptyChatLogprobs,
   object,
   parseProtocolUsage,
   rejectUnknown,
@@ -161,8 +164,7 @@ function parseChatSuccess(value: unknown): CanonicalResponse {
   const choice = object(body.choices[0], "response.choices[0]");
   acceptChatChoiceExtras(choice, "response.choices[0]", "message");
   if (choice.index !== 0) invalid("response.choices[0].index", "must be zero");
-  if (choice.logprobs !== undefined && choice.logprobs !== null)
-    unsupported("response.choices[0].logprobs");
+  if (!isEmptyChatLogprobs(choice.logprobs)) unsupported("response.choices[0].logprobs");
   const message = object(choice.message, "response.choices[0].message");
   acceptChatMessageExtras(message, "response.choices[0].message", "final");
   if (message.role !== "assistant")
@@ -181,7 +183,7 @@ function parseChatSuccess(value: unknown): CanonicalResponse {
       );
     items.push({ type: "refusal", text: refusal });
   }
-  if (message.tool_calls !== undefined) {
+  if (message.tool_calls != null) {
     if (!Array.isArray(message.tool_calls))
       invalid("response.choices[0].message.tool_calls", "must be an array");
     const callIds = new Set<string>();
@@ -222,7 +224,7 @@ function parseChatSuccess(value: unknown): CanonicalResponse {
     ...(typeof body.model === "string" ? { model: body.model } : {}),
     items,
     usage: parseProtocolUsage(body.usage, "openai-chat", "usage", "both"),
-    stopReason: stopReason(choice.finish_reason),
+    stopReason: stopReason(normalizeChatFinishReason(choice.finish_reason)),
   };
 }
 
@@ -546,7 +548,11 @@ function renderResponses(response: CanonicalResponse) {
     id: response.id,
     object: "response",
     created_at: Math.floor(Date.now() / 1000),
-    status: "completed",
+    // I3. A length stop is incomplete on the Responses wire, as the stream renderer emits it.
+    status: response.stopReason === "length" ? "incomplete" : "completed",
+    ...(response.stopReason === "length"
+      ? { incomplete_details: { reason: "max_output_tokens" } }
+      : {}),
     model: response.model ?? "adapted",
     output,
     ...(response.usage
@@ -589,21 +595,18 @@ function renderAnthropic(response: CanonicalResponse) {
     type: "message",
     role: "assistant",
     model: response.model ?? "adapted",
-    content: response.items.map((item) =>
-      item.type === "text"
-        ? item
-        : item.type === "tool_call"
-          ? {
-              type: "tool_use",
-              id: item.id,
-              name: item.name,
-              input: object(
-                parseResponseEmbeddedJson(item.arguments, `tool_call[${item.id}].arguments`),
-                `tool_call[${item.id}].arguments`,
-              ),
-            }
-          : unsupported("response.refusal", "Anthropic has no lossless refusal block"),
-    ),
+    content: response.items.map((item) => {
+      if (item.type === "text") return item;
+      if (item.type !== "tool_call")
+        unsupported("response.refusal", "Anthropic has no lossless refusal block");
+      const parameter = `tool_call[${adapterParameterIdentifier(item.id)}].arguments`;
+      return {
+        type: "tool_use",
+        id: item.id,
+        name: item.name,
+        input: object(parseResponseEmbeddedJson(item.arguments, parameter), parameter),
+      };
+    }),
     stop_reason:
       response.stopReason === "tool"
         ? "tool_use"

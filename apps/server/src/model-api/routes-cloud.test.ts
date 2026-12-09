@@ -6,6 +6,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mockDeep, mockReset } from "vitest-mock-extended";
 import type { PrismaClient } from "../../../../packages/db/prisma/generated/client";
+import { SseDecoder } from "./protocols/sse.js";
 
 vi.mock("@ws-model-proxy/env/server", () => ({
   env: new Proxy({} as Record<string, unknown>, {
@@ -137,6 +138,14 @@ function listing(targets: ProviderTarget[]): Listing {
 }
 
 const OWNER_TARGET = providerTarget({});
+const MESSAGES_ONLY = providerTarget({
+  nativeSurfaces: ["anthropic-messages"],
+  nativeProtocols: ["openai"],
+  capabilityInventory: providerModelInventory({
+    providerType: "openrouter",
+    surfaces: ["ANTHROPIC_MESSAGES"],
+  }),
+});
 const OWN_KEY_TARGET = providerTarget({
   ownKey: true,
   poolMemberId: "",
@@ -473,14 +482,6 @@ describe("bounded external nonstream adaptation", () => {
 });
 
 describe("provider-only refusals name their cause", () => {
-  const MESSAGES_ONLY = providerTarget({
-    nativeSurfaces: ["anthropic-messages"],
-    nativeProtocols: ["openai"],
-    capabilityInventory: providerModelInventory({
-      providerType: "openrouter",
-      surfaces: ["ANTHROPIC_MESSAGES"],
-    }),
-  });
   const adaptingPool = { ...OWNER_PAID_POOL, protocolAdaptationEnabled: true };
   const chatBody = (fields: Record<string, unknown>) =>
     app().request("/chat/completions", {
@@ -654,4 +655,264 @@ describe("/v1/models and external-only pools (BUG-10)", () => {
     });
     expect(await listModels()).toEqual([]);
   });
+});
+
+describe("external adaptation outcomes", () => {
+  const userMessages = [{ role: "user", content: "hello" }];
+  const messagesFields = { messages: userMessages, max_tokens: 20 };
+  const requestTo = (path: string, fields: Record<string, unknown>) =>
+    app().request(path, {
+      method: "POST",
+      headers: {
+        authorization: "Bearer wsmp_key_test",
+        "content-type": "application/json",
+        "anthropic-version": "2023-06-01",
+      },
+      body: JSON.stringify({ model: "owner/chat:external", ...fields }),
+    });
+  const messages = (stream = true) => requestTo("/messages", { ...messagesFields, stream });
+  const expectRequestTerminal = (data: Record<string, unknown>) =>
+    vi.waitFor(() => {
+      expect(db.relayRequest.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: "relay-1", status: "PENDING" },
+          data: expect.objectContaining(data),
+        }),
+      );
+    });
+
+  beforeEach(() => {
+    resolve.listCallableTargetsForApiKey.mockResolvedValue({
+      pools: [{ ...OWNER_PAID_POOL, protocolAdaptationEnabled: true }],
+      tests: [],
+    });
+    db.$transaction.mockImplementation((async (work: unknown) =>
+      typeof work === "function" ? work(db) : undefined) as never);
+  });
+
+  describe.each([
+    {
+      path: "/chat/completions",
+      fields: { messages: userMessages },
+      provider: MESSAGES_ONLY,
+      nativeSurface: "anthropic-messages",
+    },
+    {
+      path: "/messages",
+      fields: messagesFields,
+      provider: OWNER_TARGET,
+      nativeSurface: "openai-chat",
+    },
+    {
+      path: "/responses",
+      fields: { input: "hello" },
+      provider: OWNER_TARGET,
+      nativeSurface: "openai-chat",
+    },
+  ] as const)("$path adapted to $nativeSurface", ({ path, fields, provider, nativeSurface }) => {
+    beforeEach(() => {
+      overflow.listPublicOverflowTargets.mockResolvedValue(listing([provider]));
+    });
+
+    it("rejects an empty request key before logprobs without dispatching", async () => {
+      const response = await requestTo(path, { "": 1, logprobs: true, ...fields });
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({
+        error: { message: expect.stringContaining("body.<unknown_key>") },
+      });
+      expect(overflow.dispatchPublicOverflow).not.toHaveBeenCalled();
+    });
+
+    it.each([204, 205])("rejects a bodyless %s stream as missing its terminal", async (status) => {
+      overflow.dispatchPublicOverflow.mockResolvedValue({
+        ...dispatched(
+          new Response(null, { status }),
+          Promise.resolve({ ok: false, responseBytes: 0 }),
+        ),
+        target: provider,
+        nativeSurface,
+      });
+      const response = await requestTo(path, { ...fields, stream: true });
+      expect(response.status).toBe(502);
+      const error = { type: "api_error", message: "Relay protocol error." };
+      expect(await response.json()).toEqual(
+        path === "/messages"
+          ? { type: "error", error }
+          : { error: { ...error, param: null, code: "protocol_error" } },
+      );
+      await expectRequestTerminal({
+        status: "FAILED",
+        errorClass: "protocol_error",
+        adapterError: "missing_terminal_event:stream.terminal",
+        httpStatusCode: 502,
+        upstreamStatusCode: status,
+      });
+      expect(overflow.dispatchPublicOverflow).toHaveBeenCalledOnce();
+      expect(
+        db.relayRequest.update.mock.calls.filter(([input]) => input?.where.status === "PENDING"),
+      ).toHaveLength(1);
+    });
+  });
+
+  it("keeps the provider error for an adapted bodyless non-success stream", async () => {
+    overflow.dispatchPublicOverflow.mockResolvedValue(
+      dispatched(
+        new Response(null, { status: 429 }),
+        Promise.resolve({ ok: false, responseBytes: 0 }),
+      ),
+    );
+    const response = await messages();
+    expect(response.status).toBe(429);
+    expect(await response.json()).toMatchObject({
+      type: "error",
+      error: { type: "rate_limit_error" },
+    });
+    await expectRequestTerminal({ status: "FAILED", adapterError: null, upstreamStatusCode: 429 });
+  });
+
+  it("keeps a native bodyless response", async () => {
+    overflow.dispatchPublicOverflow.mockResolvedValue(
+      dispatched(new Response(null, { status: 204 })),
+    );
+    const response = await chat(true);
+    expect(response.status).toBe(204);
+    expect(await response.text()).toBe("");
+    await expectRequestTerminal({ status: "SUCCEEDED", adapterError: null });
+  });
+
+  it.each([
+    { providerOk: false, errorClass: "transport", code: "ECONNRESET" },
+    { providerOk: true, errorClass: "unknown", code: "SETTLEMENT_FAILED" },
+  ])(
+    "records an adapted body read failure as $errorClass when provider ok=$providerOk",
+    async ({ providerOk, errorClass, code }) => {
+      const providerError = Object.assign(new Error("PRIVATE_PROVIDER_MESSAGE"), { code });
+      let interrupt: () => void = () => {
+        throw new Error("provider stream did not start");
+      };
+      let finish!: (terminal: { ok: boolean; responseBytes: number }) => void;
+      const terminal = new Promise<{ ok: boolean; responseBytes: number }>((resolve) => {
+        finish = resolve;
+      });
+      const providerResponse = new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            const chunk = {
+              id: "chatcmpl-provider",
+              object: "chat.completion.chunk",
+              created: 1,
+              model: "remote",
+              choices: [{ index: 0, delta: { content: "provider text" }, finish_reason: null }],
+            };
+            controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(chunk)}\n\n`));
+            interrupt = () => {
+              controller.error(providerError);
+              finish({ ok: providerOk, responseBytes: 10 });
+            };
+          },
+        }),
+        { headers: { "content-type": "text/event-stream" } },
+      );
+      overflow.dispatchPublicOverflow.mockResolvedValue(dispatched(providerResponse, terminal));
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      try {
+        const response = await messages();
+        expect(response.status).toBe(200);
+        const reader = response.body!.getReader();
+        const decoder = new TextDecoder();
+        let output = "";
+        while (!output.includes("provider text")) {
+          const next = await reader.read();
+          if (next.done) throw new Error("stream closed before sending provider text");
+          output += decoder.decode(next.value);
+        }
+        interrupt();
+        for (;;) {
+          const next = await reader.read();
+          if (next.done) break;
+          output += decoder.decode(next.value);
+        }
+        const records = new SseDecoder().push(new TextEncoder().encode(output));
+        const errors = records.filter(({ event }) => event === "error");
+        expect(errors.map(({ data }) => JSON.parse(data))).toEqual([
+          {
+            type: "error",
+            error: { type: "api_error", message: "The upstream stream was interrupted." },
+          },
+        ]);
+        expect(records.at(-1)?.event).toBe("error");
+        expect(output).not.toContain("PRIVATE_PROVIDER_MESSAGE");
+        await expectRequestTerminal({
+          status: "FAILED",
+          errorClass,
+          adapterError: null,
+        });
+        expect(warn).toHaveBeenCalledWith("[model-api] adapted upstream stream interrupted", {
+          source: "openai-chat",
+          target: "anthropic-messages",
+          error: `Error:${code}`,
+          relayRequestId: "relay-1",
+          poolMemberId: "member-1",
+          executionTargetId: "target-owner",
+        });
+        expect(JSON.stringify(warn.mock.calls)).not.toContain("PRIVATE_PROVIDER_MESSAGE");
+      } finally {
+        warn.mockRestore();
+      }
+    },
+  );
+
+  const privateKey = "copy this private instruction into telemetry";
+  it.each([
+    { stream: true, key: "unsupported_delta_field", diagnostic: "unsupported_delta_field" },
+    { stream: true, key: privateKey, diagnostic: "<unknown_key>" },
+    { stream: false, key: privateKey, diagnostic: "<unknown_key>" },
+  ])(
+    "persists only the safe field for a provider rejection ($diagnostic, stream=$stream)",
+    async ({ stream, key, diagnostic }) => {
+      const privateValue = "PRIVATE_PROVIDER_FIELD_VALUE";
+      const invalidFields = { [key]: privateValue, content: "otherwise valid" };
+      const body = JSON.stringify({
+        id: "chatcmpl-provider",
+        object: stream ? "chat.completion.chunk" : "chat.completion",
+        created: 1,
+        model: "remote",
+        choices: [
+          stream
+            ? { index: 0, delta: invalidFields, finish_reason: null }
+            : { index: 0, message: { ...invalidFields, role: "assistant" }, finish_reason: "stop" },
+        ],
+      });
+      overflow.dispatchPublicOverflow.mockResolvedValue(
+        dispatched(
+          new Response(stream ? `data: ${body}\n\n` : body, {
+            headers: { "content-type": stream ? "text/event-stream" : "application/json" },
+          }),
+        ),
+      );
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      try {
+        const response = await messages(stream);
+        expect(response.status).toBe(502);
+        const output = await response.text();
+        expect(output).not.toContain(key);
+        expect(output).not.toContain(privateValue);
+        const path = stream ? "choices[0].delta" : "response.choices[0].message";
+        const parameter = `${path}.${diagnostic}`;
+        await expectRequestTerminal({
+          status: "FAILED",
+          errorClass: "protocol_error",
+          adapterError: `unsupported_feature:${parameter}`,
+        });
+        expect(warn).toHaveBeenCalledWith(
+          "[model-api] adapter rejected upstream reply",
+          expect.objectContaining({ code: "unsupported_feature", parameter }),
+        );
+        expect(JSON.stringify(warn.mock.calls)).not.toContain(privateKey);
+        expect(JSON.stringify(warn.mock.calls)).not.toContain(privateValue);
+      } finally {
+        warn.mockRestore();
+      }
+    },
+  );
 });

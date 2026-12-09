@@ -380,6 +380,7 @@ export const adminObservabilityContract = {
           callableId: z.string().nullable(),
           durationMs: z.number().int().nullable(),
           errorClass: z.string().nullable(),
+          adapterError: z.string().nullable(),
         })
         .strict(),
     ),

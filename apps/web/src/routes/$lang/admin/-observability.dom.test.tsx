@@ -22,7 +22,11 @@ vi.mock("@tanstack/react-router", async (importOriginal) => {
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     t: (key: string, opts?: Record<string, unknown>) =>
-      opts && "count" in opts ? `${key}:${String(opts.count)}` : key,
+      opts && "count" in opts
+        ? `${key}:${String(opts.count)}`
+        : opts && "detail" in opts
+          ? `${key}:${String(opts.detail)}`
+          : key,
     i18n: { language: "en-US" },
   }),
 }));
@@ -60,7 +64,8 @@ const rows: Record<string, Array<Record<string, unknown>>> = {
       status: "FAILED",
       callableId: "u-one/chat",
       durationMs: 950,
-      errorClass: "upstream_5xx",
+      errorClass: "protocol_error",
+      adapterError: "unsupported_feature:choices[0].delta.unknown",
     },
   ],
 };
@@ -138,6 +143,11 @@ describe("Admin observability", () => {
     expect(await screen.findByText("admin:observability.empty")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "admin:observability.tabs.requests" }));
     expect(await screen.findByText("u-one/chat")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "activity:requests.adapterError:unsupported_feature:choices[0].delta.unknown",
+      ),
+    ).toBeTruthy();
     expect(screen.getByText("admin:observability.totalAtLeast:1")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("admin:observability.ownerLabel"), {
       target: { value: " one " },

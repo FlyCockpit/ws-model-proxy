@@ -1046,3 +1046,527 @@ describe("declared tool and reasoning support on a pool", () => {
     expect(poolEntry?.default_reasoning_level).toBe("medium");
   });
 });
+
+describe("adapted local stream outcomes", () => {
+  const CHAT_ROUTE: PoolRoute = {
+    ...RESPONSES_ONLY_ROUTE,
+    model: { ...RESPONSES_ONLY_ROUTE.model, capabilities: ["TEXT_GENERATION"] },
+  };
+  const encode = (value: string) => new TextEncoder().encode(value);
+  const sendChunk = (
+    handlers: Handlers,
+    requestId: string,
+    delta: Record<string, unknown>,
+    finishReason: string | null = null,
+  ) => {
+    const chunk = {
+      id: "chatcmpl-local",
+      object: "chat.completion.chunk",
+      created: 1,
+      model: "m",
+      choices: [{ index: 0, delta, finish_reason: finishReason }],
+    };
+    handlers.onBody(encode(`data: ${JSON.stringify(chunk)}\n\n`), {
+      type: "relay.response.body",
+      requestId,
+      chunkId: "0",
+    });
+  };
+  const headers = (handlers: Handlers, requestId: string, contentType = "text/event-stream") =>
+    handlers.onHeaders({
+      type: "relay.response.headers",
+      requestId,
+      status: 200,
+      headers: [["content-type", contentType]],
+    });
+  const requestResponses = (stream = true, signal?: AbortSignal) =>
+    app().request("/responses", {
+      method: "POST",
+      headers: { authorization: "Bearer wsmp_key_test", "content-type": "application/json" },
+      body: JSON.stringify({ model: "owner/chat", input: "hello", stream }),
+      signal,
+    });
+  const requestChatStream = () =>
+    app().request("/chat/completions", {
+      method: "POST",
+      headers: { authorization: "Bearer wsmp_key_test", "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "owner/chat",
+        messages: [{ role: "user", content: "hello" }],
+        stream: true,
+      }),
+    });
+  const readUntil = async (reader: ReadableStreamDefaultReader<Uint8Array>, marker: string) => {
+    const decoder = new TextDecoder();
+    let output = "";
+    while (!output.includes(marker)) {
+      const next = await reader.read();
+      if (next.done) throw new Error(`stream closed before sending ${marker}`);
+      output += decoder.decode(next.value, { stream: true });
+    }
+    return output;
+  };
+  const expectRequestTerminal = (data: Record<string, unknown>) =>
+    vi.waitFor(() => {
+      expect(db.relayRequest.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: "relay-1", status: "PENDING" },
+          data: expect.objectContaining(data),
+        }),
+      );
+    });
+
+  beforeEach(() => {
+    resolve.poolRoutes.mockResolvedValue([CHAT_ROUTE] as never);
+    db.$transaction.mockImplementation((async (work: unknown) =>
+      typeof work === "function" ? work(db) : undefined) as never);
+    db.$queryRaw.mockResolvedValue([{ now: new Date() }] as never);
+    db.attempt.updateMany.mockResolvedValue({ count: 1 });
+    db.executionTarget.findUnique.mockResolvedValue(CHAT_ROUTE.target as never);
+    db.executionTarget.updateMany.mockResolvedValue({ count: 1 });
+  });
+
+  const addRetryMember = () =>
+    resolve.poolRoutes.mockResolvedValue([
+      CHAT_ROUTE,
+      {
+        ...CHAT_ROUTE,
+        member: { ...CHAT_ROUTE.member, id: "member-2" },
+        target: { ...CHAT_ROUTE.target, id: "target-2" },
+        instance: { ...CHAT_ROUTE.instance, id: "instance-2", handle: "chat-retry" },
+        model: { ...CHAT_ROUTE.model, id: "rm-2" },
+      },
+    ] as never);
+
+  it.each([
+    {
+      failure: "transport",
+      terminalSent: false,
+      key: "unknown_delta_key",
+      diagnostic: "unknown_delta_key",
+    },
+    {
+      failure: "protocol_error",
+      terminalSent: false,
+      key: "unknown_delta_key",
+      diagnostic: "unknown_delta_key",
+    },
+    {
+      failure: "protocol_error",
+      terminalSent: false,
+      key: "private instruction as a field name",
+      diagnostic: "<unknown_key>",
+    },
+    {
+      failure: "transport",
+      terminalSent: true,
+      key: "unknown_delta_key",
+      diagnostic: "unknown_delta_key",
+    },
+  ] as const)(
+    "keeps a mid-stream $failure distinct (terminal sent=$terminalSent, field=$diagnostic)",
+    async ({ failure, terminalSent, key, diagnostic }) => {
+      const upstreamSecret = "PRIVATE_UPSTREAM_MESSAGE";
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      let interrupt: () => void = () => {
+        throw new Error("relay was never started");
+      };
+      nodeAnswer = (handlers, requestId) => {
+        headers(handlers, requestId);
+        sendChunk(handlers, requestId, { content: "client saw this" }, terminalSent ? "eos" : null);
+        if (terminalSent)
+          handlers.onBody(encode("data: [DONE]\n\n"), {
+            type: "relay.response.body",
+            requestId,
+            chunkId: "1",
+          });
+        interrupt = () => {
+          if (failure === "transport") {
+            handlers.onError({ type: "relay.error", requestId, failure, message: upstreamSecret });
+          } else {
+            sendChunk(handlers, requestId, { [key]: upstreamSecret });
+            handlers.onComplete({ type: "relay.complete", requestId });
+          }
+        };
+      };
+      try {
+        const response = await requestResponses();
+        expect(response.status).toBe(200);
+        const reader = response.body!.getReader();
+        const decoder = new TextDecoder();
+        let output = "";
+        const marker = terminalSent ? "event: response.completed" : '"delta":"client saw this"';
+        while (!output.includes(marker)) {
+          const next = await reader.read();
+          if (next.done) throw new Error("stream closed before sending its text");
+          output += decoder.decode(next.value);
+        }
+        interrupt();
+        for (;;) {
+          const next = await reader.read();
+          if (next.done) break;
+          output += decoder.decode(next.value);
+        }
+        const code = failure === "transport" ? "upstream_stream_error" : "protocol_error";
+        const message =
+          failure === "transport"
+            ? "The upstream stream was interrupted."
+            : "The upstream stream violated the adapted protocol.";
+        const sequences = [...output.matchAll(/"sequence_number":(\d+)/gu)].map((match) =>
+          Number(match[1]),
+        );
+        expect(sequences).toEqual(sequences.map((_, index) => index));
+        if (terminalSent) expect(output).not.toContain("event: error\n");
+        else {
+          expect(output).toContain("event: error\n");
+          expect(output).toContain(`"code":"${code}"`);
+          expect(output).toContain(message);
+        }
+        expect(output).not.toContain(key);
+        expect(output).not.toContain(upstreamSecret);
+        await expectRequestTerminal({
+          status: "FAILED",
+          errorClass: failure,
+          adapterError:
+            failure === "transport" ? null : `unsupported_feature:choices[0].delta.${diagnostic}`,
+        });
+        if (failure === "transport") {
+          await vi.waitFor(() => {
+            expect(db.executionTarget.updateMany).toHaveBeenCalledWith(
+              expect.objectContaining({
+                where: expect.objectContaining({ id: "target-1" }),
+                data: expect.objectContaining({ lastFailureClass: "TRANSPORT" }),
+              }),
+            );
+          });
+          expect(warn).toHaveBeenCalledWith("[model-api] adapted upstream stream interrupted", {
+            source: "openai-chat",
+            target: "openai-responses",
+            error: "Error",
+            relayRequestId: "relay-1",
+            poolMemberId: "member-1:target-1",
+            executionTargetId: "target-1",
+          });
+        } else {
+          expect(warn).toHaveBeenCalledWith("[model-api] adapter rejected upstream reply", {
+            source: "openai-chat",
+            target: "openai-responses",
+            code: "unsupported_feature",
+            parameter: `choices[0].delta.${diagnostic}`,
+            relayRequestId: "relay-1",
+            poolMemberId: "member-1:target-1",
+            executionTargetId: "target-1",
+          });
+          expect(db.executionTarget.updateMany.mock.calls).not.toContainEqual([
+            expect.objectContaining({
+              data: expect.objectContaining({ lastFailureClass: "TRANSPORT" }),
+            }),
+          ]);
+        }
+        if (diagnostic === "<unknown_key>")
+          expect(JSON.stringify(warn.mock.calls)).not.toContain(key);
+        expect(JSON.stringify(warn.mock.calls)).not.toContain(upstreamSecret);
+      } finally {
+        warn.mockRestore();
+      }
+    },
+  );
+
+  it("keeps the adapter error the client received when the source breaks afterwards", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    let reject: () => void = () => {
+      throw new Error("relay was never started");
+    };
+    let breakSource: () => void = reject;
+    nodeAnswer = (handlers, requestId) => {
+      headers(handlers, requestId);
+      sendChunk(handlers, requestId, { content: "client saw this" });
+      reject = () => sendChunk(handlers, requestId, { unknown_delta_key: 1 });
+      breakSource = () =>
+        handlers.onError({ type: "relay.error", requestId, failure: "transport", message: "x" });
+    };
+    try {
+      const response = await requestResponses();
+      const reader = response.body!.getReader();
+      const decoder = new TextDecoder();
+      let output = "";
+      while (!output.includes('"delta":"client saw this"')) {
+        const next = await reader.read();
+        if (next.done) throw new Error("stream closed before sending its text");
+        output += decoder.decode(next.value);
+      }
+      reject();
+      while (!output.includes("violated the adapted protocol")) {
+        const next = await reader.read();
+        if (next.done) throw new Error("stream closed before the adapter error");
+        output += decoder.decode(next.value);
+      }
+      // The client already holds the adapter error; now the relay source breaks.
+      breakSource();
+      for (;;) {
+        const next = await reader.read();
+        if (next.done) break;
+        output += decoder.decode(next.value);
+      }
+      expect(output).not.toContain("The upstream stream was interrupted.");
+      await expectRequestTerminal({
+        status: "FAILED",
+        errorClass: "protocol_error",
+        adapterError: "unsupported_feature:choices[0].delta.unknown_delta_key",
+      });
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("keeps transport as the request failure after a completed reply and a post-terminal chunk", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    let sendAfterTerminal: () => void = () => {
+      throw new Error("relay was never started");
+    };
+    let breakSource: () => void = sendAfterTerminal;
+    nodeAnswer = (handlers, requestId) => {
+      headers(handlers, requestId);
+      sendChunk(handlers, requestId, { content: "client saw this" });
+      sendChunk(handlers, requestId, {}, "stop");
+      handlers.onBody(encode("data: [DONE]\n\n"), {
+        type: "relay.response.body",
+        requestId,
+        chunkId: "1",
+      });
+      sendAfterTerminal = () => sendChunk(handlers, requestId, { unknown_delta_key: 1 });
+      breakSource = () =>
+        handlers.onError({ type: "relay.error", requestId, failure: "transport", message: "x" });
+    };
+    try {
+      const response = await requestResponses();
+      expect(response.status).toBe(200);
+      const reader = response.body!.getReader();
+      let output = await readUntil(reader, "event: response.completed\n");
+      sendAfterTerminal();
+      // Wait for the parser to reject the extra record before erroring the source.
+      await vi.waitFor(() => {
+        expect(warn).toHaveBeenCalledWith(
+          "[model-api] adapter rejected upstream reply",
+          expect.objectContaining({ code: "event_after_terminal", relayRequestId: "relay-1" }),
+        );
+      });
+      breakSource();
+      const decoder = new TextDecoder();
+      for (;;) {
+        const next = await reader.read();
+        if (next.done) break;
+        output += decoder.decode(next.value);
+      }
+      expect(output).toContain('"delta":"client saw this"');
+      expect(
+        output.match(/^event: (?:response\.(?:completed|failed|incomplete)|error)$/gmu),
+      ).toEqual(["event: response.completed"]);
+      await expectRequestTerminal({
+        status: "FAILED",
+        errorClass: "transport",
+        adapterError: null,
+      });
+      await vi.waitFor(() => {
+        expect(
+          db.executionTarget.updateMany.mock.calls.filter(
+            ([input]) => input.data.lastFailureClass === "TRANSPORT",
+          ),
+        ).toEqual([
+          [expect.objectContaining({ where: expect.objectContaining({ id: "target-1" }) })],
+        ]);
+      });
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("records a served native Chat transport failure without a TRANSPORT target write", async () => {
+    let breakSource: () => void = () => {
+      throw new Error("relay was never started");
+    };
+    nodeAnswer = (handlers, requestId) => {
+      headers(handlers, requestId);
+      sendChunk(handlers, requestId, { content: "client saw this" });
+      breakSource = () =>
+        handlers.onError({ type: "relay.error", requestId, failure: "transport", message: "x" });
+    };
+    const response = await requestChatStream();
+    expect(response.status).toBe(200);
+    expect(response.headers.has("x-wsmp-adapter-version")).toBe(false);
+    const reader = response.body!.getReader();
+    const output = await readUntil(reader, "\n\n");
+    expect(output).toContain('"content":"client saw this"');
+    breakSource();
+    await expect(reader.read()).rejects.toThrow("transport");
+    await expectRequestTerminal({ status: "FAILED", errorClass: "transport" });
+    expect(db.executionTarget.updateMany).not.toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ lastFailureClass: "TRANSPORT" }) }),
+    );
+  });
+
+  it("ends client cancellation without a rejection or a transport health write", async () => {
+    nodeAnswer = (handlers, requestId) => {
+      headers(handlers, requestId);
+      sendChunk(handlers, requestId, { content: "client saw this" });
+    };
+    const response = await requestResponses();
+    expect(response.status).toBe(200);
+    const reader = response.body!.getReader();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      expect((await reader.read()).done).toBe(false);
+      await reader.cancel();
+      await expectRequestTerminal({ status: "CANCELED", errorClass: "cancelled" });
+      const terminal = db.relayRequest.update.mock.calls.find(
+        ([input]) => input?.where.status === "PENDING",
+      )?.[0]?.data;
+      expect(terminal).not.toHaveProperty("adapterError");
+      expect(db.executionTarget.updateMany).not.toHaveBeenCalled();
+      expect(warn).not.toHaveBeenCalledWith(
+        "[model-api] adapted upstream stream interrupted",
+        expect.anything(),
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it.each([false, true])(
+    "persists only the request outcome after pre-commit rejection, failover=%s",
+    async (failover) => {
+      if (failover) addRetryMember();
+      let attempts = 0;
+      nodeAnswer = (handlers, requestId) => {
+        headers(handlers, requestId);
+        if (++attempts === 1) {
+          sendChunk(handlers, requestId, { rejected_field: "private value" });
+        } else {
+          sendChunk(handlers, requestId, { content: "retry succeeded" }, "eos");
+          handlers.onBody(encode("data: [DONE]\n\n"), {
+            type: "relay.response.body",
+            requestId,
+            chunkId: "1",
+          });
+        }
+        handlers.onComplete({ type: "relay.complete", requestId });
+      };
+      const response = await requestResponses();
+      const output = await response.text();
+      expect(attempts).toBe(failover ? 2 : 1);
+      expect(response.status).toBe(failover ? 200 : 502);
+      if (failover) expect(output).toContain("retry succeeded");
+      else expect(output).not.toContain("rejected_field");
+      await expectRequestTerminal({
+        status: failover ? "SUCCEEDED" : "FAILED",
+        errorClass: failover ? null : "protocol_error",
+        adapterError: failover ? null : "unsupported_feature:choices[0].delta.rejected_field",
+      });
+      expect(
+        db.relayRequest.update.mock.calls.filter(([input]) => input?.where.status === "PENDING"),
+      ).toHaveLength(1);
+    },
+  );
+
+  it.each([
+    [true, false],
+    [true, true],
+    [false, false],
+    [false, true],
+  ] as const)(
+    "records a content-type mismatch for stream=%s, failover=%s",
+    async (stream, failover) => {
+      if (failover) addRetryMember();
+      const contentType = stream ? "text/event-stream" : "application/json";
+      const mismatchedType = stream ? "application/json" : "text/event-stream";
+      let attempts = 0;
+      nodeAnswer = (handlers, requestId) => {
+        if (++attempts === 1) {
+          headers(handlers, requestId, mismatchedType);
+        } else {
+          headers(handlers, requestId, contentType);
+          if (stream) {
+            sendChunk(handlers, requestId, { content: "retry succeeded" }, "stop");
+            handlers.onBody(encode("data: [DONE]\n\n"), {
+              type: "relay.response.body",
+              requestId,
+              chunkId: "1",
+            });
+          } else {
+            const reply = {
+              id: "chatcmpl-local",
+              object: "chat.completion",
+              model: "m",
+              choices: [
+                {
+                  index: 0,
+                  message: { role: "assistant", content: "retry succeeded" },
+                  finish_reason: "stop",
+                },
+              ],
+            };
+            handlers.onBody(encode(JSON.stringify(reply)), {
+              type: "relay.response.body",
+              requestId,
+              chunkId: "0",
+            });
+          }
+        }
+        handlers.onComplete({ type: "relay.complete", requestId });
+      };
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      try {
+        const response = await requestResponses(stream);
+        expect(attempts).toBe(failover ? 2 : 1);
+        expect(response.status).toBe(failover ? 200 : 502);
+        if (failover) expect(await response.text()).toContain("retry succeeded");
+        else expect(await response.json()).toMatchObject({ error: { code: "protocol_error" } });
+        await expectRequestTerminal({
+          status: failover ? "SUCCEEDED" : "FAILED",
+          errorClass: failover ? null : "protocol_error",
+          adapterError: failover ? null : "content_type_mismatch:response.content_type",
+        });
+        expect(warn).toHaveBeenCalledWith(
+          "[model-api] adapter rejected upstream reply",
+          expect.objectContaining({
+            source: "openai-chat",
+            target: "openai-responses",
+            code: "content_type_mismatch",
+            parameter: "response.content_type",
+            relayRequestId: "relay-1",
+            executionTargetId: expect.any(String),
+            poolMemberId: expect.any(String),
+          }),
+        );
+        expect(
+          db.relayRequest.update.mock.calls.filter(([input]) => input?.where.status === "PENDING"),
+        ).toHaveLength(1);
+      } finally {
+        warn.mockRestore();
+      }
+    },
+  );
+
+  // The single-member case reaches the post-loop finalizer. The retry case checks dispatch.
+  it.each([false, true])(
+    "records cancellation at the content-type gate, failover=%s",
+    async (failover) => {
+      if (failover) addRetryMember();
+      const abort = new AbortController();
+      nodeAnswer = (handlers, requestId) => {
+        // Resolve attempt.started with the mismatched headers, then abort before the gate resumes.
+        headers(handlers, requestId, "application/json");
+        abort.abort();
+      };
+      const response = await requestResponses(true, abort.signal);
+      expect(response.status).toBe(499);
+      expect(sentRelayRequests).toHaveLength(1);
+      await expectRequestTerminal({ status: "CANCELED", errorClass: "cancelled" });
+      const terminalUpdates = db.relayRequest.update.mock.calls.filter(
+        ([input]) => input?.where.status === "PENDING",
+      );
+      expect(terminalUpdates).toHaveLength(1);
+      expect(terminalUpdates[0]?.[0]?.data).not.toHaveProperty("adapterError");
+    },
+  );
+});

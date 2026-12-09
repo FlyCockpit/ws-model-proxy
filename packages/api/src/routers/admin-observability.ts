@@ -188,6 +188,7 @@ export const adminObservabilityRouter = {
           external: true,
           durationMs: true,
           errorClass: true,
+          adapterError: true,
         },
       }),
       prisma.relayRequest.count({ where, take: MAX_RELAY_COUNT + 1 }),
@@ -225,6 +226,7 @@ export const adminObservabilityRouter = {
             callableId: pool ? `${pool}${row.external ? ":external" : ""}` : null,
             durationMs: row.durationMs,
             errorClass: row.errorClass,
+            adapterError: row.adapterError,
           },
         ];
       }),

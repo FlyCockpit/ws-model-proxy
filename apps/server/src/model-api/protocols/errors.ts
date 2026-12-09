@@ -70,19 +70,32 @@ export function invalid(parameter: string, reason: string): never {
   throw new AdapterError("invalid_request", `${parameter} ${reason}.`, parameter);
 }
 
+/** Wire keys and identifiers can appear in diagnostic paths only as protocol identifiers. */
+export function adapterParameterIdentifier(value: string): string {
+  return /^[A-Za-z_][A-Za-z0-9_]{0,63}$/u.test(value) ? value : "<unknown_key>";
+}
+
 const MAX_LOGGED_PARAMETER_CHARS = 128;
 
-/** Server-issued ids that locate an adapted reply. Ids only, never content. */
+/** Server-issued ids and an optional recorder for the attempt’s bounded rejection detail. */
 export type AdapterLogContext = {
   relayRequestId?: string;
   poolMemberId?: string;
   executionTargetId?: string;
+  onRejection?: (detail: string) => void;
 };
+
+// I6. Persist a bounded code and parameter path only. Adapter messages may contain upstream data.
+export function adapterErrorDetail(error: unknown): string | null {
+  if (!(error instanceof AdapterError) || error.code === "cancelled") return null;
+  const code = /^[a-z0-9_]{1,64}$/u.test(error.code) ? error.code : "unknown";
+  const parameter = error.parameter?.replace(/[^ -~]/gu, "?").slice(0, 127);
+  return parameter ? `${code}:${parameter}` : code;
+}
 
 /**
  * Operator log for an upstream reply the adapter rejected. Logs `code`,
- * `parameter` and the request/target ids only: some messages embed upstream
- * values, and a parameter can name an upstream key, so it is truncated.
+ * the bounded `parameter` and the request/target ids. Some messages embed upstream values.
  * Cancellation is not a rejection.
  */
 export function logAdapterRejection(
@@ -90,7 +103,10 @@ export function logAdapterRejection(
   direction: { source: ProtocolSurface; target: ProtocolSurface },
   context: AdapterLogContext = {},
 ) {
-  if (!(error instanceof AdapterError) || error.code === "cancelled") return;
+  if (!(error instanceof AdapterError)) return;
+  const detail = adapterErrorDetail(error);
+  if (detail === null) return;
+  context.onRejection?.(detail);
   console.warn("[model-api] adapter rejected upstream reply", {
     source: direction.source,
     target: direction.target,

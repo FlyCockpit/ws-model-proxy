@@ -61,6 +61,8 @@ function content(value: unknown, parameter: string): CanonicalContent[] {
 
 export function parseOpenAiChatRequest(input: unknown): CanonicalRequest {
   const body = object(input);
+  // I2. Adapted Chat clients cannot request engine reply telemetry or logprobs.
+  // If exposed, reject unsupported targets before dispatch.
   rejectUnknown(body, ROOT_KEYS, "body");
   if (body.n !== undefined && body.n !== 1)
     unsupported("n", "multiple candidates are not safely adaptable");

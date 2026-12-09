@@ -659,6 +659,25 @@ describe("upstream reply envelopes ignore unknown fields", () => {
   });
 });
 
+it.each([
+  ["a private instruction", "<unknown_key>"],
+  ["call_1", "call_1"],
+])("bounds the tool ID in a rejected Anthropic rendering parameter (%s)", (id, field) => {
+  const render = (args: string) =>
+    renderProtocolResponse("anthropic-messages", {
+      id: "reply",
+      items: [{ type: "tool_call", id, name: "lookup", arguments: args }],
+      stopReason: "tool",
+    });
+  expect(() => render("not JSON")).toThrow(
+    expect.objectContaining({
+      code: "invalid_response",
+      parameter: `tool_call[${field}].arguments`,
+    }),
+  );
+  expect(render("{}")).toMatchObject({ content: [{ type: "tool_use", id, input: {} }] });
+});
+
 it.each([20, 256, 257, 10_000])("R4 nonstream argument expansion depth %s", (depth) => {
   const argumentsText = nestedWire(depth, "object");
   const response = {

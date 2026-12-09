@@ -5,6 +5,7 @@
  * JSON (`[DONE]`, comments, unknown fields) passes through byte for byte.
  */
 import type { ReasoningFieldMode } from "@ws-model-proxy/api/lib/request-compat";
+import { normalizeChatFinishReason } from "../protocols/chat-finish-reason.js";
 
 export type NormalizeOptions = {
   reasoningField: ReasoningFieldMode;
@@ -18,22 +19,6 @@ function isObject(value: unknown): value is Json {
 }
 
 // ── Chat Completions ──
-
-const CHAT_FINISH: Record<string, string> = {
-  stop: "stop",
-  eos: "stop",
-  eos_token: "stop",
-  end_turn: "stop",
-  stop_sequence: "stop",
-  length: "length",
-  max_tokens: "length",
-  max_length: "length",
-  model_length: "length",
-  tool_calls: "tool_calls",
-  tool_use: "tool_calls",
-  function_call: "function_call",
-  content_filter: "content_filter",
-};
 
 const CHAT_TOP = new Set([
   "id",
@@ -100,9 +85,7 @@ export function normalizeChatObject(body: Json, options: NormalizeOptions): bool
       if (!isObject(choice)) continue;
       if (typeof choice.finish_reason === "string") {
         // Unknown values (`abort`, `error`) pass through: they may report a failure.
-        const mapped = Object.hasOwn(CHAT_FINISH, choice.finish_reason)
-          ? (CHAT_FINISH[choice.finish_reason] ?? choice.finish_reason)
-          : choice.finish_reason;
+        const mapped = normalizeChatFinishReason(choice.finish_reason) ?? choice.finish_reason;
         if (mapped !== choice.finish_reason) {
           choice.finish_reason = mapped;
           changed = true;

@@ -268,6 +268,13 @@ describe("shared stream and non-stream usage parser", () => {
     ["openai-chat", { ...openAiChatUsage, prompt_tokens: "19" }, "usage.prompt_tokens"],
     ["openai-chat", { ...openAiChatUsage, total_tokens: -1 }, "usage.total_tokens"],
     ["openai-responses", { ...openAiResponsesUsage, total_tokens: "114" }, "usage.total_tokens"],
+    ["openai-responses", { ...openAiResponsesUsage, total_tokens: null }, "usage.total_tokens"],
+    [
+      "openai-responses",
+      { ...openAiResponsesUsage, input_tokens_details: { cached_tokens: null } },
+      "usage.input_tokens_details.cached_tokens",
+    ],
+    ["openai-chat", { ...openAiChatUsage, prompt_tokens: null }, "usage.prompt_tokens"],
     [
       "openai-chat",
       {

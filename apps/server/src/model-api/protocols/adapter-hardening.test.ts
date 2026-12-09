@@ -468,23 +468,27 @@ describe("upstream reply stream envelopes", () => {
     ).toThrow(/cache_control/u);
   });
 
-  it("still rejects non-null prompt_logprobs on a chat stream chunk", () => {
+  it("logs non-null Chat telemetry by name only", () => {
     const parser = new CanonicalStreamParser("openai-chat");
+    const secret = "DO_NOT_LOG_TOKEN_VALUE";
     const debug = withDebug(() => {
-      expect(() =>
+      expect(
         parser.push(
           sse({
             id: "c",
             object: "chat.completion.chunk",
             created: 0,
             model: "m",
-            prompt_logprobs: [{ token: "x" }],
-            choices: [{ index: 0, delta: { content: "a" }, finish_reason: null, token_ids: [1] }],
+            prompt_logprobs: [{ token: secret }],
+            choices: [
+              { index: 0, delta: { content: "a" }, finish_reason: null, token_ids: [secret] },
+            ],
           }),
         ),
-      ).toThrow(/prompt_logprobs/u);
+      ).toContainEqual({ type: "text_delta", index: 0, delta: "a" });
     });
-    expect(debug).toEqual([]);
+    expectIgnored(debug, "stream.data", ["prompt_logprobs"], secret);
+    expectIgnored(debug, "choices[0]", ["token_ids"], secret);
   });
 
   it("requires delta on a chat stream choice unless the chunk only finishes", () => {
@@ -907,6 +911,11 @@ describe("adapter follow-ups (#77)", () => {
       [
         "an unknown delta key",
         [{ index: 0, delta: { vendor: "x" }, finish_reason: "stop" }],
+        usage,
+      ],
+      [
+        "non-empty logprobs",
+        [{ index: 0, delta: {}, finish_reason: "stop", logprobs: { content: [{ token: "x" }] } }],
         usage,
       ],
       ["no usage", [{ index: 0, delta: {}, finish_reason: "stop" }], undefined],

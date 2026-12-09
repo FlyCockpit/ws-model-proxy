@@ -247,48 +247,38 @@ describe("protocol adaptation orchestration", () => {
     expect(() => withDetails({ audio_tokens: "0" })).toThrow(/audio_tokens/u);
   });
 
-  it("rejects a non-null chat envelope or choice field outside the ignorable null set", () => {
-    for (const field of [
-      "prompt_logprobs",
-      "prompt_token_ids",
-      "prompt_text",
-      "kv_transfer_params",
-      "ec_transfer_params",
-      "metrics",
-    ]) {
-      expect(() =>
-        adaptNonstreamResponse({
-          source: "openai-chat",
-          target: "openai-responses",
-          status: 200,
-          body: { ...vendorChatCompletion, [field]: [{ token: "x" }] },
-        }),
-      ).toThrow(new RegExp(field, "u"));
-    }
-    for (const field of ["token_ids", "routed_experts"]) {
-      expect(() =>
-        adaptNonstreamResponse({
-          source: "openai-chat",
-          target: "anthropic-messages",
-          status: 200,
-          body: {
-            ...vendorChatCompletion,
-            choices: [{ ...vendorChoice, [field]: [1, 2] }],
-          },
-        }),
-      ).toThrow(new RegExp(field, "u"));
-    }
-    expect(() =>
-      adaptNonstreamResponse({
+  it("ignores Chat telemetry and empty logprobs in non-stream replies", () => {
+    const telemetry = {
+      prompt_logprobs: [{ token: "x" }],
+      prompt_token_ids: [1, 2],
+      prompt_text: "prompt",
+      kv_transfer_params: { transferred: 1 },
+      ec_transfer_params: { transferred: 2 },
+      metrics: { latency: 2 },
+    };
+    for (const target of ["openai-responses", "anthropic-messages"] as const) {
+      const result = adaptNonstreamResponse({
         source: "openai-chat",
-        target: "openai-responses",
+        target,
         status: 200,
         body: {
           ...vendorChatCompletion,
-          choices: [{ ...vendorChoice, logprobs: { content: [] } }],
+          ...telemetry,
+          choices: [
+            {
+              ...vendorChoice,
+              logprobs: { content: [] },
+              token_ids: [1],
+              routed_experts: [2],
+            },
+          ],
         },
-      }),
-    ).toThrow(/logprobs/u);
+      });
+      expect(result.ok).toBe(true);
+      expect(JSON.stringify(result)).not.toMatch(
+        /prompt_logprobs|metrics|routed_experts|token_ids/u,
+      );
+    }
   });
 
   it("still rejects a present non-null Chat Completions field outside the ignorable set", () => {

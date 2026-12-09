@@ -1,7 +1,9 @@
 import type { CanonicalEvent, CanonicalUsage, ProtocolSurface } from "./canonical.js";
+import { normalizeChatFinishReason } from "./chat-finish-reason.js";
 import {
   AdapterError,
   assertResponseJsonDepth,
+  invalid,
   isResponseDepthError,
   parseResponseEmbeddedJson,
   unsupported,
@@ -15,6 +17,7 @@ import {
   acceptMessagePhase,
   canonicalUsageFromCounts,
   ignoreUnknownEnvelopeFields,
+  isEmptyChatLogprobs,
   object,
   type ProtocolUsageCounts,
   parseProtocolUsage,
@@ -122,10 +125,12 @@ export class CanonicalStreamParser {
   finish(): CanonicalEvent[] {
     if (this.#signal?.aborted) throw new AdapterError("cancelled", "Stream parsing was cancelled.");
     const events = this.#records(this.#sse.finish());
+    // I4. A Chat finish reason or an open stream cannot substitute for a terminal event.
     if (!this.#terminal)
       throw new AdapterError(
-        "truncated_stream",
+        "missing_terminal_event",
         "Protocol stream ended before its terminal event.",
+        this.#pendingChatStop ? "stream.done_after_finish" : "stream.terminal",
       );
     return events;
   }
@@ -377,7 +382,7 @@ export class CanonicalStreamParser {
    * OpenRouter documents its terminal usage chunk as a non-empty `choices`
    * array: one choice whose delta carries no content and repeats the stream's
    * finish_reason. Only that exact shape, carrying the stream's first usage,
-   * may follow finish_reason; anything else stays `event_after_stop`.
+   * may follow finish_reason. Check the answer field types even on that path.
    */
   #isChatTerminalUsageRepeat(value: Record<string, unknown>): boolean {
     if (this.#pendingChatStop === undefined || this.#chatUsageSeen || value.usage == null)
@@ -388,7 +393,10 @@ export class CanonicalStreamParser {
     if (!choice || typeof choice !== "object" || Array.isArray(choice)) return false;
     const fields = choice as Record<string, unknown>;
     if (fields.index !== undefined && fields.index !== 0) return false;
-    if (fields.finish_reason !== this.#pendingChatFinishReason || fields.logprobs != null)
+    if (
+      fields.finish_reason !== this.#pendingChatFinishReason ||
+      !isEmptyChatLogprobs(fields.logprobs)
+    )
       return false;
     return chatDeltaCarriesNothing(fields.delta);
   }
@@ -406,71 +414,79 @@ export class CanonicalStreamParser {
         "choices[0].delta",
       );
     acceptChatChoiceExtras(choice, "choices[0]", "delta", this.#seenEnvelopeFields);
-    if (choice.logprobs != null) unsupported("choices[0].logprobs");
+    if (!isEmptyChatLogprobs(choice.logprobs)) unsupported("choices[0].logprobs");
     const delta = object(choice.delta ?? {}, "choices[0].delta");
     const extras = acceptChatMessageExtras(delta, "choices[0].delta", "delta");
     if (extras.droppedReasoningText) this.#droppedReasoningText = true;
-    if (delta.role !== undefined && delta.role !== "assistant")
+    if (delta.role != null && delta.role !== "assistant")
       throw new AdapterError("invalid_stream_event", "Stream delta role must be assistant.");
+    const { content, refusal, toolCalls } = readChatDeltaAnswerFields(delta);
     if (
-      typeof delta.content === "string" &&
-      delta.content &&
+      content &&
       this.#items.has(this.#indexFor("chat:text")) &&
       this.#itemTypes.get(this.#indexFor("chat:text")) !== "text"
     )
       throw new AdapterError("item_type_mismatch", "Text delta targeted a non-text item.");
-    if (typeof delta.content === "string" && delta.content) {
-      this.#accumulate(delta.content);
+    if (content) {
+      this.#accumulate(content);
       events.push(...this.#item(this.#indexFor("chat:text"), "text-0", "text"), {
         type: "text_delta",
         index: this.#indexFor("chat:text"),
-        delta: delta.content,
+        delta: content,
       });
     }
     if (
-      typeof delta.refusal === "string" &&
-      delta.refusal &&
+      refusal &&
       this.#items.has(this.#indexFor("chat:refusal")) &&
       this.#itemTypes.get(this.#indexFor("chat:refusal")) !== "refusal"
     )
       throw new AdapterError("item_type_mismatch", "Refusal delta targeted a non-refusal item.");
-    if (typeof delta.refusal === "string" && delta.refusal) {
-      this.#accumulate(delta.refusal);
+    if (refusal) {
+      this.#accumulate(refusal);
       events.push(...this.#item(this.#indexFor("chat:refusal"), "refusal-0", "refusal"), {
         type: "refusal_delta",
         index: this.#indexFor("chat:refusal"),
-        delta: delta.refusal,
+        delta: refusal,
       });
     }
-    if (Array.isArray(delta.tool_calls))
-      for (const raw of delta.tool_calls) {
+    if (toolCalls != null)
+      for (const raw of toolCalls) {
         const call = object(raw, "choices[0].delta.tool_calls[]");
         rejectUnknown(call, ["index", "id", "type", "function"], "choices[0].delta.tool_calls[]");
-        if (call.type !== undefined && call.type !== "function") unsupported("tool_call.type");
+        if (call.type != null && call.type !== "function") unsupported("tool_call.type");
         if (!Number.isSafeInteger(call.index) || (call.index as number) < 0)
           throw new AdapterError(
             "invalid_stream_index",
             "Chat tool call requires a non-negative index.",
           );
-        const index = this.#indexFor(`chat:tool:${call.index}`);
         const fn = object(call.function ?? {}, "tool_call.function");
         rejectUnknown(fn, ["name", "arguments"], "tool_call.function");
+        const { id } = call;
+        const { name, arguments: args } = fn;
+        if (id != null && typeof id !== "string")
+          invalid("choices[0].delta.tool_calls[].id", "must be text or null");
+        if (name != null && typeof name !== "string")
+          invalid("choices[0].delta.tool_calls[].function.name", "must be text or null");
+        if (args != null && typeof args !== "string")
+          invalid("choices[0].delta.tool_calls[].function.arguments", "must be text or null");
+        const index = this.#indexFor(`chat:tool:${call.index}`);
         events.push(
           ...this.#toolDelta(
             index,
-            typeof call.id === "string"
-              ? call.id
-              : (this.#itemIds.get(index) ?? `generated-call-${index}`),
-            typeof fn.name === "string" ? fn.name : undefined,
-            typeof fn.arguments === "string" ? fn.arguments : "",
-            typeof call.id !== "string" && !this.#itemIds.has(index),
+            id ?? this.#itemIds.get(index) ?? `generated-call-${index}`,
+            name ?? undefined,
+            args ?? "",
+            id == null && !this.#itemIds.has(index),
           ),
         );
       }
     if (choice.finish_reason != null) {
       if (this.#pendingChatStop)
         throw new AdapterError("duplicate_stop", "Chat emitted more than one finish_reason.");
-      this.#pendingChatStop = stopReason(choice.finish_reason);
+      const finishReason = normalizeChatFinishReason(choice.finish_reason);
+      if (finishReason === undefined)
+        throw new AdapterError("unsupported_stop_reason", "Unsupported Chat finish reason.");
+      this.#pendingChatStop = stopReason(finishReason);
       this.#pendingChatFinishReason = choice.finish_reason;
     }
     return events;
@@ -1202,10 +1218,27 @@ export class CanonicalStreamParser {
   }
 }
 
+function readChatDeltaAnswerFields(delta: Record<string, unknown>): {
+  content: string | null | undefined;
+  refusal: string | null | undefined;
+  toolCalls: unknown[] | null | undefined;
+} {
+  // I1. Supplied answer fields must have a translatable shape. Null means absent.
+  const { content, refusal, tool_calls: toolCalls } = delta;
+  if (content != null && typeof content !== "string")
+    invalid("choices[0].delta.content", "must be text or null");
+  if (refusal != null && typeof refusal !== "string")
+    invalid("choices[0].delta.refusal", "must be text or null");
+  if (toolCalls != null && !Array.isArray(toolCalls))
+    invalid("choices[0].delta.tool_calls", "must be an array or null");
+  return { content, refusal, toolCalls };
+}
+
 /** A Chat delta that is absent or holds only an assistant role and empty fields. */
 function chatDeltaCarriesNothing(delta: unknown): boolean {
   if (delta === undefined || delta === null) return true;
   if (typeof delta !== "object" || Array.isArray(delta)) return false;
+  readChatDeltaAnswerFields(delta as Record<string, unknown>);
   const emptyFields = new Set([
     "content",
     "refusal",
@@ -1215,12 +1248,15 @@ function chatDeltaCarriesNothing(delta: unknown): boolean {
     "function_call",
     "reasoning",
     "reasoning_content",
+    "reasoning_details",
   ]);
   return Object.entries(delta).every(([key, value]) =>
     key === "role"
       ? value === null || value === "assistant"
       : emptyFields.has(key) &&
-        (value === null || value === "" || (Array.isArray(value) && value.length === 0)),
+        (value === null ||
+          (key !== "reasoning_details" && value === "") ||
+          (Array.isArray(value) && value.length === 0)),
   );
 }
 
@@ -1552,11 +1588,17 @@ export class CanonicalStreamRenderer {
     return this.#payloads(event).map(encodePayload);
   }
 
+  /** True once the client-facing stream carries its terminal event. */
+  get terminated(): boolean {
+    return this.#terminal;
+  }
+
   finish() {
     this.#checkCancellation();
+    // I4. Rendering can only finish after emitting a terminal event.
     if (!this.#terminal)
       throw new AdapterError(
-        "truncated_stream",
+        "incomplete_rendered_stream",
         "Canonical stream ended before its terminal event.",
       );
   }

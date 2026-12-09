@@ -9,6 +9,7 @@ const state = vi.hoisted(() => ({
   listInputs: [] as Array<Record<string, unknown>>,
   deletes: [] as Array<Record<string, unknown>>,
   deleteResults: [] as number[],
+  requests: [] as Array<Record<string, unknown>>,
 }));
 
 vi.mock("@tanstack/react-router", async (importOriginal) => {
@@ -23,6 +24,7 @@ vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     t: (key: string, options?: Record<string, unknown>) =>
       options ? `${key}(${JSON.stringify(options)})` : key,
+    i18n: { language: "en-US" },
   }),
 }));
 
@@ -74,7 +76,7 @@ vi.mock("@/utils/orpc", () => {
                 queryKey: ["requests", input],
                 queryFn: async () => {
                   state.listInputs.push(input);
-                  return { items: [], nextCursor: null };
+                  return { items: state.requests, nextCursor: null };
                 },
                 initialPageParam: undefined,
                 getNextPageParam: () => undefined,
@@ -129,7 +131,7 @@ async function mount() {
       <Component />
     </QueryClientProvider>,
   );
-  await screen.findByText("activity:requests.empty");
+  if (!state.requests.length) await screen.findByText("activity:requests.empty");
 }
 
 const lastInput = () => state.listInputs.at(-1) ?? {};
@@ -139,6 +141,7 @@ afterEach(() => {
   state.listInputs = [];
   state.deletes = [];
   state.deleteResults = [];
+  state.requests = [];
 });
 
 describe("request log filters", () => {
@@ -220,4 +223,35 @@ describe("request log deletes", () => {
     await waitFor(() => expect(state.deletes).toHaveLength(1));
     expect(Date.parse(String(state.deletes[0]?.before))).toBeGreaterThan(Date.now());
   });
+});
+
+it("renders an adapter rejection on the request card when present", async () => {
+  const detail = "unsupported_feature:choices[0].delta.unknown";
+  const request = {
+    callableId: "ada/qwen",
+    createdAt: new Date().toISOString(),
+    status: "FAILED",
+    source: "API_KEY",
+    errorClass: "protocol_error",
+    rejection: null,
+    upstreamError: null,
+    route: null,
+    queueWaitMs: null,
+    ttftMs: null,
+    durationMs: null,
+    promptTokens: null,
+    completionTokens: null,
+    cacheReadTokens: null,
+    usageEstimated: false,
+    attempts: 1,
+  };
+  state.requests = [
+    { ...request, id: "with-detail", adapterError: detail },
+    { ...request, id: "without-detail", adapterError: null },
+  ];
+  await mount();
+  expect(
+    await screen.findByText(`activity:requests.adapterError(${JSON.stringify({ detail })})`),
+  ).toBeTruthy();
+  expect(screen.getAllByText(/^activity:requests.adapterError/u)).toHaveLength(1);
 });

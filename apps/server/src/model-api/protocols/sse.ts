@@ -74,7 +74,8 @@ export class SseDecoder {
       }
     }
     if (final && this.#buffer.length > 0) {
-      throw new AdapterError("truncated_stream", "SSE stream ended inside an event.");
+      // I4. An unfinished SSE frame cannot be treated as a complete event.
+      throw new AdapterError("truncated_sse_event", "SSE stream ended inside an event.", "stream");
     }
     return records;
   }

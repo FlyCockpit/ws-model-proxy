@@ -89,6 +89,7 @@ const requestSelect = {
   rejection: true,
   errorClass: true,
   upstreamErrorExcerpt: true,
+  adapterError: true,
   httpStatusCode: true,
   attemptCount: true,
   resourceOwnerUserId: true,
@@ -235,8 +236,9 @@ const requests = {
         compat: own ? compatOf(row.compat) : null,
         rejection: row.rejection,
         errorClass: row.errorClass,
-        // The runtime's words about someone else's request stay with that requester.
+        // I7. Both diagnostics require resource ownership and the original requester.
         upstreamError: own && row.userId === userId ? row.upstreamErrorExcerpt : null,
+        adapterError: own && row.userId === userId ? row.adapterError : null,
         httpStatusCode: row.httpStatusCode,
         attempts: row.attemptCount,
       };

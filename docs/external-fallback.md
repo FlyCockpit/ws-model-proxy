@@ -589,6 +589,11 @@ It returns HTTP 502 before any output, or a terminal protocol error event after
 output; the request is recorded `FAILED` with `protocol_error`. Native argument strings
 passed through without decoding retain their existing behavior.
 
+Adapted Chat replies may carry engine telemetry, which WMP ignores. Adapted clients
+cannot request these telemetry fields or logprobs. If WMP exposes them on adapted
+routes, it must check target support before dispatch and return HTTP 400 when
+unsupported.
+
 The shared parser covers `/chat/completions`, `/messages`,
 `/messages/count_tokens`, `/responses` (create and bound input follow-ups),
 `/responses/count_tokens`, `/embeddings` and `/audio/speech`, including local,

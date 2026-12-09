@@ -210,6 +210,7 @@ import {
   executionTargetAcceptsTopK,
   executionTargetSupportsStreamUsage,
   isRequestDepthError,
+  logAdapterRejection,
   type ProtocolSurface,
   parseCanonicalRequest,
   reasoningControlForSurface,
@@ -1343,6 +1344,7 @@ type RelayMetadataUpdate = {
   startedAt: Date;
   terminal: RelayAttemptTerminal;
   fallbackFailure?: ModelApiFailure;
+  adapterError?: string | null;
   /** Set when the request was refused before any upstream answered. */
   rejection?: string | null;
   transformerLatencyMs?: number | null;
@@ -2038,8 +2040,14 @@ async function readAdaptedNonstreamBody({
       bytes += result.value.byteLength;
       if (bytes > MODEL_API_MAX_REQUEST_BODY_BYTES) {
         if (status >= 200 && status < 300) {
-          await reader.cancel("oversized provider response discarded");
-          throw new Error("adapted response exceeded bounded buffer");
+          await reader.cancel("oversized provider response discarded").catch(() => undefined);
+          const error = new AdapterError(
+            "response_buffer_exceeded",
+            "Adapted response exceeded bounded buffer.",
+            "response",
+          );
+          logAdapterRejection(error, { source, target }, logContext);
+          throw error;
         }
         discardedOversizedError = true;
         chunks.length = 0;
@@ -2135,34 +2143,47 @@ function safeProviderBoundedRemaining(
   return !limit || BigInt(value) <= BigInt(limit) ? value : undefined;
 }
 
+type AdaptationOutcome = "ok" | "protocol_error" | "transport" | "cancelled";
+
 async function primeReadableStream(
   stream: ReadableStream<Uint8Array>,
-  target: ProtocolSurface,
+  direction: { source: ProtocolSurface; target: ProtocolSurface },
+  signal: AbortSignal,
+  logContext: AdapterLogContext,
 ): Promise<{
   body: ReadableStream<Uint8Array>;
-  completion: Promise<"ok" | "protocol_error" | "cancelled">;
+  completion: Promise<AdaptationOutcome>;
 }> {
+  const { source, target } = direction;
   const reader = stream.getReader();
   const first = await reader.read();
   let pending = first.done ? null : first.value;
   let terminalObserved = pending ? targetStreamTerminal(target, pending) : false;
   let nextResponsesSequence = pending ? responseSequenceAfter(pending) : 0;
-  let resolveCompletion: (result: "ok" | "protocol_error" | "cancelled") => void = () => undefined;
-  const completion = new Promise<"ok" | "protocol_error" | "cancelled">((resolve) => {
+  let cancelled = false;
+  let resolveCompletion: (result: AdaptationOutcome) => void = () => undefined;
+  const completion = new Promise<AdaptationOutcome>((resolve) => {
     resolveCompletion = resolve;
   });
-  if (first.done) resolveCompletion("ok");
+  if (first.done) resolveCompletion(signal.aborted ? "cancelled" : "ok");
   const body = new ReadableStream<Uint8Array>({
     async pull(controller) {
+      if (signal.aborted) {
+        resolveCompletion("cancelled");
+        controller.close();
+        await reader.cancel(signal.reason).catch(() => undefined);
+        return;
+      }
+      if (pending) {
+        controller.enqueue(pending);
+        pending = null;
+        return;
+      }
       try {
-        if (pending) {
-          controller.enqueue(pending);
-          pending = null;
-          return;
-        }
         const next = await reader.read();
-        if (next.done) {
-          resolveCompletion("ok");
+        if (cancelled) return;
+        if (signal.aborted || next.done) {
+          resolveCompletion(signal.aborted ? "cancelled" : "ok");
           controller.close();
         } else {
           terminalObserved ||= targetStreamTerminal(target, next.value);
@@ -2172,21 +2193,59 @@ async function primeReadableStream(
           );
           controller.enqueue(next.value);
         }
-      } catch {
-        resolveCompletion("protocol_error");
+      } catch (error) {
+        // I5. Cancellation, an adapter rejection, and a body read failure have distinct
+        // outcomes. Keep the read exception's message out of logs and client output.
+        if (cancelled) return;
+        if (signal.aborted || (error instanceof AdapterError && error.code === "cancelled")) {
+          resolveCompletion("cancelled");
+          controller.close();
+          return;
+        }
+        const outcome = error instanceof AdapterError ? "protocol_error" : "transport";
+        if (outcome === "protocol_error" && terminalObserved) {
+          // I5/I6. The transform's rule, for typed errors that reach this reader directly
+          // (e.g. source framing): once the client holds its terminal, a rejection is logged
+          // only, and neither recorded nor allowed to claim the outcome.
+          logAdapterRejection(error, direction, { ...logContext, onRejection: undefined });
+          resolveCompletion("ok");
+          controller.close();
+          return;
+        }
+        if (outcome === "protocol_error") logAdapterRejection(error, direction, logContext);
+        else {
+          const { relayRequestId, poolMemberId, executionTargetId } = logContext;
+          console.warn("[model-api] adapted upstream stream interrupted", {
+            source,
+            target,
+            error: sanitizedTransportError(error),
+            ...(relayRequestId ? { relayRequestId } : {}),
+            ...(poolMemberId ? { poolMemberId } : {}),
+            ...(executionTargetId ? { executionTargetId } : {}),
+          });
+        }
+        resolveCompletion(outcome);
         if (!terminalObserved) {
-          for (const chunk of renderCommittedProtocolError(target, nextResponsesSequence))
+          for (const chunk of renderCommittedStreamError(target, nextResponsesSequence, outcome))
             controller.enqueue(chunk);
         }
         controller.close();
       }
     },
     async cancel(reason) {
+      cancelled = true;
       resolveCompletion("cancelled");
       return reader.cancel(reason);
     },
   });
   return { body, completion };
+}
+
+function sanitizedTransportError(error: unknown): string {
+  const name =
+    error instanceof Error && /^[A-Za-z0-9_]{1,64}$/u.test(error.name) ? error.name : "Error";
+  const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+  return typeof code === "string" && /^[A-Za-z0-9_]{1,64}$/u.test(code) ? `${name}:${code}` : name;
 }
 
 function responseSequenceAfter(chunk: Uint8Array): number {
@@ -2196,18 +2255,24 @@ function responseSequenceAfter(chunk: Uint8Array): number {
   return next;
 }
 
-function renderCommittedProtocolError(
+function renderCommittedStreamError(
   target: ProtocolSurface,
   responsesSequence: number,
+  outcome: "protocol_error" | "transport",
 ): Uint8Array[] {
+  const code = outcome === "transport" ? "upstream_stream_error" : "protocol_error";
+  const message =
+    outcome === "transport"
+      ? "The upstream stream was interrupted."
+      : "The upstream stream violated the adapted protocol.";
   if (target === "openai-responses") {
     return [
       new TextEncoder().encode(
         `event: error\ndata: ${JSON.stringify({
           type: "error",
           sequence_number: responsesSequence,
-          code: "protocol_error",
-          message: "The upstream stream violated the adapted protocol.",
+          code,
+          message,
           param: null,
         })}\n\n`,
       ),
@@ -2217,8 +2282,8 @@ function renderCommittedProtocolError(
   return renderer.push({
     type: "error",
     error: {
-      code: "protocol_error",
-      message: "The upstream stream violated the adapted protocol.",
+      code,
+      message,
       upstreamStatus: 502,
     },
   });
@@ -2226,10 +2291,11 @@ function renderCommittedProtocolError(
 
 function targetStreamTerminal(target: ProtocolSurface, chunk: Uint8Array): boolean {
   const text = new TextDecoder().decode(chunk);
-  if (target === "openai-chat") return text.includes("data: [DONE]");
+  if (target === "openai-chat")
+    return text.startsWith("data: [DONE]\n") || text.startsWith('data: {"error":');
   if (target === "openai-responses")
-    return /event: (?:response\.(?:completed|incomplete|failed)|error)\r?\n/.test(text);
-  return /event: (?:message_stop|error)\r?\n/.test(text);
+    return /^event: (?:response\.(?:completed|incomplete|failed)|error)\r?\n/.test(text);
+  return /^event: (?:message_stop|error)\r?\n/.test(text);
 }
 
 /**
@@ -2637,6 +2703,15 @@ async function updateRelayMetadata(relayRequestId: string, update: RelayMetadata
       update.terminal.httpStatusCode ?? (failure ? relayFailureHttpStatus(failure) : null),
     upstreamStatusCode: update.terminal.upstreamStatusCode,
     upstreamErrorExcerpt: update.terminal.upstreamErrorExcerpt ?? null,
+    // I6. Only the attempt that owns this terminal transition may leave an adapter detail.
+    ...(update.status !== "CANCELED"
+      ? {
+          adapterError:
+            update.status === "FAILED" && failure === "protocol_error"
+              ? (update.adapterError ?? null)
+              : null,
+        }
+      : {}),
     requestBytes: BigInt(update.terminal.requestBytes),
     responseBytes: BigInt(update.terminal.responseBytes),
     ...(update.rejection !== undefined ? { rejection: update.rejection } : {}),
@@ -3076,6 +3151,7 @@ async function failRelayMetadata({
   upstreamStatusCode,
   rejection,
   upstreamErrorExcerpt,
+  adapterError,
 }: {
   relayRequestId: string;
   startedAt: Date;
@@ -3096,6 +3172,7 @@ async function failRelayMetadata({
   rejection?: string | null;
   /** The last runtime error answer of this request (default: `localTerminal`'s). */
   upstreamErrorExcerpt?: string | null;
+  adapterError?: string | null;
 }) {
   if (requestBytes !== undefined) {
     await prisma.relayRequest.update({
@@ -3109,6 +3186,7 @@ async function failRelayMetadata({
     status: failure === "cancelled" ? "CANCELED" : "FAILED",
     startedAt,
     fallbackFailure: failure,
+    adapterError,
     // A failure after an upstream attempt is not a refusal.
     rejection:
       rejection !== undefined
@@ -5037,9 +5115,8 @@ async function relayPool({
     // once the response has actually committed to the client (or when a
     // hand-off error ends the request).
     let externalFinalizationScheduled = false;
-    let externalProtocolFailure = false;
-    let externalAdaptationCompletion: Promise<"ok" | "protocol_error" | "cancelled"> =
-      Promise.resolve("ok");
+    let externalAdapterError: string | null = null;
+    let externalAdaptationCompletion: Promise<AdaptationOutcome> = Promise.resolve("ok");
     const scheduleExternalFinalization = (
       committedResult: Extract<
         Awaited<ReturnType<typeof dispatchPublicOverflow>>,
@@ -5051,8 +5128,20 @@ async function relayPool({
       void committedResult.terminal
         .then(async (terminal) => {
           const adaptationOutcome = await externalAdaptationCompletion;
-          externalProtocolFailure ||=
-            adaptationOutcome === "protocol_error" && !request.signal.aborted;
+          // A body read can fail during settlement after the provider stream ended cleanly.
+          const failure =
+            adaptationOutcome === "transport"
+              ? terminal.ok
+                ? "unknown"
+                : "transport"
+              : adaptationOutcome === "cancelled" ||
+                  (request.signal.aborted && (adaptationOutcome !== "ok" || !terminal.ok))
+                ? "cancelled"
+                : adaptationOutcome === "protocol_error"
+                  ? "protocol_error"
+                  : terminal.ok
+                    ? null
+                    : "unknown";
           releaseCallerLease();
           const completedAt = new Date();
           const usage = usageFactsFromProviderUsage(terminal.usage);
@@ -5063,26 +5152,19 @@ async function relayPool({
                 relayRequestId,
                 {
                   selectedTargetId: committedResult.target.executionTargetId,
-                  status:
-                    terminal.ok && !externalProtocolFailure
-                      ? "SUCCEEDED"
-                      : request.signal.aborted
-                        ? "CANCELED"
-                        : "FAILED",
+                  status: failure === "cancelled" ? "CANCELED" : failure ? "FAILED" : "SUCCEEDED",
                   completedAt,
                   durationMs: Math.max(0, completedAt.getTime() - startedAt.getTime()),
-                  httpStatusCode: externalProtocolFailure ? 502 : committedResult.response.status,
+                  httpStatusCode:
+                    failure === "protocol_error" ? 502 : committedResult.response.status,
                   upstreamStatusCode: committedResult.response.status,
                   requestBytes: BigInt(publicRequestBytes),
                   responseBytes: BigInt(terminal.responseBytes),
                   attemptCount: committedResult.attemptCount,
-                  errorClass: externalProtocolFailure
-                    ? "protocol_error"
-                    : terminal.ok
-                      ? null
-                      : request.signal.aborted
-                        ? "cancelled"
-                        : "unknown",
+                  errorClass: failure,
+                  ...(failure !== "cancelled"
+                    ? { adapterError: failure === "protocol_error" ? externalAdapterError : null }
+                    : {}),
                   promptTokens: usage.promptTokens,
                   completionTokens: usage.completionTokens,
                   totalTokens: usage.totalTokens,
@@ -5165,10 +5247,11 @@ async function relayPool({
         // error ends the request with this attempt as its outcome; let its terminal
         // transition claim the row.
         releaseCallerLease();
-        if (error instanceof AdapterError && error.code !== "cancelled" && !request.signal.aborted)
-          externalProtocolFailure = true;
+        const rejected =
+          error instanceof AdapterError && error.code !== "cancelled" && !request.signal.aborted;
+        if (rejected) externalAdaptationCompletion = Promise.resolve("protocol_error");
         if (committed) scheduleExternalFinalization(committed);
-        if (externalProtocolFailure) return operationFailureResponse(operation, "protocol_error");
+        if (rejected) return operationFailureResponse(operation, "protocol_error");
         throw error;
       }
       // Nothing was dispatched and the error ends the request: release the
@@ -5226,6 +5309,9 @@ async function relayPool({
         relayRequestId,
         poolMemberId: committedResult.target.poolMemberId,
         executionTargetId: committedResult.target.executionTargetId,
+        onRejection: (detail) => {
+          externalAdapterError ??= detail;
+        },
       };
       const externalBodyRead = (
         body: ReadableStream<Uint8Array> | null,
@@ -5345,20 +5431,22 @@ async function relayPool({
         );
       }
       if (operation.stream) {
+        const direction = { source, target: operation.adaptation.requestedSurface };
         if (!committedResult.response.body) {
-          const headers = new Headers(committedResult.response.headers);
-          headers.set("x-wsmp-adapter-version", "1.0.0");
-          headers.set("x-wsmp-adapter-limitations", adapterLimitations);
-          return await commitAwareResponse(
-            new Response(null, { status: committedResult.response.status, headers }),
+          // I4. An adapted success requires a protocol terminal, including on bodyless 2xx.
+          const error = new AdapterError(
+            "missing_terminal_event",
+            "Protocol stream ended before its terminal event.",
+            "stream.terminal",
           );
+          logAdapterRejection(error, direction, adapterLogContext);
+          throw error;
         }
         let protocolFailureObserved = false;
         const primed = await primeReadableStream(
           adaptedResponseBody({
             body: committedResult.response.body,
-            source,
-            target: operation.adaptation.requestedSurface,
+            ...direction,
             stream: true,
             status: committedResult.response.status,
             headers: committedResult.response.headers,
@@ -5371,10 +5459,18 @@ async function relayPool({
               protocolFailureObserved = true;
             },
           }),
-          operation.adaptation.requestedSurface,
-        );
+          direction,
+          request.signal,
+          adapterLogContext,
+        ).catch((error: unknown) => {
+          if (externalAdapterError === null)
+            logAdapterRejection(error, direction, adapterLogContext);
+          throw error;
+        });
         externalAdaptationCompletion = primed.completion.then((outcome) =>
-          protocolFailureObserved && outcome === "ok" ? "protocol_error" : outcome,
+          // I6. An adapter error the client already received owns the outcome, even if
+          // the source breaks afterwards; only a client cancellation outranks it.
+          protocolFailureObserved && outcome !== "cancelled" ? "protocol_error" : outcome,
         );
         return await commitAwareResponse(
           new Response(primed.body, {
@@ -6524,7 +6620,14 @@ async function relayPool({
     );
     return operationFailureResponse(operation, "unknown");
   }
-  let finalFailure: ModelApiFailure = "unknown";
+  // Widened on purpose: it is assigned only through setFinalFailure, which keeps the
+  // adapter detail paired with the failure it explains (I6).
+  let finalFailure = "unknown" as ModelApiFailure;
+  let lastAdapterError: string | null = null;
+  const setFinalFailure = (failure: ModelApiFailure, adapterError: string | null = null) => {
+    finalFailure = failure;
+    lastAdapterError = adapterError;
+  };
   // The last member's error answer, kept for the request row when every member failed.
   let lastUpstreamErrorExcerpt: string | null = null;
   // H1: set when the caller's own per-token/per-user cap stopped the retry
@@ -6562,11 +6665,11 @@ async function relayPool({
       try {
         capacityLease = await admitLocalCandidates(capacityRuntime, admissionCandidates);
       } catch {
-        finalFailure = "unknown";
+        setFinalFailure("unknown");
         break;
       }
       if (capacityLease.state === "LEASE_LOST") {
-        finalFailure = "capacity_lease_lost";
+        setFinalFailure("capacity_lease_lost");
         localWaitMode = "full";
         break;
       }
@@ -6589,7 +6692,7 @@ async function relayPool({
               }),
             );
           } catch {
-            finalFailure = "unknown";
+            setFinalFailure("unknown");
             break;
           } finally {
             localWaitMode = "full";
@@ -6597,8 +6700,9 @@ async function relayPool({
         } else localWaitMode = "full";
       }
       if (capacityLease.state !== "ADMITTED" || !capacityLease.lease.poolMemberId) {
-        finalFailure =
-          capacityLease.state === "LEASE_LOST" ? "capacity_lease_lost" : "rate_limited";
+        setFinalFailure(
+          capacityLease.state === "LEASE_LOST" ? "capacity_lease_lost" : "rate_limited",
+        );
         break;
       }
       const admittedPoolMemberId = routeKey({
@@ -6620,12 +6724,12 @@ async function relayPool({
           return respondLocalContextCeiling(error.details);
         }
         if (error instanceof LocalSendRefused && error.denial !== "MEMBER_UNAVAILABLE") {
-          finalFailure = LOCAL_SEND_DENIAL_FAILURE[error.denial];
+          setFinalFailure(LOCAL_SEND_DENIAL_FAILURE[error.denial]);
           poolOwnerLostAccess = true;
           externalAttempt.accessLost = true;
           break;
         }
-        finalFailure = "unknown";
+        setFinalFailure("unknown");
         break;
       }
       const selectedIndex = selectedRouteCandidates.findIndex(
@@ -6636,7 +6740,7 @@ async function relayPool({
         const unexpectedLease = capacityLease.lease;
         await settleRelayCleanup([() => capacityRuntime.release(unexpectedLease)]);
         capacityLease = undefined;
-        finalFailure = "unknown";
+        setFinalFailure("unknown");
         break;
       }
       if (selectedIndex !== candidateIndex) {
@@ -6653,15 +6757,24 @@ async function relayPool({
         });
       } catch (error) {
         await releaseCapacityAttempt();
-        finalFailure = error instanceof ModelApiLimitError ? error.failure : "unknown";
+        setFinalFailure(error instanceof ModelApiLimitError ? error.failure : "unknown");
         callerLimitReached = error instanceof ModelApiLimitError;
         break;
       }
     }
     if (remainingRelayBudgetMs(relayDeadlineMs) === 0) {
-      finalFailure = "timeout";
+      setFinalFailure("timeout");
       break;
     }
+    let attemptAdapterError: string | null = null;
+    const adapterLogContext: AdapterLogContext = {
+      relayRequestId,
+      poolMemberId: candidate.poolMemberId,
+      executionTargetId: candidate.executionTargetId,
+      onRejection: (detail) => {
+        attemptAdapterError ??= detail;
+      },
+    };
     const member = memberById.get(candidate.poolMemberId);
     if (!member) continue;
     if (!capacityRuntime)
@@ -6672,11 +6785,11 @@ async function relayPool({
       cliLease = limiter.acquireCli(candidate.nodeId);
     } catch (error) {
       if (error instanceof ModelApiLimitError) {
-        finalFailure = error.failure;
+        setFinalFailure(error.failure);
         await releaseCapacityAttempt();
         continue;
       }
-      finalFailure = "unknown";
+      setFinalFailure("unknown");
       await releaseCapacityAttempt();
       break;
     }
@@ -6707,7 +6820,7 @@ async function relayPool({
         });
       } catch {
         await settleRelayCleanup([() => cliLease.release()]);
-        finalFailure = "unknown";
+        setFinalFailure("unknown");
         await releaseCapacityAttempt();
         break;
       }
@@ -6785,7 +6898,7 @@ async function relayPool({
         );
       }
       await settleRelayCleanup([() => cliLease.release()]);
-      finalFailure = "unknown";
+      setFinalFailure("unknown");
       await recordTargetRelayFailure({
         executionTargetId: candidate.executionTargetId,
         trialStartedAt: claimedTrialAt,
@@ -6842,7 +6955,7 @@ async function relayPool({
         () => cliLease.release(),
         () => (builtRequest.body instanceof Uint8Array ? undefined : builtRequest.body.dispose()),
       ]);
-      finalFailure = "timeout";
+      setFinalFailure("timeout");
       break;
     }
     attemptCount += 1;
@@ -6960,7 +7073,7 @@ async function relayPool({
       ]);
       if (error instanceof LocalSendRefused) {
         await releaseCapacityAttempt();
-        finalFailure = error.failure;
+        setFinalFailure(error.failure);
         if (error.denial === "MEMBER_UNAVAILABLE") {
           // Removed or disabled meanwhile: skipped like any unavailable member.
           continue;
@@ -6971,7 +7084,7 @@ async function relayPool({
         externalAttempt.accessLost = true;
         break;
       }
-      finalFailure = "unknown";
+      setFinalFailure("unknown");
       await recordTargetRelayFailure({
         executionTargetId: candidate.executionTargetId,
         trialStartedAt: claimedTrialAt,
@@ -7108,7 +7221,7 @@ async function relayPool({
           () => cliLease.release(),
           () => (builtRequest.body instanceof Uint8Array ? undefined : builtRequest.body.dispose()),
         ]);
-        finalFailure = "upstream_5xx";
+        setFinalFailure("upstream_5xx");
         await recordTargetRelayFailure({
           executionTargetId: candidate.executionTargetId,
           trialStartedAt: claimedTrialAt,
@@ -7159,7 +7272,7 @@ async function relayPool({
             () =>
               builtRequest.body instanceof Uint8Array ? undefined : builtRequest.body.dispose(),
           ]);
-          finalFailure = "request_too_large";
+          setFinalFailure("request_too_large");
           await releaseUnusedTrial();
           if (retryOverflow) {
             await releaseCapacityAttempt();
@@ -7205,6 +7318,20 @@ async function relayPool({
           started.headers.get("content-type")?.toLowerCase().startsWith("text/event-stream") ===
           true;
         if (upstreamSse !== operation.stream) {
+          // I6. Pre-commit rejections use the attempt recorder before failover.
+          const error = new AdapterError(
+            "content_type_mismatch",
+            "Upstream response content type does not match the requested stream mode.",
+            "response.content_type",
+          );
+          // A caller that already left, or a lease the server already lost, owns the
+          // outcome: no adapter detail for it.
+          if (!request.signal.aborted && !capacityLeaseLostSignal(attemptLeaseSignal))
+            logAdapterRejection(
+              error,
+              { source: adaptedSource, target: operation.adaptation.requestedSurface },
+              adapterLogContext,
+            );
           attempt.cancel("protocol_error");
           const terminal = await attempt.terminal;
           await recordLocalTerminal(
@@ -7220,7 +7347,7 @@ async function relayPool({
             () =>
               builtRequest.body instanceof Uint8Array ? undefined : builtRequest.body.dispose(),
           ]);
-          finalFailure = "protocol_error";
+          setFinalFailure("protocol_error", attemptAdapterError);
           await recordTargetRelayFailure({
             executionTargetId: candidate.executionTargetId,
             trialStartedAt: claimedTrialAt,
@@ -7234,8 +7361,7 @@ async function relayPool({
 
       let validatedAdaptedNonstream: Uint8Array | null = null;
       let primedAdaptedStream: ReadableStream<Uint8Array> | null = null;
-      let adaptationCompletion: Promise<"ok" | "protocol_error" | "cancelled"> =
-        Promise.resolve("ok");
+      let adaptationCompletion: Promise<AdaptationOutcome> = Promise.resolve("ok");
       const nonSuccess = started.status < 200 || started.status >= 300;
       const canonicalNonSuccess = nonSuccess && requestedSurface !== null;
       if (canonicalNonSuccess || (adaptedSource && operation.adaptation && !operation.stream)) {
@@ -7248,12 +7374,12 @@ async function relayPool({
             status: started.status,
             headers: started.headers,
             signal: request.signal,
-            logContext: { relayRequestId, poolMemberId: candidate.poolMemberId },
+            logContext: adapterLogContext,
           });
         } catch (error) {
           // A body that errored because the lease was lost is not a protocol
           // failure of the member: the outer catch fails over without penalty.
-          if (capacityLeaseLostSignal(attemptLeaseSignal)) throw error;
+          if (request.signal.aborted || capacityLeaseLostSignal(attemptLeaseSignal)) throw error;
           attempt.cancel("protocol_error");
           const terminal = await attempt.terminal;
           await recordLocalTerminal(
@@ -7269,7 +7395,7 @@ async function relayPool({
             () =>
               builtRequest.body instanceof Uint8Array ? undefined : builtRequest.body.dispose(),
           ]);
-          finalFailure = "protocol_error";
+          setFinalFailure("protocol_error", attemptAdapterError);
           await recordTargetRelayFailure({
             executionTargetId: candidate.executionTargetId,
             trialStartedAt: claimedTrialAt,
@@ -7280,28 +7406,32 @@ async function relayPool({
         }
       }
       if (adaptedSource && operation.adaptation && operation.stream && !canonicalNonSuccess) {
+        const direction = { source: adaptedSource, target: operation.adaptation.requestedSurface };
         try {
           let protocolFailureObserved = false;
           const primed = await primeReadableStream(
             adaptedResponseBody({
               body: startedBody,
-              source: adaptedSource,
-              target: operation.adaptation.requestedSurface,
+              ...direction,
               stream: true,
               status: started.status,
               headers: started.headers,
               signal: request.signal,
-              logContext: { relayRequestId, poolMemberId: candidate.poolMemberId },
+              logContext: adapterLogContext,
               request: canonicalAdaptationRequest ?? undefined,
               onProtocolError: () => {
                 protocolFailureObserved = true;
               },
             }),
-            operation.adaptation.requestedSurface,
+            direction,
+            request.signal,
+            adapterLogContext,
           );
           primedAdaptedStream = primed.body;
           adaptationCompletion = primed.completion.then((outcome) =>
-            protocolFailureObserved && outcome === "ok" ? "protocol_error" : outcome,
+            // I6. An adapter error the client already received owns the outcome, even if
+            // the source breaks afterwards; only a client cancellation outranks it.
+            protocolFailureObserved && outcome !== "cancelled" ? "protocol_error" : outcome,
           );
           // Observed by the finalizer once the response is served; until then
           // (or if serving throws) keep a rejection from going unhandled.
@@ -7309,7 +7439,9 @@ async function relayPool({
         } catch (error) {
           // A body that errored because the lease was lost is not a protocol
           // failure of the member: the outer catch fails over without penalty.
-          if (capacityLeaseLostSignal(attemptLeaseSignal)) throw error;
+          if (request.signal.aborted || capacityLeaseLostSignal(attemptLeaseSignal)) throw error;
+          if (attemptAdapterError === null)
+            logAdapterRejection(error, direction, adapterLogContext);
           attempt.cancel("protocol_error");
           const terminal = await attempt.terminal;
           await recordLocalTerminal(
@@ -7325,7 +7457,7 @@ async function relayPool({
             () =>
               builtRequest.body instanceof Uint8Array ? undefined : builtRequest.body.dispose(),
           ]);
-          finalFailure = "protocol_error";
+          setFinalFailure("protocol_error", attemptAdapterError);
           await recordTargetRelayFailure({
             executionTargetId: candidate.executionTargetId,
             trialStartedAt: claimedTrialAt,
@@ -7403,7 +7535,7 @@ async function relayPool({
             status: started.status,
             headers: responseHeaders,
             signal: request.signal,
-            logContext: { relayRequestId, poolMemberId: candidate.poolMemberId },
+            logContext: adapterLogContext,
             request: canonicalAdaptationRequest ?? undefined,
           });
         responseHeaders = new Headers();
@@ -7466,12 +7598,17 @@ async function relayPool({
           const adaptationOutcome =
             adaptationResult.status === "fulfilled" ? adaptationResult.value : "protocol_error";
           const terminal: RelayAttemptTerminal =
-            adaptationOutcome !== "ok" && upstreamTerminal.ok
-              ? {
-                  ...upstreamTerminal,
-                  ok: false,
-                  failure: adaptationOutcome === "cancelled" ? "cancelled" : "protocol_error",
-                }
+            // A failed relay attempt keeps its own, more specific failure (timeout,
+            // disconnected, transport, lease lost); the adapted outcome decides only an
+            // attempt the relay itself reported as successful.
+            // An adapter error already sent to the client outranks a later relay failure
+            // (but not a cancellation or a lost lease, which keep their own handling).
+            adaptationOutcome !== "ok" &&
+            (upstreamTerminal.ok ||
+              (adaptationOutcome === "protocol_error" &&
+                upstreamTerminal.failure !== "cancelled" &&
+                upstreamTerminal.failure !== "capacity_lease_lost"))
+              ? { ...upstreamTerminal, ok: false, failure: adaptationOutcome }
               : upstreamTerminal;
           return { upstreamTerminal, adaptationOutcome, terminal };
         },
@@ -7629,6 +7766,14 @@ async function relayPool({
           } catch {
             /* Disposable feedback never changes the response. */
           }
+          // I5. Served transport failures use the native relay health class and its trial fence.
+          const healthFailure =
+            // Adapted only: a native served stream keeps main's behaviour (trial released).
+            adaptedSource !== null && operation.stream && terminal.failure === "transport"
+              ? "transport"
+              : adaptationOutcome === "protocol_error" && terminal.failure === "protocol_error"
+                ? targetHealthFailure("protocol_error", adaptedSource !== null)
+                : null;
           const terminalWrites = await Promise.allSettled([
             operation.memberProbe
               ? releaseUnusedTrial()
@@ -7636,12 +7781,11 @@ async function relayPool({
                 ? markTargetRelaySuccess(candidate.executionTargetId, {
                     trialStartedAt: claimedTrialAt,
                   })
-                : adaptationOutcome === "protocol_error" &&
-                    upstreamTerminal.failure !== "capacity_lease_lost"
+                : healthFailure
                   ? recordTargetRelayFailure({
                       executionTargetId: candidate.executionTargetId,
                       trialStartedAt: claimedTrialAt,
-                      failure: targetHealthFailure("protocol_error", adaptedSource !== null),
+                      failure: healthFailure,
                     })
                   : // A served attempt that settled neither way (client abort
                     // mid-stream, non-member failure) gives its trial back; a
@@ -7652,6 +7796,7 @@ async function relayPool({
               status: terminalStatus(terminal),
               startedAt,
               terminal: cumulativeTerminal,
+              adapterError: attemptAdapterError,
               usage,
               attemptCount,
               localExecution,
@@ -7753,7 +7898,7 @@ async function relayPool({
         () => cliLease.release(),
         () => (builtRequest.body instanceof Uint8Array ? undefined : builtRequest.body.dispose()),
       ]);
-      finalFailure = failure;
+      setFinalFailure(failure, attemptAdapterError);
       lastUpstreamErrorExcerpt = terminal.upstreamErrorExcerpt ?? lastUpstreamErrorExcerpt;
       // Only a retryable operation with a member-attributable failure writes
       // member health below (which clears the trial). Every other exit (client
@@ -7794,6 +7939,7 @@ async function relayPool({
           responseBytes: cumulativeResponseBytes,
         },
         fallbackFailure: failure,
+        adapterError: attemptAdapterError,
         attemptCount,
         localExecution,
         userId: requester.userId,
@@ -7821,7 +7967,8 @@ async function relayPool({
   // The client left during or after an external phase that did not dispatch
   // (499), or the pool or requester lost access (#76): that, not the local
   // failure that triggered the phase.
-  finalFailure = terminalExternalFailure(overflow) ?? finalFailure;
+  const externalTerminalFailure = terminalExternalFailure(overflow);
+  if (externalTerminalFailure) setFinalFailure(externalTerminalFailure);
 
   await settleRelayCleanup([
     () => globalLease?.release(),
@@ -7832,6 +7979,11 @@ async function relayPool({
     () => operation.dispose?.(),
   ]);
   await writeCompatTrace(relayRequestId, compatTrace);
+  // I6. Nothing was committed: a caller who already left owns the outcome, so no
+  // pre-commit rejection (or its adapter detail) is recorded for a response nobody received.
+  // Decided after the last pre-commit bookkeeping await, unless an external phase already
+  // mapped its own terminal failure.
+  if (!externalTerminalFailure && request.signal.aborted) setFinalFailure("cancelled");
   await failPoolRelayMetadata({
     relayRequestId,
     startedAt,
@@ -7840,6 +7992,7 @@ async function relayPool({
     requestBytes: cumulativeRequestBytes,
     responseBytes: cumulativeResponseBytes,
     upstreamErrorExcerpt: lastUpstreamErrorExcerpt,
+    adapterError: lastAdapterError,
   });
   return operationFailureResponse(operation, finalFailure);
 }
@@ -9434,6 +9587,7 @@ async function relayBoundProviderResponse(input: {
   // response is the request's committed outcome (or a hand-off error ends the
   // request).
   let boundFinalizationScheduled = false;
+  let boundAdapterError: string | null = null;
   const scheduleBoundFinalization = () => {
     if (boundFinalizationScheduled) return;
     boundFinalizationScheduled = true;
@@ -9442,26 +9596,30 @@ async function relayBoundProviderResponse(input: {
         releaseCallerLease();
         const completedAt = new Date();
         const usage = usageFactsFromProviderUsage(terminal.usage);
+        const failure = input.request.signal.aborted
+          ? terminal.ok && !boundAdapterError
+            ? null
+            : "cancelled"
+          : boundAdapterError
+            ? "protocol_error"
+            : terminal.ok
+              ? null
+              : "unknown";
         return prisma.$transaction((tx) =>
           transitionRelayRequestTerminal(
             tx,
             relayRequestId,
             {
-              status: terminal.ok
-                ? "SUCCEEDED"
-                : input.request.signal.aborted
-                  ? "CANCELED"
-                  : "FAILED",
+              status: failure === "cancelled" ? "CANCELED" : failure ? "FAILED" : "SUCCEEDED",
               completedAt,
               durationMs: Math.max(0, completedAt.getTime() - boundStartedAt.getTime()),
               httpStatusCode: dispatched.response.status,
               upstreamStatusCode: dispatched.response.status,
               responseBytes: BigInt(terminal.responseBytes),
-              errorClass: terminal.ok
-                ? null
-                : input.request.signal.aborted
-                  ? "cancelled"
-                  : "unknown",
+              errorClass: failure,
+              ...(failure !== "cancelled"
+                ? { adapterError: failure === "protocol_error" ? boundAdapterError : null }
+                : {}),
               promptTokens: usage.promptTokens,
               completionTokens: usage.completionTokens,
               totalTokens: usage.totalTokens,
@@ -9489,7 +9647,13 @@ async function relayBoundProviderResponse(input: {
         status: response.status,
         headers: response.headers,
         signal: input.request.signal,
-        logContext: { relayRequestId, executionTargetId: result.target.executionTargetId },
+        logContext: {
+          relayRequestId,
+          executionTargetId: result.target.executionTargetId,
+          onRejection: (detail) => {
+            boundAdapterError ??= detail;
+          },
+        },
       });
       response = new Response(sanitized, {
         status: response.status >= 400 && response.status <= 599 ? response.status : 502,

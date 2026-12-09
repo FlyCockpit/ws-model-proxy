@@ -75,6 +75,7 @@ type RequestRow = {
   rejection: string | null;
   errorClass: string | null;
   upstreamError: string | null;
+  adapterError: string | null;
   httpStatusCode: number | null;
   attempts: number;
 };
@@ -424,6 +425,11 @@ function RequestCard({ row }: { row: RequestRow }) {
         </p>
         <RequestFacts row={row} />
         <RequestProblem row={row} />
+        {row.adapterError ? (
+          <p className="min-w-0 break-all text-xs text-muted-foreground">
+            {t("activity:requests.adapterError", { detail: row.adapterError })}
+          </p>
+        ) : null}
         {row.upstreamError ? (
           <p className="break-words text-xs text-muted-foreground">
             {t("activity:requests.upstreamError", { message: row.upstreamError })}

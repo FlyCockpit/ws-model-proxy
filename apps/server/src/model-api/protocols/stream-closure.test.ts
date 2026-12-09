@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
+import { createProtocolAdaptationTransform } from "./adaptation.js";
 import type { CanonicalEvent } from "./canonical.js";
 import {
   CanonicalStreamParser,
@@ -303,5 +304,125 @@ describe("cycle 21 streaming closure", () => {
     const blocked = writer.write({ type: "message_start", id: "m" });
     controller.abort();
     await expect(blocked).rejects.toThrow("cancelled");
+  });
+});
+
+it.each([
+  [null, "stream.terminal"],
+  ["eos", "stream.done_after_finish"],
+] as const)("requires Chat [DONE] with finish reason %s", (finishReason, parameter) => {
+  const parser = new CanonicalStreamParser("openai-chat");
+  const chunk = {
+    id: "chatcmpl-open",
+    object: "chat.completion.chunk",
+    created: 0,
+    model: "m",
+    choices: [{ index: 0, delta: { content: "partial" }, finish_reason: finishReason }],
+  };
+  parser.push(encode(`data: ${JSON.stringify(chunk)}\n\n`));
+  expect(() => parser.finish()).toThrow(
+    expect.objectContaining({ code: "missing_terminal_event", parameter }),
+  );
+});
+
+it.each(["anthropic-messages", "openai-responses"] as const)(
+  "rejects EOF without a terminal %s event",
+  (surface) => {
+    expect(() => new CanonicalStreamParser(surface).finish()).toThrow(
+      expect.objectContaining({ code: "missing_terminal_event", parameter: "stream.terminal" }),
+    );
+  },
+);
+
+it("identifies a renderer that never emitted its terminal event", () => {
+  const renderer = new CanonicalStreamRenderer("openai-responses");
+  renderer.push({ type: "message_start", id: "open", model: "m" });
+  expect(() => renderer.finish()).toThrow(
+    expect.objectContaining({ code: "incomplete_rendered_stream", parameter: undefined }),
+  );
+});
+
+describe("which adapter rejection owns the attempt outcome", () => {
+  const sse = (event: string, data: Record<string, unknown>) =>
+    encode(`event: ${event}\ndata: ${JSON.stringify({ type: event, ...data })}\n\n`);
+  const chat = (fields: Record<string, unknown>) =>
+    encode(
+      `data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", created: 1, model: "m", ...fields })}\n\n`,
+    );
+
+  async function adapt(
+    source: "anthropic-messages" | "openai-chat",
+    target: "openai-chat" | "openai-responses",
+    chunks: Uint8Array[],
+  ) {
+    const claimed: unknown[] = [];
+    const recorded: string[] = [];
+    const input = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const chunk of chunks) controller.enqueue(chunk);
+        controller.close();
+      },
+    });
+    let bodyError: unknown;
+    const output = await new Response(
+      input.pipeThrough(
+        createProtocolAdaptationTransform({
+          source,
+          target,
+          recoverProtocolErrors: true,
+          onProtocolError: (error) => claimed.push(error),
+          logContext: { onRejection: (detail) => recorded.push(detail) },
+        }),
+      ),
+    )
+      .text()
+      .catch((error: unknown) => {
+        bodyError = error;
+        return "";
+      });
+    return { output, claimed, recorded, bodyError };
+  }
+
+  it("claims a rejection after the stop but before the terminal (Anthropic EOF after message_delta)", async () => {
+    const { claimed, recorded, bodyError } = await adapt("anthropic-messages", "openai-chat", [
+      sse("message_start", {
+        message: {
+          id: "msg",
+          type: "message",
+          role: "assistant",
+          model: "m",
+          content: [],
+          stop_reason: null,
+          stop_sequence: null,
+          usage: { input_tokens: 1, output_tokens: 0 },
+        },
+      }),
+      sse("content_block_start", { index: 0, content_block: { type: "text", text: "" } }),
+      sse("content_block_delta", { index: 0, delta: { type: "text_delta", text: "hi" } }),
+      sse("content_block_stop", { index: 0 }),
+      sse("message_delta", { delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } }),
+    ]);
+    expect(claimed).toHaveLength(1);
+    expect(recorded).toEqual(["missing_terminal_event:stream.terminal"]);
+    // The body is not errored (that would cancel an open source); see followups.
+    expect(bodyError).toBeUndefined();
+  });
+
+  it("neither claims nor records a record that arrives after the client's terminal", async () => {
+    const { output, claimed, recorded, bodyError } = await adapt(
+      "openai-chat",
+      "openai-responses",
+      [
+        chat({ choices: [{ index: 0, delta: { role: "assistant", content: "hi" } }] }),
+        chat({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }),
+        encode("data: [DONE]\n\n"),
+        chat({ choices: [{ index: 0, delta: { content: "late" } }] }),
+      ],
+    );
+    expect(output).toContain("event: response.completed");
+    expect(output).not.toContain("event: error");
+    expect(claimed).toEqual([]);
+    expect(recorded).toEqual([]);
+    expect(bodyError).toBeUndefined();
   });
 });

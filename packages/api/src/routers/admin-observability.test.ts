@@ -207,7 +207,8 @@ describe("admin observability", () => {
         poolId: "p1",
         external: true,
         durationMs: 950,
-        errorClass: "upstream_5xx",
+        errorClass: "protocol_error",
+        adapterError: "unsupported_feature:choices[0].delta.<unknown_key>",
       },
     ] as never);
     db.relayRequest.count.mockResolvedValue(1);
@@ -223,11 +224,15 @@ describe("admin observability", () => {
         status: "FAILED",
         callableId: "u-one/chat:external",
         durationMs: 950,
-        errorClass: "upstream_5xx",
+        errorClass: "protocol_error",
+        adapterError: "unsupported_feature:choices[0].delta.<unknown_key>",
       },
     ]);
     expect(db.relayRequest.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { userId: { in: ["u1"] } } }),
+      expect.objectContaining({
+        where: { userId: { in: ["u1"] } },
+        select: expect.objectContaining({ adapterError: true }),
+      }),
     );
     expect(result.partial).toBeUndefined();
   });

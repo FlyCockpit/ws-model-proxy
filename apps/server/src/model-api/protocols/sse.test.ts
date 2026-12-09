@@ -73,3 +73,11 @@ describe("SSE record byte offsets", () => {
     },
   );
 });
+
+it("identifies an unfinished SSE event at EOF", () => {
+  const decoder = new SseDecoder();
+  decoder.push(new TextEncoder().encode("data: partial\n"));
+  expect(() => decoder.finish()).toThrow(
+    expect.objectContaining({ code: "truncated_sse_event", parameter: "stream" }),
+  );
+});

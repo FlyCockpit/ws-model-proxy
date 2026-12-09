@@ -67,6 +67,8 @@ function productionSources(): Array<{ file: string; source: string }> {
 
 /** Files allowed to name an advisory-lock function, and why. */
 const ADVISORY_SITES: Record<string, string> = {
+  "packages/db/prisma/migrations/20261209190000_relay_request_adapter_error/migration.sql":
+    "D: additive relay_request.adapterError column and CHECK; carries the verification-only canonical hardening snapshot in a SQL comment; deploy takes no advisory locks.",
   "packages/db/prisma/migrations/20261206090932_release_1_1_0/migration.sql":
     "D: squashed 1.1.0 release migration carrying the verification-only hardening snapshot and additive schema/constraint/function delta; deploy takes no advisory locks.",
   "packages/db/prisma/migrations/20261206090932_release_1_1_0/replaced/20261204221927_model_oauth_login/migration.sql":
@@ -104,6 +106,10 @@ const ADVISORY_SITES: Record<string, string> = {
 
 /** Files allowed to name the fence protocol (function or setting), and why. */
 const FENCE_PROTOCOL_SITES: Record<string, string> = {
+  "packages/db/prisma/migrations/20261209190000_relay_request_adapter_error/migration.sql":
+    "D: additive relay_request.adapterError column and CHECK; names the protocol only in its verification-only canonical hardening snapshot (a SQL comment).",
+  "packages/db/prisma/fixtures/20261206090932_release_1_1_0.sql":
+    "D: upgrade fixture for the adapterError migration uses the transaction-local bypass marker only in the disposable fixture transaction.",
   "packages/db/prisma/migrations/20261206090932_release_1_1_0/migration.sql":
     "D: squashed 1.1.0 release migration sets transaction-local deploy bypass marker only for the additive provider_model backfill and carries the verification-only canonical hardening snapshot.",
   "packages/db/prisma/migrations/20261206090932_release_1_1_0/replaced/20261204221927_model_oauth_login/migration.sql":
@@ -177,6 +183,10 @@ function findTableWrites(
  * fences, and must never also hold an H row.
  */
 const HOT_PATH_WRITERS: Record<string, string> = {
+  "packages/db/prisma/migrations/20261209190000_relay_request_adapter_error/migration.sql":
+    "D: adds the nullable relay_request.adapterError column and its CHECK under the migration's exclusive table lock; no row writes",
+  "packages/db/prisma/fixtures/20261206090932_release_1_1_0.sql":
+    "D: upgrade fixture row (one finished relay request written before adapterError existed) in a disposable database",
   "packages/db/prisma/migrations/20261206090932_release_1_1_0/migration.sql":
     "D: squashed 1.1.0 release migration; census sees the verification-only canonical snapshot, deploy runs no hot-path writes.",
   "packages/db/prisma/migrations/20261206090932_release_1_1_0/replaced/20261204221927_model_oauth_login/migration.sql":
@@ -236,6 +246,10 @@ const HOT_PATH_WRITERS: Record<string, string> = {
  * per statement or in the provider account -> model order.
  */
 const GRAPH_WRITERS: Record<string, string> = {
+  "packages/db/prisma/migrations/20261209190000_relay_request_adapter_error/migration.sql":
+    "D: additive relay_request.adapterError column and CHECK with the verification-only canonical hardening snapshot; no management or H transaction.",
+  "packages/db/prisma/fixtures/20261206090932_release_1_1_0.sql":
+    "D: synthetic upgrade fixture (one user and one finished relay request) with the bypass marker.",
   "packages/db/prisma/migrations/20261206090932_release_1_1_0/migration.sql":
     "D: squashed 1.1.0 release migration adding OAuth/device and state-machine hardening schema, constraints, and function updates with the canonical hardening snapshot; no management or H transaction.",
   "packages/db/prisma/migrations/20261206090932_release_1_1_0/replaced/20261204221927_model_oauth_login/migration.sql":
@@ -358,6 +372,8 @@ const SHARE_GUARDED_TABLES = [
  * reason. Key: `<relative file>:<table>.FOR SHARE`.
  */
 const REVIEWED_SHARE_LOCKS: Record<string, string> = {
+  "packages/db/prisma/migrations/20261209190000_relay_request_adapter_error/migration.sql:user.FOR SHARE":
+    "D: the session-insert trigger appears only in the verification-only canonical hardening snapshot (a SQL comment); the deploy delta adds a column and a CHECK.",
   "packages/db/prisma/migrations/20261206090932_release_1_1_0/migration.sql:user.FOR SHARE":
     "D: squashed 1.1.0 release migration carrying the updated session-insert trigger and canonical hardening snapshot. User SHARE reads precede session insertion; no fence or graph row is acquired afterwards.",
   "packages/db/prisma/migrations/20261206090932_release_1_1_0/replaced/20261204221927_model_oauth_login/migration.sql:user.FOR SHARE":
