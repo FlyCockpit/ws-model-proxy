@@ -71,6 +71,24 @@
           "sha256": "38e9466964d507d76f3b6297af8207c3a70c2af8ff7be88349292d664081e3d7"
         }
       }
+    },
+    {
+      "version": "1.1.2",
+      "relayProtocol": "4.0",
+      "assets": {
+        "x86_64-unknown-linux-musl": {
+          "file": "wsmp-x86_64-unknown-linux-musl.tar.xz",
+          "sha256": "c79eaf78410a7b7ec99725b4c59de20c58706802382dd70b1d44d91dc7d6b882"
+        },
+        "x86_64-unknown-linux-gnu": {
+          "file": "wsmp-x86_64-unknown-linux-gnu.tar.xz",
+          "sha256": "e7a5038b6300fce6f5f92113601fdf6582a69c8d51fa43aaba91af5546f38d34"
+        },
+        "aarch64-apple-darwin": {
+          "file": "wsmp-aarch64-apple-darwin.tar.xz",
+          "sha256": "3bcd6574cdef1d1a843f658b3e75e39e0fd3779949110b578b5c5e4e3fae478e"
+        }
+      }
     }
   ]
 }

@@ -172,7 +172,7 @@ WSMP_E2E_DATABASE_URL='<isolated schema-ready database URL>' pnpm test:e2e:updat
 WSMP_E2E_DATABASE_URL='<isolated schema-ready database URL>' pnpm test:e2e:update-channel --version 1.0.1 --mode bump
 ```
 
-The default matrix checks 1.0.0, 1.0.1, 1.1.0, and 1.1.1 musl binaries against the current relay
+The default matrix checks 1.0.0, 1.0.1, 1.1.0, 1.1.1, and 1.1.2 musl binaries against the current relay
 and a server with a simulated next major relay protocol. Each pair checks successful
 update/confirmation,
 a correctly checksummed build that never confirms and must roll back, and a
@@ -274,7 +274,7 @@ After publishing each release, add its version to
 [`released-cli.json`](../apps/cli/tests/compat/released-cli.json). Copy the SHA-256
 values from the GitHub release's `.sha256` files, including at least Linux x86_64
 musl and Apple aarch64 Darwin (also GNU when published). Set `relayProtocol` to the
-released binary's relay version (`"4.0"` for 1.0.0, 1.0.1, 1.1.0, and 1.1.1). Keep all previous releases.
+released binary's relay version (`"4.0"` for 1.0.0, 1.0.1, 1.1.0, 1.1.1, and 1.1.2). Keep all previous releases.
 Use `wsmp-<target>.tar.xz` as the file name, run the list helper test, then run the
 full matrix. Both release preflight and the CI job `update-channel-compat` run
 `node scripts/e2e/update-channel/check-releases.mjs` from the repository root. It

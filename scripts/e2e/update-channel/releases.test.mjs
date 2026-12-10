@@ -14,14 +14,14 @@ import {
 
 test("every pinned release has a valid musl asset and unique version", async () => {
   const releases = await loadReleases();
-  for (const version of ["1.0.0", "1.0.1", "1.1.0", "1.1.1"])
+  for (const version of ["1.0.0", "1.0.1", "1.1.0", "1.1.1", "1.1.2"])
     assert(
       releases.some((release) => release.version === version),
       `keep released ${version}`,
     );
   for (const release of releases) {
     assert(release.assets[TARGET]);
-    if (["1.0.0", "1.0.1", "1.1.0", "1.1.1"].includes(release.version))
+    if (["1.0.0", "1.0.1", "1.1.0", "1.1.1", "1.1.2"].includes(release.version))
       assert.equal(release.relayProtocol, "4.0");
   }
   for (const relayProtocol of [undefined, 4, "4", "bad", "3.0", "12345.0"]) {

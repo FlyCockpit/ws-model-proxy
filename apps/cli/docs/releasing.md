@@ -226,7 +226,7 @@ Immediately after publishing a stable `vX.Y.Z` release (step 5 above), add the n
 version's Linux x86_64 musl and Apple aarch64 Darwin SHA-256 values (and GNU when
 published) from the release's `.sha256` files to `apps/cli/tests/compat/released-cli.json`
 and merge that commit to `main`. Set `relayProtocol` to that released CLI's
-relay version (`"4.0"` for `1.0.0`, `1.0.1`, `1.1.0`, and `1.1.1`). Keep every older entry. Release preflight
+relay version (`"4.0"` for `1.0.0`, `1.0.1`, `1.1.0`, `1.1.1`, and `1.1.2`). Keep every older entry. Release preflight
 and CLI CI's `update-channel-compat` job run
 `node scripts/e2e/update-channel/check-releases.mjs` (from the repository root).
 It queries `git ls-remote --tags https://github.com/FlyCockpit/ws-model-proxy.git`
