@@ -346,19 +346,15 @@ function runsInDryRun(block: string) {
 describe("release dry run", () => {
   const jobs = jobBlocks(workflow);
   const preflight = readFileSync(join(import.meta.dirname, "release-preflight.yml"), "utf8");
-  const publishing = [
-    "build-container",
-    "publish-container",
-    "publish-cli-release",
-    "publish-homebrew-formula",
-  ];
-  const dryRunOnly = ["build-container-dry-run", "stage-cli-dry-run"];
+  const publishing = ["build-container", "stage-container", "draft-cli-release", "publish-release"];
+  const dryRunOnly = ["build-container-dry-run"];
   const shared = [
     "validate",
     "release-preflight",
     "plan-cli-release",
     "build-cli-local-artifacts",
     "build-cli-global-artifacts",
+    "check-cli-release",
     "release-summary",
   ];
 
@@ -385,16 +381,16 @@ describe("release dry run", () => {
   });
 
   it("would catch a publishing job that a dry run can reach", () => {
-    const block = jobs.get("publish-cli-release") ?? "";
+    const block = jobs.get("publish-release") ?? "";
     for (const mutated of [
-      block.replace("!inputs.dry_run &&", "(!inputs.dry_run || true) &&"),
-      block.replace("!inputs.dry_run && ", ""),
+      block.replace("!inputs.dry_run", "(!inputs.dry_run || true)"),
+      block.replace("!inputs.dry_run", "true"),
       block.replace(/\n {4}if: .*/, ""),
     ]) {
       expect(mutated).not.toBe(block);
       expect(runsInDryRun(mutated)).toBe(true);
     }
-    const homebrew = jobs.get("publish-homebrew-formula") ?? "";
+    const homebrew = jobs.get("publish-release") ?? "";
     expect(runsInDryRun(homebrew.replace(/\n {4}if: .*/, ""))).toBe(true);
     // GitHub coerces `==` operands and compares strings case-insensitively.
     for (const condition of [
@@ -417,7 +413,7 @@ describe("release dry run", () => {
       expect(() => runsInDryRun(mutated), condition).toThrow(/is not modelled/);
     }
     // A failed ancestor reaches failure() even when the direct needs only show it as skipped.
-    const container = jobs.get("publish-container") ?? "";
+    const container = jobs.get("stage-container") ?? "";
     for (const condition of [
       "failure() && needs.build-container.result == 'skipped'",
       "cancelled()",
@@ -461,6 +457,7 @@ describe("release dry run", () => {
       /push:\s*true/,
       /imagetools create/,
       /gh release (create|edit|upload|delete)/,
+      /scripts\/(github-release|publish-image-tags)\.sh/,
       /dist host[^\n]*--steps=(upload|release|announce)/,
       /actions\/attest/,
       /git push/,
@@ -512,16 +509,59 @@ describe("release dry run", () => {
     );
   });
 
-  it("publishes a draft release it finds only after replacing its files", () => {
-    expect(jobs.get("publish-cli-release")).toMatch(
-      /gh release edit "\$tag" --target [^\n]*\n\s+gh release upload "\$tag" --clobber [^\n]*\n\s+gh release edit "\$tag" --draft=false\n/,
-    );
+  it("blocks publication on any unsuccessful build, scan, check or draft", () => {
+    const gates = [
+      "validate",
+      "release-preflight",
+      "build-container",
+      "stage-container",
+      "plan-cli-release",
+      "build-cli-local-artifacts",
+      "build-cli-global-artifacts",
+      "check-cli-release",
+      "draft-cli-release",
+    ];
+    const inputs = { dry_run: false, publish_latest: true, version: "v1.0.1" };
+    function result(name: string, stopAt?: string, stopped: Result = "failure"): Result {
+      const block = jobs.get(name);
+      if (!block) throw new Error(`Unknown job ${name}`);
+      const needs = Object.fromEntries(
+        needsOf(block).map((need) => [need, result(need, stopAt, stopped)]),
+      );
+      // cargo-dist supplies the local matrix for this release.
+      const condition = (conditionOf(block) || "success()").replace(
+        "fromJson(needs.plan-cli-release.outputs.val).ci.github.artifacts_matrix.include != null",
+        "true",
+      );
+      if (!evaluate(condition, { inputs, needs })) return "skipped";
+      return name === stopAt ? stopped : "success";
+    }
+
+    expect(result("publish-release")).toBe("success");
+    for (const gate of gates) {
+      for (const outcome of ["failure", "skipped", "cancelled"] as const) {
+        expect(result("publish-release", gate, outcome), `${gate} ${outcome}`).toBe("skipped");
+      }
+    }
   });
 
-  it("checks CLI artifacts with the same script in both modes", () => {
-    const check = "run: bash apps/cli/scripts/check-release-artifacts.sh apps/cli/artifacts";
-    expect(jobs.get("publish-cli-release")).toContain(check);
-    expect(jobs.get("stage-cli-dry-run")).toContain(check);
+  it("stages by digest and checks promotion targets before publishing", () => {
+    expect(jobs.get("build-container")).toContain("push-by-digest=true");
+    const index = jobs.get("stage-container") ?? "";
+    expect(index).toContain('imagetools create --tag "$IMAGE@$digest"');
+    expect(index).not.toMatch(/--tag "\$IMAGE:/);
+    const publish = jobs.get("publish-release") ?? "";
+    expect(publish).toMatch(
+      /publish-image-tags\.sh check[\s\S]+github-release\.sh publish[\s\S]+publish-image-tags\.sh publish[\s\S]+git push origin HEAD:main/,
+    );
+    const draft = jobs.get("draft-cli-release") ?? "";
+    expect(draft).toMatch(
+      /continue-on-error: true[\s\S]+attest\.outcome == 'failure'[\s\S]+Attest CLI build provenance \(retry\)[\s\S]+github-release\.sh draft/,
+    );
+    expect(draft.match(/uses: actions\/attest@/g)).toHaveLength(2);
+    expect(jobs.get("check-cli-release")).toContain(
+      'run: |\n          bash apps/cli/scripts/check-release-artifacts.sh bundle/assets "$RELEASE_TAG"',
+    );
   });
 });
 
@@ -535,20 +575,40 @@ describe.skipIf(process.platform !== "linux")("CLI release artifact check", () =
     "wsmp-aarch64-apple-darwin.tar.xz",
     "wsmp-x86_64-apple-darwin.tar.xz",
     "wsmp-x86_64-pc-windows-msvc.zip",
+    "source.tar.gz",
   ];
+  const tag = "v1.2.3";
+  const repo = "FlyCockpit/ws-model-proxy";
   function check(change: (dir: string) => void = () => {}) {
     const dir = mkdtempSync(join(tmpdir(), "wsmp-release-artifacts-"));
     try {
-      for (const archive of archives) writeFileSync(join(dir, archive), `fixture ${archive}`);
+      for (const archive of archives) {
+        const path = join(dir, archive);
+        writeFileSync(path, `fixture ${archive}`);
+        writeFileSync(`${path}.sha256`, `${hash(path)} *${archive}\n\n`);
+      }
+      for (const file of ["dist-manifest.json", "wsmp-installer.sh", "wsmp-installer.ps1"]) {
+        writeFileSync(join(dir, file), "fixture");
+      }
+      const pins = archives
+        .filter((archive) => /darwin|gnu/.test(archive))
+        .map(
+          (archive) =>
+            `  url "https://github.com/${repo}/releases/download/${tag}/${archive}"\n  sha256 "${hash(join(dir, archive))}"`,
+        );
+      writeFileSync(
+        join(dir, "wsmp.rb"),
+        `class Wsmp < Formula\n  version "1.2.3"\n${pins.join("\n")}\nend\n`,
+      );
       // cargo-dist's file ends with a blank line, which a strict check refuses.
       writeFileSync(
         join(dir, "sha256.sum"),
         `${archives.map((a) => `${hash(join(dir, a))} *${a}`).join("\n")}\n\n`,
       );
       change(dir);
-      const run = spawnSync("bash", [checker, dir], {
+      const run = spawnSync("bash", [checker, dir, tag], {
         encoding: "utf8",
-        env: { PATH: "/usr/bin:/bin" },
+        env: { PATH: "/usr/bin:/bin", GITHUB_REPOSITORY: repo },
       });
       return { run, sums: readFileSync(join(dir, "sha256.sum"), "utf8") };
     } finally {
@@ -575,9 +635,129 @@ describe.skipIf(process.platform !== "linux")("CLI release artifact check", () =
       writeFileSync(path, kept.join("\n"));
     });
     expect(unlisted.run.status).toBe(1);
-    expect(unlisted.run.stdout).toContain(`sha256.sum has no entry for ${archives[6]}`);
+    expect(unlisted.run.stdout).toContain(`sha256.sum needs one valid entry for ${archives[6]}`);
 
     const changed = check((dir) => writeFileSync(join(dir, archives[0] ?? ""), "tampered"));
     expect(changed.run.status).not.toBe(0);
   });
 });
+
+describe.skipIf(process.platform !== "linux" || spawnSync("jq", ["--version"]).status !== 0)(
+  "GitHub release transitions",
+  () => {
+    it("replaces only this run's draft, then recovers a lost publish response without editing a public release", () => {
+      const dir = mkdtempSync(join(tmpdir(), "wsmp-draft-"));
+      try {
+        const assets = join(dir, "assets");
+        mkdirSync(assets);
+        const manifest = join(assets, "dist-manifest.json");
+        const output = join(dir, "outputs");
+        const stateFile = join(dir, "state.json");
+        const commit = "a".repeat(40);
+        const marker = "<!-- wsmp-release-run:42 -->";
+        writeFileSync(
+          manifest,
+          JSON.stringify({ announcement_title: "Test", announcement_is_prerelease: false }),
+        );
+        writeFileSync(join(dir, "notes.md"), marker);
+        const draft = {
+          id: 12,
+          tag_name: "v1.2.3",
+          target_commitish: commit,
+          draft: true,
+          prerelease: false,
+          name: "Test",
+          body: marker,
+          assets: [
+            {
+              id: 13,
+              name: "dist-manifest.json",
+              state: "uploaded",
+              digest: `sha256:${hash(manifest)}`,
+            },
+          ],
+        };
+        const initial = {
+          release: { ...draft, body: "<!-- wsmp-release-run:41 -->" },
+          draft,
+          commit: "",
+          calls: [] as string[],
+        };
+        writeFileSync(stateFile, JSON.stringify(initial));
+        writeFileSync(
+          join(dir, "gh"),
+          `#!/usr/bin/env node
+const fs = require("node:fs");
+const state = JSON.parse(fs.readFileSync(process.env.STATE));
+const args = process.argv.slice(2);
+const endpoint = args.find((arg) => arg.startsWith("repos/")) ?? "";
+let reply;
+if (args[0] === "release" && args[1] === "create" && args.includes("--draft")) {
+  state.calls.push("create");
+  state.release = state.draft;
+} else if (endpoint.includes("/matching-refs/")) {
+  reply = state.commit ? [{ref: "refs/tags/v1.2.3", object: {type: "commit", sha: state.commit}}] : [];
+} else if (endpoint.endsWith("/releases?per_page=100")) {
+  reply = state.release ? [state.release] : [];
+} else if (endpoint.endsWith("/releases/12") && args.includes("DELETE")) {
+  state.calls.push("delete");
+  state.release = null;
+} else if (endpoint.endsWith("/releases/12") && args.includes("PATCH")) {
+  if (!state.release.draft || !args.includes("draft=false")) process.exit(2);
+  state.calls.push("publish");
+  state.release.draft = false;
+  state.commit = state.release.target_commitish;
+  fs.writeFileSync(process.env.STATE, JSON.stringify(state));
+  process.exit(1);
+} else if (endpoint.endsWith("/releases/12") || endpoint.endsWith("/releases/tags/v1.2.3")) {
+  reply = state.release;
+} else {
+  process.exit(2);
+}
+fs.writeFileSync(process.env.STATE, JSON.stringify(state));
+if (reply !== undefined) console.log(JSON.stringify(reply));
+`,
+          { mode: 0o755 },
+        );
+        const script = join(import.meta.dirname, "../../apps/cli/scripts/github-release.sh");
+        function invoke(...args: string[]) {
+          return spawnSync("bash", [script, ...args], {
+            encoding: "utf8",
+            env: {
+              PATH: `${dir}:${process.env.PATH}`,
+              STATE: stateFile,
+              GITHUB_REPOSITORY: "fixture/wsmp",
+              GITHUB_SHA: commit,
+              GITHUB_RUN_ID: "42",
+              GITHUB_OUTPUT: output,
+            },
+          });
+        }
+
+        const foreign = invoke("draft", "v1.2.3", dir);
+        expect(foreign.status).toBe(1);
+        expect(foreign.stderr).toContain("draft from another release attempt");
+        expect(JSON.parse(readFileSync(stateFile, "utf8")).calls).toEqual([]);
+        writeFileSync(stateFile, JSON.stringify({ ...initial, release: draft }));
+        const staged = invoke("draft", "v1.2.3", dir);
+        expect(staged.status, staged.stderr).toBe(0);
+        const fingerprint = /^assets=([a-f0-9]{64})$/m.exec(readFileSync(output, "utf8"))?.[1];
+        expect(fingerprint).toBeDefined();
+        expect(invoke("publish", "v1.2.3", "12", "0".repeat(64)).stderr).toContain(
+          "checked draft changed",
+        );
+        expect(JSON.parse(readFileSync(stateFile, "utf8")).calls).toEqual(["delete", "create"]);
+        expect(invoke("publish", "v1.2.3", "12", fingerprint ?? "").status).toBe(1);
+        const retry = invoke("publish", "v1.2.3", "12", fingerprint ?? "");
+        expect(retry.status, retry.stderr).toBe(0);
+        expect(JSON.parse(readFileSync(stateFile, "utf8")).calls).toEqual([
+          "delete",
+          "create",
+          "publish",
+        ]);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  },
+);

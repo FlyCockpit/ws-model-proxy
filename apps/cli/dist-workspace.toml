@@ -26,8 +26,7 @@ install-updater = false
 # release artifact; the root Release workflow then commits that file into this
 # tap with HOMEBREW_TAP_TOKEN.
 tap = "FlyCockpit/homebrew-tap"
-# Keep this aligned with the root Release workflow's publish-homebrew-formula
-# job. If the workflow is regenerated from cargo-dist, review the generated
+# Keep this aligned with the root Release workflow's tap publication step. If the workflow is regenerated from cargo-dist, review the generated
 # Homebrew publish job before replacing the hand-rolled monorepo workflow.
 publish-jobs = ["homebrew"]
 # The root manual Release workflow consumes this config from the monorepo root.

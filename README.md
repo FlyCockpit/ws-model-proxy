@@ -77,7 +77,7 @@ The app image is published as:
 ghcr.io/flycockpit/ws-model-proxy:vX.Y.Z
 ghcr.io/flycockpit/ws-model-proxy:X.Y.Z
 ghcr.io/flycockpit/ws-model-proxy:sha-<commit-sha>
-ghcr.io/flycockpit/ws-model-proxy:latest   # when publish_latest is true
+ghcr.io/flycockpit/ws-model-proxy:latest   # when publish_latest is true and this release is GitHub Latest
 ```
 
 For example:
@@ -480,7 +480,7 @@ Releases are created manually from the `main` branch with the root `Release` Git
 
 - The app container to GHCR.
 - Cross-platform `wsmp` CLI archives to the GitHub Release, with a `sha256.sum` checksum file and signed build-provenance attestations (`gh attestation verify <archive> --repo FlyCockpit/ws-model-proxy`). The workflow refuses to publish when a Linux, macOS or Windows archive or its checksum is missing.
-- The generated Homebrew formula to `FlyCockpit/homebrew-tap`.
+- The generated Homebrew formula to `FlyCockpit/homebrew-tap` when the release is GitHub Latest.
 
 To release from a fork or new repository, create a protected `release` environment and add `HOMEBREW_TAP_TOKEN` as an environment secret. It must have `contents:write` access to `FlyCockpit/homebrew-tap` so the release workflow can update `Formula/wsmp.rb`.
 

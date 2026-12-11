@@ -112,7 +112,7 @@ The container image is published to GHCR as:
 ghcr.io/flycockpit/ws-model-proxy:vX.Y.Z
 ghcr.io/flycockpit/ws-model-proxy:X.Y.Z
 ghcr.io/flycockpit/ws-model-proxy:sha-<commit-sha>
-ghcr.io/flycockpit/ws-model-proxy:latest   # only when publish_latest is true
+ghcr.io/flycockpit/ws-model-proxy:latest   # when publish_latest is true and this release is GitHub Latest
 ```
 
 ## Manual Windows checks before a release
@@ -196,8 +196,7 @@ and note the results in the release PR. Inspect tasks with `schtasks /Query /FO 
 # 3. Merge that change to main.
 git push origin main
 # 4. In GitHub Actions, run the root "Release" workflow from main with:
-#    version = v1.0.1, dry_run = true (see "Dry run" below); when it is green,
-#    run it again with dry_run = false to publish.
+#    version = v1.0.1 and dry_run = false. This one run builds, checks, and publishes.
 # 5. REQUIRED post-release step (before the next CI run on main): add the
 #    newly published version, relayProtocol, and verified archive SHA-256
 #    checksums from the GitHub Release to apps/cli/tests/compat/released-cli.json,
@@ -244,46 +243,49 @@ then switches to the server under test at the same origin and database. Run
 `pnpm test:e2e:update-channel` against the full released-CLI matrix; see
 [the compatibility instructions](../../../docs/update-channel.md#compatibility-matrix).
 
-The workflow validates that it is running from `main`, that the requested
-`vX.Y.Z` tag matches `apps/cli/Cargo.toml` and `SERVER_VERSION`, and that
-`docs/release-notes/X.Y.Z.md` exists. It creates the GitHub Release for
-that tag, uploads CLI artifacts, publishes the app container to GHCR, and pushes
-the generated Homebrew formula to the tap.
+The workflow validates that it is running from `main`, that the version matches
+both the CLI and server, and that the release notes are present. It runs the
+preflight, builds and verifies every CLI artifact, and builds and scans both
+container platforms. It stages the multi-arch image by digest and attests and
+uploads the checked CLI bundle to a hidden GitHub draft.
 
-A version is released once. A new run for a version whose tag or published GitHub
-Release already exists stops in its first job; release the next version instead.
-If a release run fails part-way (for example the Homebrew job), finish it with
-**Re-run failed jobs** on that run, which keeps its validated inputs and built
-artifacts. Do not start a new run for it: a run that failed after pushing the
-container but before the GitHub Release leaves no tag for the check to find, and a
-new run would rebuild the image under the same tags.
+Publishing the verified draft is the commit point. GitHub creates the git tag
+at the release commit and makes all CLI assets available. GHCR then points both
+version tags and the commit tag at the staged digest. The Homebrew formula
+follows GitHub's Latest stable release, as does the GHCR `latest` tag when
+`publish_latest` is selected.
 
-A Release workflow re-run after `vX.Y.Z` was pushed but before `released-cli.json` lists it fails preflight's release-list check by design; add the entry with checksums from the published `.sha256` files, or use `WSMP_COMPAT_SKIP_RELEASE_CHECK=1` for that one re-run.
+Use **Re-run failed jobs** on the original run to recover a failure. Before
+publication, GitHub keeps the draft hidden and the registry has only digests.
+After publication, a registry or tap failure can leave promotion pending across
+those separate services. The failed job reuses the verified release assets and
+image digest. Starting a new run for a version that already has a tag or a
+published release is refused. The release workflow serializes real releases
+across versions. Finish any real run started under the previous workflow before
+using the draft-first workflow.
+
+A conflicting draft from another run or a conflicting GHCR version tag stops
+publication. GitHub may also refuse to publish a pinned draft when workflow
+files have changed on `main` since the dispatch. If the old run is abandoned,
+confirm the release is still a draft and the git tag is absent. Discard that
+draft and dispatch from current `main`.
+[GitHub release API permissions](https://docs.github.com/en/rest/releases/releases#update-a-release)
 
 ### Dry run
 
-Run the workflow with `dry_run` checked (or
-`gh workflow run release.yml --ref main -f version=vX.Y.Z -f publish_latest=true -f dry_run=true`)
-before the real release. A dry run does everything a release does up to publishing:
-the validation, the CLI release preflight (fmt, clippy, tests, cargo-deny, typos,
-policy checks), every cargo-dist target with the musl and glibc checks, the
-installers and Homebrew formula, both container platforms with the Trivy scan,
-and the same archive and checksum check as the publish job. It publishes nothing:
+Use `dry_run` to verify workflow changes or to rehearse a release. An already
+published version can be tested again if it matches the versions on `main`.
 
-- the containers are built with `push: false` into the runner's Docker daemon;
-  there is no GHCR login and no `packages: write` scope;
-- no cache is saved: no Rust build cache, Docker layer cache, Buildx binary cache
-  or Trivy cache (they belong to real releases);
-- the publish jobs (`build-container`, `publish-container`,
-  `publish-cli-release`, `publish-homebrew-formula`) are skipped, so there is no
-  git tag, GitHub Release, attestation or Homebrew commit;
-- the workflow's token is read-only (`contents: read`); only those skipped jobs
-  ask for write scopes.
+```sh
+gh workflow run release.yml --ref main -f version=vX.Y.Z -f dry_run=true
+```
 
-The CLI archives, `sha256.sum`, the dist manifest and the release body the real
-run would publish are kept as the workflow artifact
-`dry-run-cli-artifacts-vX.Y.Z` for 7 days. The run summary starts with
-**Dry run: yes**. A dry run may also run for a version that is already released.
+The dry run exercises the release preflight, all CLI targets and the same asset
+checks, and both native container builds and Trivy scans. Its builds stay on
+their runners. The workflow skips the GHCR, attestation, draft, tag, and
+Homebrew writes. It saves no release build caches. The checked CLI files
+are available under `assets/` with the release body in `notes.md` in the
+workflow artifact `dry-run-cli-artifacts-vX.Y.Z` for seven days.
 
 ## Relay protocol changes
 

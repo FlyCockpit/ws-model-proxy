@@ -31,7 +31,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ inputs.version }}${{ inputs.dry_run && '-dry-run' || '' }}
+  group: ${{ inputs.dry_run && format('release-{0}-dry-run', inputs.version) || 'release' }}
   cancel-in-progress: false
 
 jobs:
@@ -42,7 +42,6 @@ jobs:
       tag: ${{ steps.release.outputs.tag }}
       version: ${{ steps.release.outputs.version }}
       image: ${{ steps.release.outputs.image }}
-      container-tags: ${{ steps.release.outputs.container-tags }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -52,7 +51,6 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
           DRY_RUN: ${{ inputs.dry_run }}
-          PUBLISH_LATEST: ${{ inputs.publish_latest }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -101,7 +99,7 @@ jobs:
           # A version with a tag or a published GitHub Release is not rebuilt by a new run: its
           # archives, checksums and images would change under the same tag. A dry run may check it
           # again. To finish a release whose run failed part-way, re-run that run's failed jobs.
-          # (This read-only token cannot see a draft release; publish-cli-release publishes one.)
+          # The write-enabled staging job also checks release state, including drafts.
           if tag_ref="$(git ls-remote --tags origin "refs/tags/$tag")"; then :; else
             echo "::error::Could not list the tags of origin."
             exit 1
@@ -109,8 +107,8 @@ jobs:
           released=""
           if [ -n "$tag_ref" ]; then
             released="the tag $tag exists"
-          elif release_out="$(gh release view "$tag" --json tagName 2>&1)"; then
-            released="a GitHub Release $tag exists"
+          elif release_out="$(gh release view "$tag" --json isDraft --jq .isDraft 2>&1)"; then
+            if [ "$release_out" = "false" ]; then released="a GitHub Release $tag exists"; fi
           elif [[ "$release_out" != *"release not found"* ]]; then
             echo "::error::Could not check for an existing GitHub Release $tag: $release_out"
             exit 1
@@ -130,14 +128,6 @@ jobs:
             echo "tag=$tag"
             echo "version=$version"
             echo "image=$image"
-            echo "container-tags<<EOF"
-            echo "$image:$tag"
-            echo "$image:$version"
-            echo "$image:sha-$GITHUB_SHA"
-            if [ "$PUBLISH_LATEST" = "true" ]; then
-              echo "$image:latest"
-            fi
-            echo "EOF"
           } >> "$GITHUB_OUTPUT"
 
   release-preflight:
@@ -149,7 +139,7 @@ jobs:
     secrets: inherit
 
   # Each platform builds on a native runner and pushes by digest only; the
-  # publish job below joins the digests into one multi-arch tagged image.
+  # stage-container joins the scanned digests into one untagged multi-arch index.
   # Building arm64 under QEMU on an x86 runner could hang until the job timed out.
   build-container:
     name: Build GHCR container (${{ matrix.platform }})
@@ -236,7 +226,7 @@ jobs:
           name: container-digest-${{ matrix.arch }}
           path: ${{ runner.temp }}/digests/*
           if-no-files-found: error
-          retention-days: 1
+          overwrite: true
 
   # Dry-run counterpart of build-container: the same native builds and Trivy scans, loaded into
   # the runner's Docker daemon only. No GHCR login, no write scope, no push and no layer-cache
@@ -311,17 +301,20 @@ jobs:
           format: table
           cache: 'false'
 
-  publish-container:
-    name: Publish GHCR container
+  stage-container:
+    name: Stage multi-arch index by digest
     needs:
       - validate
       - build-container
+      - check-cli-release
     if: ${{ !inputs.dry_run }}
     permissions:
       contents: read
       packages: write
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      digest: ${{ steps.index.outputs.digest }}
     steps:
       - name: Download image digests
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -337,18 +330,19 @@ jobs:
         shell: bash
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
 
-      - name: Create and push multi-arch tags
+      - name: Stage and verify untagged index
+        id: index
         shell: bash
         working-directory: ${{ runner.temp }}/digests
         env:
           IMAGE: ${{ needs.validate.outputs.image }}
-          CONTAINER_TAGS: ${{ needs.validate.outputs.container-tags }}
-          RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+          VERSION: ${{ needs.validate.outputs.version }}
         run: |
           set -euo pipefail
 
           sources=()
           for digest in *; do
+            [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
             sources+=("$IMAGE@sha256:$digest")
           done
           if [ "${#sources[@]}" -ne 2 ]; then
@@ -356,20 +350,25 @@ jobs:
             exit 1
           fi
 
-          tag_args=()
-          while IFS= read -r tag; do
-            [ -n "$tag" ] && tag_args+=(--tag "$tag")
-          done <<< "$CONTAINER_TAGS"
-
-          docker buildx imagetools create "${tag_args[@]}" \
-            --annotation "index:org.opencontainers.image.licenses=MIT" \
-            --annotation "index:org.opencontainers.image.vendor=FlyCockpit LLC" \
-            --annotation "index:org.opencontainers.image.title=WS Model Proxy" \
-            --annotation "index:org.opencontainers.image.description=Self-hosted OpenAI-compatible model routing through outbound websockets." \
-            --annotation "index:org.opencontainers.image.url=https://github.com/${GITHUB_REPOSITORY}" \
-            --annotation "index:org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
-            "${sources[@]}"
-          docker buildx imagetools inspect "$IMAGE:$RELEASE_TAG"
+          annotations=(
+            --annotation "index:org.opencontainers.image.licenses=MIT"
+            --annotation "index:org.opencontainers.image.vendor=FlyCockpit LLC"
+            --annotation "index:org.opencontainers.image.title=WS Model Proxy"
+            --annotation "index:org.opencontainers.image.description=Self-hosted OpenAI-compatible model routing through outbound websockets."
+            --annotation "index:org.opencontainers.image.url=https://github.com/${GITHUB_REPOSITORY}"
+            --annotation "index:org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}"
+            --annotation "index:org.opencontainers.image.revision=$GITHUB_SHA"
+            --annotation "index:org.opencontainers.image.version=$VERSION"
+          )
+          # Buildx prints the exact index bytes plus a newline in dry-run mode.
+          manifest=$(docker buildx imagetools create --dry-run "${annotations[@]}" "${sources[@]}")
+          jq -e '[.manifests[].platform | [.os, .architecture]] | sort == [["linux","amd64"],["linux","arm64"]]' <<< "$manifest"
+          sum=$(printf '%s' "$manifest" | sha256sum)
+          digest="sha256:${sum%% *}"
+          docker buildx imagetools create --tag "$IMAGE@$digest" "${annotations[@]}" "${sources[@]}"
+          actual=$(docker buildx imagetools inspect "$IMAGE@$digest" --format '{{json .Manifest}}' | jq -er .digest)
+          test "$actual" = "$digest"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
   plan-cli-release:
     name: Plan CLI release
@@ -403,6 +402,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cargo-dist-cache
+          overwrite: true
           path: ~/.cargo/bin/dist
 
       - id: plan
@@ -418,6 +418,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: artifacts-plan-dist-manifest
+          overwrite: true
           path: apps/cli/plan-dist-manifest.json
 
   build-cli-local-artifacts:
@@ -461,12 +462,11 @@ jobs:
       - name: Install dist
         run: ${{ matrix.install_dist.run }}
 
-      - name: Fetch local artifacts
+      - name: Fetch plan manifest
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: artifacts-*
+          name: artifacts-plan-dist-manifest
           path: apps/cli/target/distrib/
-          merge-multiple: true
 
       - name: Install dependencies
         working-directory: apps/cli
@@ -569,9 +569,11 @@ jobs:
         shell: bash
         working-directory: apps/cli
         run: |
-          echo "paths<<EOF" >> "$GITHUB_OUTPUT"
-          dist print-upload-files-from-manifest --manifest dist-manifest.json >> "$GITHUB_OUTPUT"
-          echo "EOF" >> "$GITHUB_OUTPUT"
+          {
+            echo "paths<<EOF"
+            dist print-upload-files-from-manifest --manifest dist-manifest.json
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
 
           cp dist-manifest.json "$BUILD_MANIFEST_NAME"
 
@@ -579,6 +581,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: artifacts-build-local-${{ join(matrix.targets, '_') }}
+          overwrite: true
           path: |
             ${{ steps.cargo-dist.outputs.paths }}
             apps/cli/${{ env.BUILD_MANIFEST_NAME }}
@@ -612,10 +615,16 @@ jobs:
 
       - run: chmod +x ~/.cargo/bin/dist
 
+      - name: Fetch plan manifest
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: artifacts-plan-dist-manifest
+          path: apps/cli/target/distrib/
+
       - name: Fetch local artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: artifacts-*
+          pattern: artifacts-build-local-*
           path: apps/cli/target/distrib/
           merge-multiple: true
 
@@ -626,9 +635,11 @@ jobs:
           dist build ${{ needs.plan-cli-release.outputs.tag-flag }} --allow-dirty --output-format=json "--artifacts=global" > dist-manifest.json
           echo "dist ran successfully"
 
-          echo "paths<<EOF" >> "$GITHUB_OUTPUT"
-          jq --raw-output ".upload_files[]" dist-manifest.json >> "$GITHUB_OUTPUT"
-          echo "EOF" >> "$GITHUB_OUTPUT"
+          {
+            echo "paths<<EOF"
+            jq --raw-output ".upload_files[]" dist-manifest.json
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
 
           cp dist-manifest.json "$BUILD_MANIFEST_NAME"
 
@@ -636,219 +647,180 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: artifacts-build-global
+          overwrite: true
           path: |
             ${{ steps.cargo-dist.outputs.paths }}
             apps/cli/${{ env.BUILD_MANIFEST_NAME }}
 
-  publish-cli-release:
-    name: Publish CLI GitHub Release
+  draft-cli-release:
+    name: Attest and draft CLI release
     needs:
-      - plan-cli-release
-      - build-cli-local-artifacts
-      - build-cli-global-artifacts
-    if: ${{ always() && !inputs.dry_run && needs.plan-cli-release.result == 'success' && (needs.build-cli-global-artifacts.result == 'skipped' || needs.build-cli-global-artifacts.result == 'success') && (needs.build-cli-local-artifacts.result == 'skipped' || needs.build-cli-local-artifacts.result == 'success') }}
-    # Job-level permissions replace the workflow's: contents to upload the release, id-token and
-    # attestations to sign build provenance for the CLI archives (no repository secret involved).
+      - validate
+      - check-cli-release
+      - stage-container
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
       id-token: write
       attestations: write
-    env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-    runs-on: ubuntu-latest
     outputs:
-      val: ${{ steps.host.outputs.manifest }}
+      id: ${{ steps.draft.outputs.id }}
+      assets: ${{ steps.draft.outputs.assets }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          submodules: recursive
-          fetch-depth: 0
 
-      - name: Create local release tag
-        working-directory: apps/cli
-        run: git tag --force "${{ needs.plan-cli-release.outputs.tag }}" "${{ github.sha }}"
-
-      - name: Install cached dist
+      - name: Download checked CLI bundle
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: cargo-dist-cache
-          path: ~/.cargo/bin/
+          name: checked-cli-${{ needs.validate.outputs.tag }}
+          path: bundle/
 
-      - run: chmod +x ~/.cargo/bin/dist
-
-      - name: Fetch artifacts
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: artifacts-*
-          path: apps/cli/target/distrib/
-          merge-multiple: true
-
-      - id: host
-        shell: bash
-        working-directory: apps/cli
-        run: |
-          dist host ${{ needs.plan-cli-release.outputs.tag-flag }} --allow-dirty --steps=upload --steps=release --output-format=json > dist-manifest.json
-          echo "artifacts uploaded and released successfully"
-          cat dist-manifest.json
-          echo "manifest=$(jq -c "." dist-manifest.json)" >> "$GITHUB_OUTPUT"
-
-      - name: Upload dist-manifest.json
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: artifacts-dist-manifest
-          path: apps/cli/dist-manifest.json
-
-      - name: Download GitHub Artifacts
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: artifacts-*
-          path: apps/cli/artifacts
-          merge-multiple: true
-
-      - name: Cleanup
-        run: rm -f apps/cli/artifacts/*-dist-manifest.json
-
-      # /install.sh and /install.ps1 download these archives and verify them against sha256.sum
-      # (fail closed). Refuse to publish a release that lacks either, so a node never meets a
-      # half-published one.
-      - name: Check CLI archives and checksums
-        run: bash apps/cli/scripts/check-release-artifacts.sh apps/cli/artifacts
-
-      # Signed SLSA build provenance for every archive and the checksum file. Verify with
-      # `gh attestation verify <file> --repo FlyCockpit/ws-model-proxy`.
       - name: Attest CLI build provenance
+        id: attest
+        continue-on-error: true
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: |
-            apps/cli/artifacts/wsmp-*.tar.xz
-            apps/cli/artifacts/wsmp-*.zip
-            apps/cli/artifacts/sha256.sum
+            bundle/assets/wsmp-*.tar.xz
+            bundle/assets/wsmp-*.zip
+            bundle/assets/sha256.sum
 
-      - name: Create or update GitHub Release
+      - name: Wait for Sigstore before retrying
+        if: steps.attest.outcome == 'failure'
+        run: sleep 15
+
+      - name: Attest CLI build provenance (retry)
+        if: steps.attest.outcome == 'failure'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            bundle/assets/wsmp-*.tar.xz
+            bundle/assets/wsmp-*.zip
+            bundle/assets/sha256.sum
+
+      - name: Upload and verify hidden draft
+        id: draft
         env:
-          PRERELEASE_FLAG: "${{ fromJson(steps.host.outputs.manifest).announcement_is_prerelease && '--prerelease' || '' }}"
-          ANNOUNCEMENT_TITLE: "${{ fromJson(steps.host.outputs.manifest).announcement_title }}"
-          ANNOUNCEMENT_BODY: "${{ fromJson(steps.host.outputs.manifest).announcement_github_body }}"
-          RELEASE_COMMIT: "${{ github.sha }}"
-        shell: bash
-        run: |
-          set -euo pipefail
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.validate.outputs.tag }}
+        run: bash apps/cli/scripts/github-release.sh draft "$TAG" bundle
 
-          tag="${{ needs.plan-cli-release.outputs.tag }}"
-
-          # The release body is the version's upgrade notes, then cargo-dist's install section.
-          notes_file="docs/release-notes/${tag#v}.md"
-          if [ ! -f "$notes_file" ]; then
-            echo "::error::$notes_file is missing. Write the release notes before releasing (apps/cli/docs/releasing.md)."
-            exit 1
-          fi
-          {
-            cat "$notes_file"
-            printf '\n\n'
-            echo "$ANNOUNCEMENT_BODY"
-          } > "$RUNNER_TEMP/notes.txt"
-
-          mapfile -t release_files < <(find apps/cli/artifacts -type f ! -name '*-dist-manifest.json' | sort)
-          if [ "${#release_files[@]}" -eq 0 ]; then
-            echo "::error::No release files found in apps/cli/artifacts."
-            find apps/cli/artifacts -maxdepth 3 -print | sort
-            exit 1
-          fi
-
-          if gh release view "$tag" > /dev/null 2>&1; then
-            # A re-run of failed jobs, or a draft someone left: refresh it, replace its files, and
-            # only then publish a draft, so nobody sees it with missing or stale archives.
-            gh release edit "$tag" --target "$RELEASE_COMMIT" $PRERELEASE_FLAG --title "$ANNOUNCEMENT_TITLE" --notes-file "$RUNNER_TEMP/notes.txt"
-            gh release upload "$tag" --clobber "${release_files[@]}"
-            gh release edit "$tag" --draft=false
-          else
-            gh release create "$tag" --target "$RELEASE_COMMIT" $PRERELEASE_FLAG --title "$ANNOUNCEMENT_TITLE" --notes-file "$RUNNER_TEMP/notes.txt" "${release_files[@]}"
-          fi
-
-  publish-homebrew-formula:
-    name: Publish Homebrew formula
+  # After staging succeeds, make GitHub public, then roll the other channels forward
+  # to those same bytes. Re-running this job after any promotion error is safe.
+  publish-release:
+    name: Publish release, container tags and Homebrew
     needs:
       - validate
-      - publish-cli-release
+      - draft-cli-release
+      - stage-container
     if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     environment: release
+    permissions:
+      contents: write
+      packages: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.validate.outputs.tag }}
+      IMAGE: ${{ needs.validate.outputs.image }}
+      DIGEST: ${{ needs.stage-container.outputs.digest }}
+      RELEASE_ID: ${{ needs.draft-cli-release.outputs.id }}
+      ASSETS: ${{ needs.draft-cli-release.outputs.assets }}
     steps:
-      - name: Validate tap token
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Require the tap token
         env:
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-        shell: bash
         run: |
-          set -euo pipefail
           if [ -z "$HOMEBREW_TAP_TOKEN" ]; then
             echo "::error::Set HOMEBREW_TAP_TOKEN to a token with contents:write access to FlyCockpit/homebrew-tap."
             exit 1
           fi
-
-      - name: Download generated formula
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: artifacts-*
-          path: artifacts
-          merge-multiple: true
-
-      - id: formula
-        name: Find generated formula
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          formula_path="$(find artifacts -type f -name wsmp.rb -print -quit)"
-          if [ -z "$formula_path" ]; then
-            echo "::error::Generated wsmp.rb formula was not found in downloaded artifacts."
-            find artifacts -maxdepth 3 -print | sort
-            exit 1
-          fi
-
-          echo "path=$formula_path" >> "$GITHUB_OUTPUT"
 
       - name: Checkout Homebrew tap
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: FlyCockpit/homebrew-tap
           token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          ref: main
           path: homebrew-tap
-          fetch-depth: 0
 
-      - name: Commit formula to tap
-        shell: bash
+      - name: Prepare the checked Homebrew formula and check tap access
         run: |
           set -euo pipefail
+          release=$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID")
+          asset=$(jq -ec '.assets[] | select(.name == "wsmp.rb" and .state == "uploaded")' <<< "$release")
+          id=$(jq -er .id <<< "$asset")
+          digest=$(jq -er '.digest | select(test("^sha256:[0-9a-f]{64}$"))' <<< "$asset")
+          gh api -H 'Accept: application/octet-stream' \
+            "repos/$GITHUB_REPOSITORY/releases/assets/$id" > "$RUNNER_TEMP/wsmp.rb"
+          printf '%s  %s\n' "${digest#sha256:}" "$RUNNER_TEMP/wsmp.rb" | sha256sum --check --strict
+          git -C homebrew-tap push --dry-run origin HEAD:main
 
-          mkdir -p homebrew-tap/Formula
-          cp "${{ steps.formula.outputs.path }}" homebrew-tap/Formula/wsmp.rb
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
+      - name: Log in to GHCR
+        run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Verify staged digest and immutable version tags
+        run: |
+          set -euo pipefail
+          docker buildx imagetools inspect "$IMAGE@$DIGEST" > /dev/null
+          bash apps/cli/scripts/publish-image-tags.sh check "$IMAGE" "$DIGEST" "$TAG" "${TAG#v}"
+
+      - name: Publish the verified draft and create the git tag
+        run: bash apps/cli/scripts/github-release.sh publish "$TAG" "$RELEASE_ID" "$ASSETS"
+
+      - name: Promote the staged index to the version tags
+        run: bash apps/cli/scripts/publish-image-tags.sh publish "$IMAGE" "$DIGEST" "$TAG" "${TAG#v}"
+
+      - name: Check whether this is the Latest release
+        id: latest
+        run: bash apps/cli/scripts/github-release.sh latest "$TAG"
+
+      - name: Update the GHCR latest tag
+        if: inputs.publish_latest && steps.latest.outputs.latest == 'true'
+        run: bash apps/cli/scripts/publish-image-tags.sh latest "$IMAGE" "$DIGEST" "$TAG" "${TAG#v}"
+
+      - name: Commit the published formula to the tap
+        if: steps.latest.outputs.latest == 'true'
+        run: |
+          set -euo pipefail
           cd homebrew-tap
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for attempt in 1 2 3; do
+            mkdir -p Formula
+            cp "$RUNNER_TEMP/wsmp.rb" Formula/wsmp.rb
+            git add Formula/wsmp.rb
+            if git diff --cached --quiet -- Formula/wsmp.rb; then exit 0; fi
+            git commit -m "wsmp $TAG"
+            if git push origin HEAD:main; then exit 0; fi
+            if [ "$attempt" -lt 3 ]; then
+              sleep 5
+              git fetch origin main
+              git reset --hard origin/main
+            fi
+          done
+          echo "::error::Could not update the tap. Re-run this job."
+          exit 1
 
-          git add Formula/wsmp.rb
-          if git diff --cached --quiet -- Formula/wsmp.rb; then
-            echo "Formula/wsmp.rb already matches ${{ needs.validate.outputs.tag }}."
-            exit 0
-          fi
-
-          git commit -m "wsmp ${{ needs.validate.outputs.tag }}"
-          git push origin HEAD:main
-
-  # Dry-run counterpart of publish-cli-release: assembles the dist manifest with the read-only
-  # `dist host --steps=check`, builds the release body, runs the same archive and checksum check,
-  # finds the Homebrew formula, and uploads the result as a 7-day workflow artifact. It never
-  # attests, tags, uploads to a release or creates one, and has no write scope.
-  stage-cli-dry-run:
-    name: Verify CLI release artifacts (dry run)
+  # Assemble once for either mode, using a read-only token.
+  check-cli-release:
+    name: Verify CLI release artifacts
     needs:
       - validate
       - plan-cli-release
       - build-cli-local-artifacts
       - build-cli-global-artifacts
-    if: ${{ always() && inputs.dry_run && needs.validate.result == 'success' && needs.plan-cli-release.result == 'success' && (needs.build-cli-global-artifacts.result == 'skipped' || needs.build-cli-global-artifacts.result == 'success') && (needs.build-cli-local-artifacts.result == 'skipped' || needs.build-cli-local-artifacts.result == 'success') }}
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -879,75 +851,61 @@ jobs:
           merge-multiple: true
 
       - id: host
-        name: Assemble dist-manifest.json (dry run)
+        name: Assemble dist-manifest.json
         shell: bash
         working-directory: apps/cli
         run: |
           set -euo pipefail
           dist host ${{ needs.plan-cli-release.outputs.tag-flag }} --allow-dirty --steps=check --output-format=json > dist-manifest.json
-          echo "dist-manifest.json assembled (dry run)"
           cat dist-manifest.json
           jq -e '(.announcement_title | type == "string" and length > 0) and (.announcement_github_body | type == "string" and length > 0)' dist-manifest.json > /dev/null
 
-      - name: Download GitHub Artifacts
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: artifacts-*
-          path: apps/cli/artifacts
-          merge-multiple: true
-
-      - name: Cleanup
-        run: rm -f apps/cli/artifacts/*-dist-manifest.json
-
-      - name: Check CLI archives and checksums
-        run: bash apps/cli/scripts/check-release-artifacts.sh apps/cli/artifacts
-
-      - name: Find the generated Homebrew formula
-        run: test -f apps/cli/artifacts/wsmp.rb || { echo "::error::wsmp.rb is missing from the release artifacts."; exit 1; }
-
-      - name: Build the release body (dry run)
+      - name: Stage the release files and notes
         shell: bash
         env:
-          RELEASE_TAG: ${{ needs.plan-cli-release.outputs.tag }}
+          VERSION: ${{ needs.validate.outputs.version }}
         run: |
           set -euo pipefail
-          notes_file="docs/release-notes/${RELEASE_TAG#v}.md"
+          src=apps/cli/target/distrib
+          mkdir -p bundle/assets
+          cp "$src"/wsmp-*.tar.xz "$src"/wsmp-*.zip "$src"/wsmp-*.sha256 \
+            "$src"/wsmp-installer.{sh,ps1} "$src"/wsmp.rb "$src"/sha256.sum \
+            "$src"/source.tar.gz{,.sha256} apps/cli/dist-manifest.json bundle/assets/
           {
-            cat "$notes_file"
+            cat "docs/release-notes/$VERSION.md"
             printf '\n\n'
-            jq -r '.announcement_github_body' apps/cli/dist-manifest.json
-          } > apps/cli/artifacts/release-body.md
-          cp apps/cli/dist-manifest.json apps/cli/artifacts/dist-manifest.json
+            jq -r '.announcement_github_body' bundle/assets/dist-manifest.json
+            printf '\n<!-- wsmp-release-run:%s -->\n' "$GITHUB_RUN_ID"
+          } > bundle/notes.md
 
-      - name: Upload dry-run CLI artifacts
+      - name: Check CLI archives, checksums and Homebrew formula
+        env:
+          RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+        run: |
+          bash apps/cli/scripts/check-release-artifacts.sh bundle/assets "$RELEASE_TAG"
+          ruby -c bundle/assets/wsmp.rb
+
+      - name: Upload verified CLI bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: dry-run-cli-artifacts-${{ needs.plan-cli-release.outputs.tag }}
-          path: apps/cli/artifacts/
+          name: ${{ inputs.dry_run && 'dry-run-cli-artifacts' || 'checked-cli' }}-${{ needs.validate.outputs.tag }}
+          path: bundle/
+          overwrite: true
           if-no-files-found: error
-          retention-days: 7
+          retention-days: ${{ inputs.dry_run && 7 || 30 }}
 
   release-summary:
     name: Release summary
     needs:
       - validate
       - build-container-dry-run
-      - stage-cli-dry-run
-      - publish-container
-      - publish-cli-release
-      - publish-homebrew-formula
+      - check-cli-release
+      - publish-release
     if: >-
-      ${{ always() && needs.validate.result == 'success' && (
-        (!inputs.dry_run
-          && needs.publish-container.result == 'success'
-          && needs.publish-cli-release.result == 'success'
-          && needs.publish-homebrew-formula.result == 'success')
-        || (inputs.dry_run
-          && needs.build-container-dry-run.result == 'success'
-          && needs.stage-cli-dry-run.result == 'success'
-          && needs.publish-container.result == 'skipped'
-          && needs.publish-cli-release.result == 'skipped'
-          && needs.publish-homebrew-formula.result == 'skipped')) }}
+      ${{ !cancelled() && needs.validate.result == 'success' && needs.check-cli-release.result == 'success' && (
+        (!inputs.dry_run && needs.publish-release.result == 'success')
+        || (inputs.dry_run && needs.build-container-dry-run.result == 'success'
+          && needs.publish-release.result == 'skipped')) }}
     runs-on: ubuntu-latest
     steps:
       - name: Write summary
@@ -973,6 +931,6 @@ jobs:
               echo
               echo "- Container: \`$RELEASE_IMAGE:$RELEASE_TAG\`"
               echo "- CLI artifacts: GitHub Release \`$RELEASE_TAG\` (sha256.sum, build provenance attested)"
-              echo "- Homebrew: \`brew install flycockpit/tap/wsmp\`"
+              echo "- Homebrew (Latest release only): \`brew install flycockpit/tap/wsmp\`"
             } >> "$GITHUB_STEP_SUMMARY"
           fi
