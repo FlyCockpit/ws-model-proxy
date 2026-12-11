@@ -177,7 +177,6 @@
     "resendInvite": "Reenviar invitación",
     "resendFailed": "No se pudo reenviar la invitación. Actualiza la lista e inténtalo de nuevo.",
     "inviteSent": "Invitación enviada",
-    "linkCopied": "Enlace copiado",
     "setPasswordLinkLabel": "Enlace para crear la contraseña",
     "copyInviteLinkAriaLabel": "Copiar enlace de invitación",
     "savedLink": "Listo",

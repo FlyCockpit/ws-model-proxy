@@ -177,7 +177,6 @@
     "resendInvite": "Resend invite",
     "resendFailed": "Could not resend the invite. Refresh the list and try again.",
     "inviteSent": "Invite sent",
-    "linkCopied": "Link copied",
     "setPasswordLinkLabel": "Set-password link",
     "copyInviteLinkAriaLabel": "Copy invite link",
     "savedLink": "Done",

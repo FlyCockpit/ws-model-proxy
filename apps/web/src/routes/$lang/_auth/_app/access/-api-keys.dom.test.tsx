@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, within } from "@testing-library/react";
-import type { ComponentType } from "react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import type { ComponentType, ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 /** Access → API keys: what each key can use, as chips naming the pools. */
@@ -30,7 +30,25 @@ vi.mock("@ws-model-proxy/ui/lib/toast", () => ({
 }));
 
 vi.mock("@/components/access/api-endpoint-card", () => ({ EndpointCard: () => null }));
-vi.mock("@/components/access/create-api-key-dialog", () => ({ CreateApiKeyDialog: () => null }));
+vi.mock("@ws-model-proxy/ui/components/responsive-dialog", () => ({
+  ResponsiveDialog: ({
+    children,
+    footer,
+    open,
+    title,
+  }: {
+    children: ReactNode;
+    footer?: ReactNode;
+    open: boolean;
+    title: string;
+  }) =>
+    open ? (
+      <div role="dialog" aria-label={title}>
+        {children}
+        {footer}
+      </div>
+    ) : null,
+}));
 vi.mock("@/components/time-ago", () => ({ TimeAgo: () => null }));
 
 vi.mock("@/utils/orpc", () => {
@@ -46,6 +64,9 @@ vi.mock("@/utils/orpc", () => {
             keys: state.keys,
             baseUrl: "https://proxy.example.com/v1",
           })),
+          create: {
+            mutationOptions: () => ({ mutationFn: async () => ({ secret: "new-api-key" }) }),
+          },
           revoke: { mutationOptions: () => ({ mutationFn: async () => ({ ok: true }) }) },
         },
       },
@@ -117,4 +138,23 @@ describe("Access → API keys: can use", () => {
     await mount();
     expect(await screen.findByText("access:apiKeys.allPools")).toBeTruthy();
   });
+});
+
+it("starts a newly created API key masked and discards it on acknowledgment", async () => {
+  await mount();
+  fireEvent.click(await screen.findByRole("button", { name: "access:apiKeys.create" }));
+  const form = await screen.findByRole("dialog", { name: "access:apiKeys.createTitle" });
+  fireEvent.change(within(form).getByLabelText("access:fields.name"), {
+    target: { value: "Integration key" },
+  });
+  fireEvent.click(within(form).getByRole("button", { name: "access:apiKeys.create" }));
+
+  const result = await screen.findByRole("dialog", { name: "access:apiKeys.created" });
+  expect(within(result).getByText("••••••••")).toBeTruthy();
+  expect(within(result).queryByText("new-api-key")).toBeNull();
+  fireEvent.click(within(result).getByRole("button", { name: "access:secret.show" }));
+  expect(within(result).getByText("new-api-key")).toBeTruthy();
+  fireEvent.click(within(result).getByRole("button", { name: "access:secret.done" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByText("new-api-key")).toBeNull();
 });

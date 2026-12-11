@@ -5,6 +5,10 @@ style. See [release notes](docs/release-notes/) for the 0.4.x history.
 
 ## [Unreleased]
 
+### Changed
+
+- Newly issued credentials are hidden by default in the dashboard, with Show/Hide and Copy controls.
+
 ## [1.1.2] - 2026-12-08
 
 ### Fixed

@@ -1,3 +1,6 @@
+import { useTranslation } from "react-i18next";
+
+import { CodeSnippet } from "@/components/code-snippet";
 import { LazyQRCode } from "@/components/lazy-qr-code";
 
 function secretFromTotpURI(totpURI: string) {
@@ -18,6 +21,7 @@ export function TwoFactorSetupDetails({
   manualPrompt: string;
   backupCodesLabel: string;
 }) {
+  const { t } = useTranslation(["access"]);
   const secret = secretFromTotpURI(totpURI);
 
   return (
@@ -33,22 +37,24 @@ export function TwoFactorSetupDetails({
       <div className="space-y-2">
         <p className="text-sm text-muted-foreground">{manualPrompt}</p>
         {secret ? (
-          <code className="block break-all rounded bg-muted p-3 text-center font-mono text-sm">
-            {secret}
-          </code>
+          <CodeSnippet
+            code={secret}
+            copyLabel={t("access:secret.copySetupKey")}
+            label={t("access:secret.setupKey")}
+            secret
+          />
         ) : null}
       </div>
 
       {backupCodes.length > 0 ? (
         <div className="space-y-2">
           <p className="text-sm font-medium">{backupCodesLabel}</p>
-          <div className="grid grid-cols-2 gap-1 rounded bg-muted p-3">
-            {backupCodes.map((code) => (
-              <code key={code} className="font-mono text-xs">
-                {code}
-              </code>
-            ))}
-          </div>
+          <CodeSnippet
+            code={backupCodes.join("\n")}
+            copyLabel={t("access:secret.copyBackupCodes")}
+            label={t("access:secret.backupCodes")}
+            secret
+          />
         </div>
       ) : null}
     </>

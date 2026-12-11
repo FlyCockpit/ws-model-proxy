@@ -34,7 +34,7 @@ export function SecretReveal({
           <p className="text-muted-foreground">{description ?? t("access:secret.description")}</p>
         </div>
       </div>
-      <CodeSnippet code={value} copyLabel={copyLabel ?? t("access:secret.copy")} />
+      <CodeSnippet code={value} copyLabel={copyLabel ?? t("access:secret.copy")} secret />
       {children}
       <Button type="button" size="touch" onClick={onDone}>
         {t("access:secret.done")}

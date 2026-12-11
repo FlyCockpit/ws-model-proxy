@@ -25,6 +25,15 @@
     "title": "Cópialo ahora",
     "description": "Esta es la única vez que se muestra. Solo guardamos una huella de él.",
     "copy": "Copiar secreto",
+    "show": "Mostrar secreto",
+    "hide": "Ocultar secreto",
+    "showNamed": "Mostrar {{field}}",
+    "hideNamed": "Ocultar {{field}}",
+    "setupKey": "clave de configuración",
+    "backupCodes": "códigos de respaldo",
+    "copySetupKey": "Copiar clave de configuración",
+    "copyBackupCodes": "Copiar códigos de respaldo",
+    "copyFailed": "No se pudo copiar. Si el secreto está oculto, muéstralo y luego selecciónalo y cópialo manualmente.",
     "done": "Ya lo copié"
   },
   "revoke": {

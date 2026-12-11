@@ -104,7 +104,12 @@ export function CreateAgentTokenDialog({
           {config ? (
             <div className="min-w-0 space-y-1.5">
               <p className="text-sm font-medium">{t("access:agents.configExample")}</p>
-              <CodeSnippet code={config} copyLabel={t("access:agents.copyConfig")} />
+              <CodeSnippet
+                code={config}
+                copyLabel={t("access:agents.copyConfig")}
+                label={t("access:agents.configExample")}
+                secret={secret}
+              />
             </div>
           ) : null}
         </SecretReveal>

@@ -140,11 +140,12 @@ vi.mock("@/utils/orpc", () => {
           create: mutation("nodes.enrollmentCodes.create", () => {
             state.minted += 1;
             const id = `code-${state.minted}`;
+            const secret = `enrollment-secret-${state.minted}`;
             return {
               code: codeView(id),
-              secret: "wsmp_enr_AAAAAAAAAAAAAAAAAAAAAAAAAA",
-              installCommand: `curl -fsSL https://proxy.test/install.sh | sh && ~/.cargo/bin/wsmp login https://proxy.test --code ${id}`,
-              windowsInstallCommand: `irm https://proxy.test/install.ps1 | iex; & wsmp.exe login https://proxy.test --code ${id}`,
+              secret,
+              installCommand: `curl -fsSL https://proxy.test/install.sh | sh && ~/.cargo/bin/wsmp login https://proxy.test --code ${secret}`,
+              windowsInstallCommand: `irm https://proxy.test/install.ps1 | iex; & wsmp.exe login https://proxy.test --code ${secret}`,
             };
           }),
           revoke: mutation("nodes.enrollmentCodes.revoke", () => ({ ok: true })),
@@ -309,22 +310,42 @@ describe("Welcome", () => {
   });
 
   it("mints a single-use code, offers a new one, and turns green when the node connects", async () => {
+    const writeText = vi.fn(async () => undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
+    const unix =
+      "curl -fsSL https://proxy.test/install.sh | sh && ~/.cargo/bin/wsmp login https://proxy.test --code";
+    const windows =
+      "irm https://proxy.test/install.ps1 | iex; & wsmp.exe login https://proxy.test --code";
     await mount({ step: "node" });
     fireEvent.click(screen.getByRole("button", { name: /dashboard:welcome.node.mint/ }));
-    expect(await screen.findByText(/--code code-1/)).toBeTruthy();
+    expect(await screen.findByText(`${unix} ••••••••`)).toBeTruthy();
+    expect(screen.queryByText(/enrollment-secret-1/)).toBeNull();
     expect(callsOf("nodes.enrollmentCodes.create")).toEqual([{ ttlHours: 1, maxUses: 1 }]);
     expect(screen.getByText(/dashboard:nodes.add.expiresIn:(59:\d\d|1:00:00)/)).toBeTruthy();
     expect(screen.getByText("dashboard:nodes.add.machineSteps.trust")).toBeTruthy();
-    expect(screen.getByRole("status").textContent).toContain("dashboard:nodes.add.waiting");
+    expect(screen.getByText("dashboard:nodes.add.waiting").getAttribute("role")).toBe("status");
+    fireEvent.click(screen.getByRole("button", { name: "dashboard:nodes.copy" }));
+    expect(writeText).toHaveBeenNthCalledWith(1, `${unix} enrollment-secret-1`);
+    expect(await screen.findByText("common:actions.copied")).toBeTruthy();
     // The Windows tab shows the PowerShell command for the same code.
     fireEvent.click(screen.getByRole("tab", { name: "dashboard:nodes.add.platformWindows" }));
-    expect(await screen.findByText(/install\.ps1 \| iex; .* --code code-1/)).toBeTruthy();
+    expect(await screen.findByText(`${windows} ••••••••`)).toBeTruthy();
+    expect(screen.queryByText(/enrollment-secret-1/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "dashboard:nodes.copy" }));
+    expect(writeText).toHaveBeenNthCalledWith(2, `${windows} enrollment-secret-1`);
+    expect(await screen.findByText("common:actions.copied")).toBeTruthy();
     expect(screen.getByText("dashboard:nodes.add.installsWhereWindows")).toBeTruthy();
     fireEvent.click(screen.getByRole("tab", { name: "dashboard:nodes.add.platformUnix" }));
 
     // New code: a fresh code, and the one it replaces is revoked.
+    fireEvent.click(screen.getByRole("button", { name: "access:secret.showNamed" }));
+    expect(screen.getByText(`${unix} enrollment-secret-1`)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /dashboard:nodes.add.newCode/ }));
-    expect(await screen.findByText(/--code code-2/)).toBeTruthy();
+    expect(await screen.findByText(`${unix} ••••••••`)).toBeTruthy();
+    expect(screen.queryByText(/enrollment-secret-[12]/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "dashboard:nodes.copy" }));
+    expect(writeText).toHaveBeenNthCalledWith(3, `${unix} enrollment-secret-2`);
+    expect(await screen.findByText("common:actions.copied")).toBeTruthy();
     await waitFor(() =>
       expect(callsOf("nodes.enrollmentCodes.revoke")).toEqual([{ codeId: "code-1" }]),
     );

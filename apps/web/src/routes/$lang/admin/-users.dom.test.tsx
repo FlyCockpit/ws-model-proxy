@@ -282,20 +282,31 @@ describe("admin invite links and archive Undo", () => {
     expect(screen.queryByText("admin:users.setPasswordLinkLabel")).toBeNull();
   });
 
-  it("reveals a shareable link only when mail was not sent", async () => {
+  it("offers a masked shareable link when mail was not sent", async () => {
+    const link = "https://app.example.test/reset-password/INVITE";
+    const writeText = vi.fn(async () => undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
     state.users = [user()];
     state.inviteResult = {
       userId: "new-id",
       emailSent: false,
-      setPasswordUrl: "https://app.example.test/reset-password/INVITE",
+      setPasswordUrl: link,
       expiresAt: "2026-12-01T00:00:00.000Z",
     };
     await mount();
     await fillInvite();
-    expect(await screen.findByText("https://app.example.test/reset-password/INVITE")).toBeTruthy();
+    expect(await screen.findByText("••••••••")).toBeTruthy();
+    expect(screen.queryByText(link)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "admin:users.copyInviteLinkAriaLabel" }));
+    expect(writeText).toHaveBeenCalledWith(link);
+    expect(await screen.findByText("common:actions.copied")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "access:secret.show" }));
+    expect(screen.getByText(link)).toBeTruthy();
     expect(screen.queryByText("admin:users.tempPasswordLabel")).toBeNull();
     // No email set up: nothing is mailed at sign-in either.
     expect(screen.queryByText("admin:users.revealVerifyHint")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "admin:users.savedLink" }));
+    expect(screen.queryByText(link)).toBeNull();
   });
 
   it("says a shown link's invitee confirms the address by mail when email is set up", async () => {

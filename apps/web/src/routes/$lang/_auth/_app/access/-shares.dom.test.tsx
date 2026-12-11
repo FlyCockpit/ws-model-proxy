@@ -59,10 +59,6 @@ vi.mock("@ws-model-proxy/ui/components/responsive-dialog", () => ({
     ) : null,
 }));
 
-vi.mock("@/components/access/secret-reveal", () => ({
-  SecretReveal: ({ value }: { value: string }) => <output>{value}</output>,
-}));
-
 vi.mock("@/utils/orpc", () => {
   const query = (path: string[], data: () => unknown) => ({
     key: () => path,
@@ -189,6 +185,8 @@ describe("Access → Shares: runtime definitions", () => {
   it("shares a runtime and shows the invite link once when no e-mail went out", async () => {
     const link =
       "https://proxy.example.com/en-US/signup?invite=wsmp_inv_ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    const writeText = vi.fn(async () => undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
     state.runtimeAnswer = { kind: "invite", invite: runtimeInvite(), link };
     await mount();
     fireEvent.click(screen.getByRole("button", { name: "access:shares.create" }));
@@ -211,7 +209,15 @@ describe("Access → Shares: runtime definitions", () => {
       ]),
     );
     const reveal = await screen.findByRole("dialog", { name: "access:shares.inviteLinkTitle" });
+    expect(within(reveal).getByText("••••••••")).toBeTruthy();
+    expect(within(reveal).queryByText(link)).toBeNull();
+    fireEvent.click(within(reveal).getByRole("button", { name: "access:shares.copyInviteLink" }));
+    expect(writeText).toHaveBeenCalledWith(link);
+    expect(await within(reveal).findByText("common:actions.copied")).toBeTruthy();
+    fireEvent.click(within(reveal).getByRole("button", { name: "access:secret.show" }));
     expect(within(reveal).getByText(link)).toBeTruthy();
+    fireEvent.click(within(reveal).getByRole("button", { name: "access:secret.done" }));
+    expect(screen.queryByRole("dialog", { name: "access:shares.inviteLinkTitle" })).toBeNull();
   });
 
   it("lists a pending runtime invite with its runtime definition", async () => {

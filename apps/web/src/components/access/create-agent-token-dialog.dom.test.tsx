@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -9,11 +9,13 @@ const state = vi.hoisted(() => ({ maxLifetimeDays: 90, allowNoExpiry: false, cre
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     t: (key: string, opts?: Record<string, unknown>) =>
-      opts?.count !== undefined
-        ? `${key}:${opts.count}`
-        : opts?.days !== undefined
-          ? `${key}:${opts.days}`
-          : key,
+      typeof opts?.field === "string"
+        ? `${key}:${opts.field}`
+        : opts?.count !== undefined
+          ? `${key}:${opts.count}`
+          : opts?.days !== undefined
+            ? `${key}:${opts.days}`
+            : key,
   }),
 }));
 vi.mock("@ws-model-proxy/ui/components/responsive-dialog", () => ({
@@ -35,8 +37,8 @@ vi.mock("@ws-model-proxy/ui/components/responsive-dialog", () => ({
       </div>
     ) : null,
 }));
-vi.mock("@/components/access/secret-reveal", () => ({
-  SecretReveal: ({ value }: { value: string }) => <p>{value}</p>,
+vi.mock("@ws-model-proxy/ui/lib/toast", () => ({
+  toast: { success: vi.fn(), error: vi.fn() },
 }));
 vi.mock("@/utils/orpc", () => ({
   orpc: {
@@ -70,13 +72,13 @@ vi.mock("@/utils/orpc", () => ({
 
 import { CreateAgentTokenDialog } from "./create-agent-token-dialog";
 
-async function mount() {
+async function mount(mcpUrl: string | null = null) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
   render(
     <QueryClientProvider client={client}>
-      <CreateAgentTokenDialog open onOpenChange={vi.fn()} mcpUrl={null} />
+      <CreateAgentTokenDialog open onOpenChange={vi.fn()} mcpUrl={mcpUrl} />
     </QueryClientProvider>,
   );
   return screen.findByLabelText("access:fields.name");
@@ -111,7 +113,52 @@ describe("Create agent token", () => {
     expect(input).toMatchObject({ name: "My agent", scopes: ["read"], nodeIds: null });
     expect(new Date(input.expiresAt).getTime()).toBeGreaterThanOrEqual(before + 20 * 86_400_000);
     expect(new Date(input.expiresAt).getTime()).toBeLessThanOrEqual(Date.now() + 20 * 86_400_000);
-    expect(await screen.findByText("new-secret")).toBeTruthy();
+    expect(await screen.findByText("••••••••")).toBeTruthy();
+    expect(screen.queryByText("new-secret")).toBeNull();
+  });
+
+  it("masks the issued token and the JSON header independently and copies both originals", async () => {
+    const mcpUrl = "https://proxy.example.test/mcp";
+    const writeText = vi.fn<Clipboard["writeText"]>().mockResolvedValue(undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
+    state.create.mockResolvedValue({ secret: "new-secret" });
+    const name = await mount(mcpUrl);
+    fireEvent.change(name, { target: { value: "My agent" } });
+    fireEvent.click(screen.getByRole("button", { name: "access:agents.create" }));
+
+    const shownConfig = await screen.findByText(/Bearer ••••••••/);
+    const config = screen.getByRole("group", { name: "access:agents.configExample" });
+    expect(shownConfig.textContent).toContain(mcpUrl);
+    expect(screen.queryByText(/new-secret/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "access:secret.copy" }));
+    fireEvent.click(within(config).getByRole("button", { name: "access:agents.copyConfig" }));
+    await waitFor(() => expect(screen.getAllByText("common:actions.copied")).toHaveLength(2));
+    expect(writeText).toHaveBeenNthCalledWith(1, "new-secret");
+    const expected = `{
+  "mcpServers": {
+    "ws-model-proxy": {
+      "type": "http",
+      "url": "${mcpUrl}",
+      "headers": {
+        "Authorization": "Bearer new-secret"
+      }
+    }
+  }
+}`;
+    expect(writeText).toHaveBeenNthCalledWith(2, expected);
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "access:secret.showNamed:access:agents.configExample",
+      }),
+    );
+    expect(screen.getByText(/Bearer new-secret/)).toBeTruthy();
+    expect(screen.queryByText("new-secret")).toBeNull();
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "access:secret.hideNamed:access:agents.configExample",
+      }),
+    );
+    expect(screen.getByText(/Bearer ••••••••/)).toBeTruthy();
   });
 
   it("offers No expiry only when allowed and sends null with selected scopes and nodes", async () => {

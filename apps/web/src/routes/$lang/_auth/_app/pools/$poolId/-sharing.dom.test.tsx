@@ -96,10 +96,6 @@ vi.mock("@/lib/refusal-text", () => ({
     `refusal:${error?.data?.reason ?? "none"}`,
 }));
 
-vi.mock("@/components/access/secret-reveal", () => ({
-  SecretReveal: ({ value }: { value: string }) => <output>{value}</output>,
-}));
-
 vi.mock("@/utils/orpc", () => {
   const query = (path: string[], data: () => unknown) => ({
     key: () => path,
@@ -344,7 +340,12 @@ describe("Pool · Sharing", () => {
       ]),
     );
     const reveal = await screen.findByRole("dialog", { name: "access:shares.inviteLinkTitle" });
+    expect(within(reveal).getByText("••••••••")).toBeTruthy();
+    expect(within(reveal).queryByText(link)).toBeNull();
+    fireEvent.click(within(reveal).getByRole("button", { name: "access:secret.show" }));
     expect(within(reveal).getByText(link)).toBeTruthy();
+    fireEvent.click(within(reveal).getByRole("button", { name: "access:secret.done" }));
+    expect(screen.queryByRole("dialog", { name: "access:shares.inviteLinkTitle" })).toBeNull();
   });
 
   it("edits only the share settings that changed", async () => {

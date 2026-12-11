@@ -28,19 +28,19 @@ import { Skeleton } from "@ws-model-proxy/ui/components/skeleton";
 import { toast } from "@ws-model-proxy/ui/lib/toast";
 import { cn } from "@ws-model-proxy/ui/lib/utils";
 import type { TFunction } from "i18next";
-import { Archive, ArchiveRestore, Copy, MoreVertical, Plus, Shield, Trash } from "lucide-react";
+import { Archive, ArchiveRestore, MoreVertical, Plus, Shield, Trash } from "lucide-react";
 import { type RefObject, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { z } from "zod";
 import { RoleChangeDialog, type RoleChangeTarget } from "@/components/admin/role-change-dialog";
 import { userChangeErrorKey } from "@/components/admin/user-change-error";
+import { CodeSnippet } from "@/components/code-snippet";
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
 import { InlineRetry } from "@/components/inline-retry";
 import { LabelledSelect } from "@/components/labelled-select";
 import { SegmentedControl } from "@/components/segmented-control";
 import { announceArchivedWithUndo } from "@/hooks/archive-undo";
 import { useClientDateText } from "@/hooks/use-client-date-text";
-import { useCopyFeedback } from "@/hooks/use-copy-feedback";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { useHaptics } from "@/hooks/use-haptics";
 import { useNamespaceT } from "@/i18n/use-namespace-t";
@@ -852,16 +852,10 @@ function RevealInviteDialog({
   onClose: () => void;
   returnFocus: RefObject<HTMLElement | null>;
 }) {
-  const { feedback, copy } = useCopyFeedback(2_000);
-  const { t } = useTranslation(["admin", "common", "errors"]);
+  const { t } = useTranslation(["admin"]);
   // With email set up, a shown link sets the password but proves nothing: the invitee confirms
   // the address by mail at first sign-in (packages/auth password-reset-links.ts).
   const config = useQuery(orpc.app.config.queryOptions());
-  const onCopy = async () => {
-    if (!reveal) return;
-    if (await copy(reveal.setPasswordUrl)) toast.success(t("admin:users.linkCopied"));
-    else toast.error(t("errors:couldNotCopy"));
-  };
   return (
     <ResponsiveDialog
       open={!!reveal}
@@ -879,24 +873,13 @@ function RevealInviteDialog({
     >
       <div className="space-y-1.5 pb-2">
         <Label>{t("admin:users.setPasswordLinkLabel")}</Label>
-        <div className="flex items-center gap-2">
-          <code className="flex-1 truncate rounded-md border bg-muted px-2 py-1 font-mono text-sm">
-            {reveal?.setPasswordUrl}
-          </code>
-          <Button
-            type="button"
-            variant="outline"
-            size="icon-sm"
-            className="min-h-[44px] min-w-[44px]"
-            onClick={onCopy}
-            aria-label={t("admin:users.copyInviteLinkAriaLabel")}
-          >
-            <Copy className="size-4" />{" "}
-            <span className="sr-only">
-              {feedback === "copied" ? t("common:actions.copied") : t("common:actions.copy")}
-            </span>
-          </Button>
-        </div>
+        {reveal ? (
+          <CodeSnippet
+            code={reveal.setPasswordUrl}
+            copyLabel={t("admin:users.copyInviteLinkAriaLabel")}
+            secret
+          />
+        ) : null}
         <p className="text-xs text-muted-foreground">{t("admin:users.inviteLinkHint")}</p>
         {config.data?.emailEnabled === true && (
           <p className="text-xs text-muted-foreground">{t("admin:users.revealVerifyHint")}</p>

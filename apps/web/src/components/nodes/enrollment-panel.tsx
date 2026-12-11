@@ -6,13 +6,14 @@ import { cn } from "@ws-model-proxy/ui/lib/utils";
 import { CircleCheck, LoaderCircle, RefreshCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
+import { CodeSnippet } from "@/components/code-snippet";
 import { useNow } from "@/hooks/use-now";
 import { nodeLiveInterval } from "@/lib/node-live-updates";
 import { useNodeLive } from "@/stores/node-live";
 import { orpc } from "@/utils/orpc";
 
 import { countdownText } from "./enrollment-panel-utils";
-import { CommandBlock, ConnectionBadge } from "./node-badges";
+import { ConnectionBadge } from "./node-badges";
 import { formatGb } from "./node-badges-utils";
 import type { EnrollmentCode, EnrollmentResult } from "./node-types";
 
@@ -58,16 +59,20 @@ export function EnrollmentPanel({
           <TabsTrigger value="windows">{t("dashboard:nodes.add.platformWindows")}</TabsTrigger>
         </TabsList>
         <TabsContent value="unix" className="space-y-2">
-          <CommandBlock
-            command={result.installCommand}
+          <CodeSnippet
+            code={result.installCommand}
             label={t("dashboard:nodes.add.commandLabel")}
+            copyLabel={t("dashboard:nodes.copy")}
+            secret={result.secret}
           />
           <p className="text-xs text-muted-foreground">{t("dashboard:nodes.add.installsWhere")}</p>
         </TabsContent>
         <TabsContent value="windows" className="space-y-2">
-          <CommandBlock
-            command={result.windowsInstallCommand}
+          <CodeSnippet
+            code={result.windowsInstallCommand}
             label={t("dashboard:nodes.add.commandLabel")}
+            copyLabel={t("dashboard:nodes.copy")}
+            secret={result.secret}
           />
           <p className="text-xs text-muted-foreground">
             {t("dashboard:nodes.add.installsWhereWindows")}

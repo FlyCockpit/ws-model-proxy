@@ -25,6 +25,15 @@
     "title": "Copy it now",
     "description": "This is the only time it is shown. We store only a fingerprint of it.",
     "copy": "Copy secret",
+    "show": "Show secret",
+    "hide": "Hide secret",
+    "showNamed": "Show {{field}}",
+    "hideNamed": "Hide {{field}}",
+    "setupKey": "setup key",
+    "backupCodes": "backup codes",
+    "copySetupKey": "Copy setup key",
+    "copyBackupCodes": "Copy backup codes",
+    "copyFailed": "Couldn't copy. Show the secret if it’s hidden, then select and copy it manually.",
     "done": "I copied it"
   },
   "revoke": {
