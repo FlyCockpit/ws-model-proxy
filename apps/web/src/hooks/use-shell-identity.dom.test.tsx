@@ -8,6 +8,8 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const fetchMock = vi.hoisted(() => vi.fn<typeof fetch>());
+const checkDocumentSession = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
+vi.mock("@/lib/auth-client", () => ({ checkDocumentSession }));
 vi.mock("@ws-model-proxy/env/web", () => ({ env: { VITE_SERVER_URL: "https://app.test" } }));
 
 const state = vi.hoisted(() => ({
@@ -59,6 +61,7 @@ import { useShellIdentity } from "./use-shell-identity";
 beforeEach(() => {
   vi.stubGlobal("fetch", fetchMock);
   fetchMock.mockReset();
+  checkDocumentSession.mockClear();
 });
 afterEach(() => {
   cleanup();
@@ -78,7 +81,7 @@ describe("useShellIdentity", () => {
     });
   });
 
-  it("never draws a guard's (possibly previous) account while the identity is unverified", () => {
+  it("never draws a guard's (possibly previous) account while the identity is unverified", async () => {
     // A's guard context is still matched; another tab's change (here a 401 with no watcher
     // connected) is unchecked, so the masked session is pending.
     state.matches = [{ context: { session: { user: { role: "admin" } } } }];
@@ -88,6 +91,8 @@ describe("useShellIdentity", () => {
     // A fresh check confirms the document's account: the guard's session stands in again.
     act(() => confirmDocumentIdentityFresh(identityVerificationGeneration()));
     expect(view.result.current).toEqual({ signedIn: true, role: "admin" });
+    // Finish this test's lazy check before the next fixture takes over fetch.
+    await waitFor(() => expect(checkDocumentSession).toHaveBeenCalledOnce());
   });
 
   it("lets the browser session decide once it is known", () => {
