@@ -43,6 +43,8 @@
         "pg"
       ],
       "ignoreBinaries": [
+        // System JSON tool used by the release workflow and its test fixture.
+        "jq",
         // PostgreSQL client tools supplied by the runtime image, not npm.
         "psql",
         "pg_restore",
