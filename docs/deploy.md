@@ -6,13 +6,15 @@ WS Model Proxy deploys as one web service container (Hono API, React web dashboa
 
 ## Published image (recommended)
 
-Public multi-arch images (`linux/amd64` and `linux/arm64`) are published to GHCR on every release (with `:latest` updated when `publish_latest` is enabled):
+Public multi-arch images (`linux/amd64` and `linux/arm64`) are published to GHCR
+on every release. The `:latest` tag moves when `publish_latest` is enabled and
+the release is GitHub's Latest stable release.
 
 ```text
 ghcr.io/flycockpit/ws-model-proxy:vX.Y.Z
 ghcr.io/flycockpit/ws-model-proxy:X.Y.Z
 ghcr.io/flycockpit/ws-model-proxy:sha-<commit-sha>
-ghcr.io/flycockpit/ws-model-proxy:latest   # when publish_latest is true
+ghcr.io/flycockpit/ws-model-proxy:latest
 ```
 
 Pin a version tag (for example `ghcr.io/flycockpit/ws-model-proxy:1.1.2`) for reproducible upgrades.

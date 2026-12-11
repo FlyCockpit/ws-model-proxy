@@ -579,7 +579,7 @@ describe.skipIf(process.platform !== "linux")("CLI release artifact check", () =
   ];
   const tag = "v1.2.3";
   const repo = "FlyCockpit/ws-model-proxy";
-  function check(change: (dir: string) => void = () => {}) {
+  function check(change: (dir: string) => void = () => {}, dispatchRepo = repo) {
     const dir = mkdtempSync(join(tmpdir(), "wsmp-release-artifacts-"));
     try {
       for (const archive of archives) {
@@ -608,7 +608,7 @@ describe.skipIf(process.platform !== "linux")("CLI release artifact check", () =
       change(dir);
       const run = spawnSync("bash", [checker, dir, tag], {
         encoding: "utf8",
-        env: { PATH: "/usr/bin:/bin", GITHUB_REPOSITORY: repo },
+        env: { PATH: "/usr/bin:/bin", GITHUB_REPOSITORY: dispatchRepo },
       });
       return { run, sums: readFileSync(join(dir, "sha256.sum"), "utf8") };
     } finally {
@@ -620,6 +620,12 @@ describe.skipIf(process.platform !== "linux")("CLI release artifact check", () =
     const { run, sums } = check();
     expect(run.status, `${run.stdout}${run.stderr}`).toBe(0);
     expect(sums.endsWith("\n\n")).toBe(false);
+  });
+
+  it("rejects a fork formula that still downloads from upstream", () => {
+    const { run } = check(undefined, "fixture/ws-model-proxy");
+    expect(run.status).toBe(1);
+    expect(run.stdout).toContain("wsmp.rb does not pin the checked archive");
   });
 
   it("fails on a missing archive, a missing entry or a mismatch", () => {

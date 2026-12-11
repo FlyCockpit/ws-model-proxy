@@ -261,8 +261,9 @@ After publication, a registry or tap failure can leave promotion pending across
 those separate services. The failed job reuses the verified release assets and
 image digest. Starting a new run for a version that already has a tag or a
 published release is refused. The release workflow serializes real releases
-across versions. Finish any real run started under the previous workflow before
-using the draft-first workflow.
+across versions. Use this retry procedure for runs that started with the
+draft-first workflow. Drain any in-flight runs from the previous workflow
+before the first draft-first run, then use current `main` for new dispatches.
 
 A conflicting draft from another run or a conflicting GHCR version tag stops
 publication. GitHub may also refuse to publish a pinned draft when workflow
@@ -316,6 +317,11 @@ in `apps/cli/tests/fixtures/update-channel-v1` and tested against released binar
    as an environment secret. Use a fine-grained token with `contents:write`
    access to `FlyCockpit/homebrew-tap`. The default `GITHUB_TOKEN` cannot push
    to another repository.
+   For a fork or a new source repository, set `repository` in
+   `apps/cli/Cargo.toml` to that GitHub repository so cargo-dist generates
+   download URLs for it. Set the intended tap in `apps/cli/dist-workspace.toml`
+   and in the release workflow's tap checkout. Give the token write access to
+   that tap.
 4. **GHCR package visibility:** after the first release, make the GHCR package
    public if you want unauthenticated users to pull it.
 5. **Optional local cargo-dist:** CI installs `cargo-dist` for releases, so

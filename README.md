@@ -482,7 +482,8 @@ Releases are created manually from the `main` branch with the root `Release` Git
 - Cross-platform `wsmp` CLI archives to the GitHub Release, with a `sha256.sum` checksum file and signed build-provenance attestations (`gh attestation verify <archive> --repo FlyCockpit/ws-model-proxy`). The workflow refuses to publish when a Linux, macOS or Windows archive or its checksum is missing.
 - The generated Homebrew formula to `FlyCockpit/homebrew-tap` when the release is GitHub Latest.
 
-To release from a fork or new repository, create a protected `release` environment and add `HOMEBREW_TAP_TOKEN` as an environment secret. It must have `contents:write` access to `FlyCockpit/homebrew-tap` so the release workflow can update `Formula/wsmp.rb`.
+For releases from a fork or another repository, follow the source URL and tap
+setup in the release guide.
 
 See [apps/cli/docs/releasing.md](apps/cli/docs/releasing.md) for the CLI release process.
 
