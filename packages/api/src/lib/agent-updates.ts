@@ -578,7 +578,12 @@ export type StartOutcome =
   | { kind: "release_changed" };
 
 function newUpdateId(): string {
-  return randomBytes(16).toString("base64url");
+  // Released CLIs pass the ID as a separate rollback argument and reject a leading dash.
+  let id: string;
+  do {
+    id = randomBytes(16).toString("base64url");
+  } while (id.startsWith("-"));
+  return id;
 }
 
 function frameFor(

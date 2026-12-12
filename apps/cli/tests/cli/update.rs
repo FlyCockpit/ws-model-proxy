@@ -167,7 +167,7 @@ fn a_dead_man_whose_relay_restart_fails_keeps_its_job_and_fails() {
     let prev = bin.join("wsmp.prev");
     fs::write(&live, "new wsmp 0.4.3\n").unwrap();
     fs::write(&prev, "old wsmp 0.4.2\n").unwrap();
-    let id = "AAAAAAAAAAAAAAAAAAAAAA";
+    let id = "-AAAAAAAAAAAAAAAAAAAAA";
     fs::write(
         update.join("state.json"),
         serde_json::to_vec(&json!({
@@ -178,7 +178,7 @@ fn a_dead_man_whose_relay_restart_fails_keeps_its_job_and_fails() {
             "toVersion": "0.4.3",
             "livePath": live,
             "prevPath": prev,
-            "recoveryPath": bin.join(".wsmp-recovery-AAAAAAAAAAAAAAAAAAAAAA"),
+            "recoveryPath": bin.join(format!(".wsmp-recovery-{id}")),
             "failedPath": bin.join("wsmp.failed"),
             "rollbackAfterSecs": 90,
             "deadline": 1,

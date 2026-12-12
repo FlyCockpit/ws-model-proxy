@@ -36,7 +36,7 @@ enum Sub {
     /// due and still unconfirmed.
     #[command(hide = true)]
     Rollback {
-        #[arg(long, value_name = "UPDATE_ID")]
+        #[arg(long, value_name = "UPDATE_ID", allow_hyphen_values = true)]
         if_unconfirmed: String,
         #[arg(long, value_name = "DIR")]
         state_dir: Option<PathBuf>,

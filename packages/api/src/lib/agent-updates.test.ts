@@ -2,7 +2,15 @@ import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createAgentUpdateDb, nodeRow } from "./agent-update-test-fake";
 
-const fake = vi.hoisted(() => ({ db: null as unknown }));
+const fake = vi.hoisted(() => ({
+  db: null as unknown,
+  randomBytes: vi.fn<(size: number) => Buffer>(),
+}));
+vi.mock("node:crypto", async (importOriginal) => {
+  const crypto = await importOriginal<typeof import("node:crypto")>();
+  fake.randomBytes.mockImplementation(crypto.randomBytes);
+  return { ...crypto, randomBytes: fake.randomBytes };
+});
 vi.mock("@ws-model-proxy/db", () => ({
   get default() {
     return fake.db;
@@ -308,9 +316,12 @@ describe("eligibility", () => {
 });
 
 describe("startAgentUpdate", () => {
-  it("writes the requested row and sends agent.update with the release artifact", async () => {
+  it("persists and sends an update ID that released CLIs can roll back", async () => {
     addNodes({});
     const { port: p, sent } = port();
+    fake.randomBytes
+      .mockImplementationOnce(() => Buffer.alloc(16, 0xf8))
+      .mockImplementationOnce(() => Buffer.alloc(16));
     const outcome = await startAgentUpdate(p, {
       userId: OWNER,
       nodeId: "node-1",
@@ -329,7 +340,7 @@ describe("startAgentUpdate", () => {
       force: false,
       rollbackAfterSecs: AGENT_UPDATE_ROLLBACK_SECS_DEFAULT,
     });
-    expect(frame?.updateId).toMatch(/^[A-Za-z0-9_-]{21}[AQgw]$/);
+    expect(frame?.updateId).toBe("AAAAAAAAAAAAAAAAAAAAAA");
     expect(store.tables.nodeAgentUpdate[0]).toMatchObject({
       id: frame?.updateId,
       phase: "REQUESTED",
