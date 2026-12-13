@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import wireFixtures from "./fixtures/capabilities-v3-wire.json";
 import {
   openAiCapabilitiesFromCoarse,
   parseOpenAiCompatibleCapabilities,
@@ -162,12 +161,6 @@ describe("surface capability resolution", () => {
       ).toBe("unavailable");
   });
 
-  it("accepts and rejects the shared v3 wire fixtures", () => {
-    for (const fixture of wireFixtures.valid)
-      expect(parseOpenAiCompatibleCapabilities(fixture)).not.toBeNull();
-    for (const fixture of wireFixtures.invalid)
-      expect(parseOpenAiCompatibleCapabilities(fixture)).toBeNull();
-  });
   it("retains v1/v2 readers and accepts the provider-independent v3 inventory", () => {
     expect(
       parseOpenAiCompatibleCapabilities({ version: 1, protocol: "openai-compatible" }),
@@ -386,11 +379,26 @@ describe("surface capability resolution", () => {
   });
 
   it("resolves every Responses operation's selection, method, path, and retry safety", () => {
-    const fixture = structuredClone(wireFixtures.valid[1]);
-    if (fixture?.version !== 3 || fixture.protocol !== "openai-compatible") {
-      throw new Error("expected the OpenAI Responses v3 routing fixture");
-    }
-    const capabilities = parseOpenAiCompatibleCapabilities(fixture);
+    const capabilities = parseOpenAiCompatibleCapabilities({
+      version: 3,
+      protocol: "openai-compatible",
+      surfaces: {
+        openaiResponses: {
+          source: "declared",
+          confidence: "exact",
+          supported: true,
+          responsesLifecycle: {
+            statefulFollowUps: true,
+            retrieve: true,
+            delete: true,
+            cancel: true,
+            listInputItems: true,
+            countTokens: true,
+            compact: true,
+          },
+        },
+      },
+    });
     const cases = [
       ["create", "POST", "/v1/responses", "pre_commit_only"],
       ["statefulFollowUps", "POST", "/v1/responses", "never"],

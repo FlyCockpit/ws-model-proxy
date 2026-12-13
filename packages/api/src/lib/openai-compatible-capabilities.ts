@@ -1,8 +1,4 @@
-/**
- * Shared OpenAI-compatible capability metadata schema and transformer modality
- * resolution. Used by model-api runtime and pool management so validation paths
- * cannot drift.
- */
+/** Shared capability inventory schema for local models and providers. */
 import { z } from "zod";
 import { embeddingContractSchema } from "./embedding-contract";
 import { reasoningConfigSchema, validateSurfaceReasoningConfig } from "./reasoning-contract";
@@ -17,7 +13,7 @@ const samplingExtensionSchema = z
   })
   .strict();
 
-export const transcriptionCapabilitiesSchema = z
+const transcriptionCapabilitiesSchema = z
   .object({
     supported: booleanSupportSchema,
     streaming: booleanSupportSchema,
@@ -385,61 +381,17 @@ export function normalizeTranscriptionCapabilities(
   return value ?? undefined;
 }
 
-/**
- * Whether capabilities advertise live transcription: `audio.transcriptions.realtime`
- * with `supported: true` (never translations). A hint for lists; sessions open
- * only on recipe-managed, healthy members.
- */
-export function realtimeTranscriptionAdvertised(
-  capabilities: OpenAiCompatibleCapabilities | null | undefined,
-): boolean {
-  const transcriptions = capabilities?.audio?.transcriptions;
-  return (
-    typeof transcriptions === "object" &&
-    transcriptions !== null &&
-    transcriptions.realtime?.supported === true
-  );
-}
-
 export function audioOperationSupported(
   value: boolean | TranscriptionCapabilities | null | undefined,
 ): boolean | undefined {
   return typeof value === "boolean" ? value : value?.supported;
 }
 
-export type TransformerModalities = {
-  images: boolean;
-  audio: boolean;
-  video: boolean;
-};
-
 export function parseOpenAiCompatibleCapabilities(
   value: unknown,
 ): OpenAiCompatibleCapabilities | null {
   const parsed = openAiCompatibleCapabilitiesSchema.safeParse(value);
   return parsed.success ? parsed.data : null;
-}
-
-/**
- * Resolve effective capability metadata the same way model-api does:
- * OVERRIDE with parseable model metadata wins; if override mode is set but
- * metadata is missing/malformed, fall back to endpoint defaults. INHERIT uses
- * endpoint metadata only.
- */
-export function resolveEffectiveCapabilityMetadata({
-  capabilityOverrideMode,
-  capabilityOverrideMetadata,
-  endpointCapabilityMetadata,
-}: {
-  capabilityOverrideMode: string;
-  capabilityOverrideMetadata: unknown | null | undefined;
-  endpointCapabilityMetadata: unknown | null | undefined;
-}): OpenAiCompatibleCapabilities | null {
-  if (capabilityOverrideMode === "OVERRIDE") {
-    const modelMetadata = parseOpenAiCompatibleCapabilities(capabilityOverrideMetadata);
-    if (modelMetadata) return modelMetadata;
-  }
-  return parseOpenAiCompatibleCapabilities(endpointCapabilityMetadata);
 }
 
 export function openAiCapabilitiesFromCoarse(
@@ -480,54 +432,6 @@ export function openAiCapabilitiesFromCoarse(
   };
 }
 
-/** Derive the legacy routing index without losing the richer v2 metadata. */
-export function coarseCapabilitiesFromOpenAi(
-  capabilities: OpenAiCompatibleCapabilities,
-): Array<
-  | "TEXT_GENERATION"
-  | "VISION_INPUT"
-  | "AUDIO_INPUT"
-  | "AUDIO_OUTPUT"
-  | "VIDEO_INPUT"
-  | "EMBEDDING"
-  | "RESPONSES_API"
-> {
-  const coarse: ReturnType<typeof coarseCapabilitiesFromOpenAi> = [];
-  if (capabilities.version === 4) {
-    const surfaces = capabilities.surfaces;
-    if (
-      surfaces.openaiChatCompletions?.operations.includes("create") ||
-      surfaces.openaiResponses?.operations.includes("create") ||
-      surfaces.anthropicMessages?.operations.includes("create")
-    )
-      coarse.push("TEXT_GENERATION");
-    if (surfaces.openaiChatCompletions?.inputImages) coarse.push("VISION_INPUT");
-    if (surfaces.openaiChatCompletions?.inputAudio) coarse.push("AUDIO_INPUT");
-    if (surfaces.openaiChatCompletions?.inputVideo) coarse.push("VIDEO_INPUT");
-    if (surfaces.openaiChatCompletions?.outputAudio) coarse.push("AUDIO_OUTPUT");
-    if (surfaces.openaiResponses?.operations.includes("create")) coarse.push("RESPONSES_API");
-    return coarse;
-  }
-  if (
-    capabilities.chatCompletions?.supported === true ||
-    capabilities.responses?.supported === true
-  )
-    coarse.push("TEXT_GENERATION");
-  if (capabilities.chatCompletions?.vision === true) coarse.push("VISION_INPUT");
-  if (capabilities.chatCompletions?.audio === true) coarse.push("AUDIO_INPUT");
-  if (capabilities.chatCompletions?.video === true) coarse.push("VIDEO_INPUT");
-  if (
-    audioOperationSupported(capabilities.audio?.transcriptions) === true ||
-    audioOperationSupported(capabilities.audio?.translations) === true
-  ) {
-    if (!coarse.includes("AUDIO_INPUT")) coarse.push("AUDIO_INPUT");
-  }
-  if (capabilities.audio?.speech === true) coarse.push("AUDIO_OUTPUT");
-  if (capabilities.embeddings?.supported === true) coarse.push("EMBEDDING");
-  if (capabilities.responses?.supported === true) coarse.push("RESPONSES_API");
-  return coarse;
-}
-
 export function supportsChatCompletions({
   capabilities,
   coarse,
@@ -541,66 +445,4 @@ export function supportsChatCompletions({
     return capabilities.chatCompletions?.supported === true;
   }
   return Array.isArray(coarse) && coarse.includes("TEXT_GENERATION");
-}
-
-export function transformerSupportedModalities(
-  capabilities: OpenAiCompatibleCapabilities | null | undefined,
-): TransformerModalities {
-  if (capabilities?.version === 4) {
-    const surface = capabilities.surfaces.openaiChatCompletions;
-    if (!surface?.operations.includes("create"))
-      return { images: false, audio: false, video: false };
-    return {
-      images: surface.inputImages === true,
-      audio: surface.inputAudio === true,
-      video: surface.inputVideo === true,
-    };
-  }
-  const chat = capabilities?.chatCompletions;
-  if (chat?.supported !== true) {
-    return { images: false, audio: false, video: false };
-  }
-  return {
-    images: chat.vision === true,
-    video: chat.video === true,
-    audio: chat.audio === true,
-  };
-}
-
-export function effectiveTransformModalities({
-  pool,
-  transformerCaps,
-}: {
-  pool: TransformerModalities;
-  transformerCaps: TransformerModalities;
-}): TransformerModalities {
-  return {
-    images: pool.images && transformerCaps.images,
-    audio: pool.audio && transformerCaps.audio,
-    video: pool.video && transformerCaps.video,
-  };
-}
-
-export function transformerModalityMismatchErrors({
-  pool,
-  transformerCaps,
-}: {
-  pool: TransformerModalities;
-  transformerCaps: TransformerModalities;
-}): string[] {
-  const errors: string[] = [];
-  if (pool.images && !transformerCaps.images) {
-    errors.push("Transformer model does not support image/vision input.");
-  }
-  if (pool.audio && !transformerCaps.audio) {
-    errors.push("Transformer model does not support audio input.");
-  }
-  if (pool.video && !transformerCaps.video) {
-    errors.push("Transformer model does not support video input.");
-  }
-  return errors;
-}
-
-export function anyTransformModalityEnabled(m: TransformerModalities): boolean {
-  return m.images || m.audio || m.video;
 }

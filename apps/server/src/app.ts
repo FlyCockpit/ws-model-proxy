@@ -18,7 +18,6 @@ import { onNodeEvent } from "@ws-model-proxy/api/lib/node-events";
 import { appRouter } from "@ws-model-proxy/api/routers/index";
 import type { Session } from "@ws-model-proxy/auth";
 import { auth as defaultAuth } from "@ws-model-proxy/auth";
-import { armAuthDbShutdownFence } from "@ws-model-proxy/auth/auth-db-shutdown-fence";
 import { isForceTwoFactorRequired } from "@ws-model-proxy/auth/force-two-factor-policy";
 import { onMachineCredentialsRevoked } from "@ws-model-proxy/auth/machine-credential-listeners";
 import { onMcpGrantRevoked } from "@ws-model-proxy/auth/mcp-grant";
@@ -39,6 +38,7 @@ import { onUserBanned } from "@ws-model-proxy/auth/user-ban-listeners";
 import { onUserDeleted, onUserDeletionMarked } from "@ws-model-proxy/auth/user-deletion-listeners";
 import { THEME_INIT_SCRIPT } from "@ws-model-proxy/config/theme-init";
 import prismaDefault from "@ws-model-proxy/db";
+import { armDbShutdownFence } from "@ws-model-proxy/db/shutdown-fence";
 import { env as defaultEnv } from "@ws-model-proxy/env/server";
 import { Hono, type Context as HonoContext } from "hono";
 import { bodyLimit } from "hono/body-limit";
@@ -711,28 +711,11 @@ export async function createApp(options: CreateAppOptions = {}) {
   // new admissions get 503. The gate's closed flag also arms the transport
   // FACTORY FENCE (mcp/handler.ts) so no admitted request can create a
   // server, register tools, or touch the DB after shutdown began. The
-  // gate's onClosed hook arms the AUTH DB-SEAM FENCE (F8 pass 5,
-  // @ws-model-proxy/auth/auth-db-shutdown-fence): the installed
-  // requireMcpAuth continuation chain drops the abort signal, so its stray
-  // continuations (DPoP replay reservations through the auth instance's
-  // internal adapter) would otherwise START database operations after gate
-  // drain and the Prisma disconnect — from close() onward every NEW
-  // better-auth adapter DB operation rejects immediately (transparent
-  // while the gate is open; normal /api/auth traffic is gone by then —
-  // HTTP drain and connection termination run first).
-  // The gate's onClosed hook arms the DB-SEAM FENCE (Part G pass 2, G1:
-  // @ws-model-proxy/db/shutdown-fence — the ONE shared Prisma client
-  // packages/db exports is wrapped there at construction, so the fence
-  // covers BOTH better-auth's adapter operations AND the direct procedure
-  // and diagnostic calls the MCP tool dispatch makes; the Part F
-  // armAuthDbShutdownFence import is a thin delegation to that single
-  // arming seam): the installed requireMcpAuth continuation chain drops
-  // the abort signal, and a tool continuation parked on an in-flight
-  // procedure await can resume after the permit released — from close()
-  // onward every NEW database operation through the shared client rejects
-  // immediately (transparent while the gate is open; normal traffic is
-  // gone by then — HTTP drain and connection termination run first).
-  const mcpAdmissionGate = createMcpAdmissionGate({ onClosed: armAuthDbShutdownFence });
+  // The gate's onClosed hook also arms the shared Prisma client's shutdown fence.
+  // This covers Better Auth's adapter and direct tool queries. A requireMcpAuth
+  // continuation that drops the abort signal or a tool that resumes after its
+  // permit was released cannot start a new database operation during shutdown.
+  const mcpAdmissionGate = createMcpAdmissionGate({ onClosed: armDbShutdownFence });
   const mcpHandler = createMcpTransport({ isShuttingDown: () => mcpAdmissionGate.closed });
   app.use(MCP_ENDPOINT_PATH, createMcpFeatureGate({ enabled: env.WMP_MCP_ENABLED }));
   app.use(MCP_ENDPOINT_PATH, mcpMethodGate);

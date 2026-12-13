@@ -108,9 +108,6 @@
     "./lib/model-connection-type": {
       "default": "./src/lib/model-connection-type.ts"
     },
-    "./lib/caller-external-wait": {
-      "default": "./src/lib/caller-external-wait.ts"
-    },
     "./lib/media-attachment-limits": {
       "default": "./src/lib/media-attachment-limits.ts"
     },
@@ -126,17 +123,8 @@
     "./lib/embedding-contract": {
       "default": "./src/lib/embedding-contract.ts"
     },
-    "./lib/pool-model-capabilities": {
-      "default": "./src/lib/pool-model-capabilities.ts"
-    },
-    "./lib/pool-recommended-surface": {
-      "default": "./src/lib/pool-recommended-surface.ts"
-    },
     "./lib/provider-type": {
       "default": "./src/lib/provider-type.ts"
-    },
-    "./lib/effective-provider-egress": {
-      "default": "./src/lib/effective-provider-egress.ts"
     },
     "./lib/serializable-transaction": {
       "default": "./src/lib/serializable-transaction.ts"

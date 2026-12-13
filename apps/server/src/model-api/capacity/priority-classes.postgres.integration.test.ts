@@ -197,7 +197,9 @@ integration("PostgreSQL priority classes and kept slots (0.4.0 graph)", () => {
       await expect(admission.acquire(attempt(fixture, 0, "a2"))).resolves.toMatchObject({
         state: "WAITING",
       });
-      await admission.cancelAttempt(`a2-${fixture.suffix}`);
+      await expect(
+        admission.terminalizeAttempt(`a2-${fixture.suffix}`, "CANCELLED"),
+      ).resolves.toMatchObject({ state: "CANCELLED" });
 
       // With the borrow switch on, A borrows B's idle kept slot.
       await db.poolRouting.update({ where: { poolId: a.pool.id }, data: { borrowKept: true } });

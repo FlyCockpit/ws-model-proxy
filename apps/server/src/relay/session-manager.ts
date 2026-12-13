@@ -42,11 +42,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { evaluateEngineLoad } from "@ws-model-proxy/api/lib/engine-load";
 import { aggregateInstanceLoad, type InstanceLiveLoad } from "@ws-model-proxy/api/lib/live-load";
-import {
-  ENDPOINT_LOAD_STALE_AFTER_MS,
-  type NodeMetricsSample,
-  parseNodeMetricsSample,
-} from "@ws-model-proxy/api/lib/metric-routing";
+import { ENDPOINT_LOAD_STALE_AFTER_MS } from "@ws-model-proxy/api/lib/metric-routing";
 import { publishNodeEvent } from "@ws-model-proxy/api/lib/node-events";
 import {
   disconnectNodeAtGeneration,
@@ -110,11 +106,10 @@ import {
 } from "./operator-step.js";
 import {
   binaryFrameTarget,
+  decodeRelayControlFrame,
   describeRelayControlParseError,
   encodeRelayBinaryFrame,
   encodeRelayServerControlMessage,
-  helloNeedsUpgrade,
-  isCurrentProtocolHello,
   parseRelayBinaryFrame,
   parseRelayClientControlFrame,
   protocolErrorMessage,
@@ -126,7 +121,6 @@ import {
   type RelayFailure,
   type RelayProtocolErrorCode,
   type RelayResponseBodyMetadata,
-  refusedRelayProtocolReason,
   rejectedHelloFacts,
   type ServerBinaryMetadata,
   type TerminalSealedMetadata,
@@ -196,6 +190,7 @@ import {
 } from "./update-channel/access.js";
 import { currentRelayProtocolVersion } from "./update-channel/current-protocol.js";
 import {
+  controlEnvelope,
   encodeUpdateOnlyFrame,
   helloAccess,
   parseUpdateOnlyFrame,
@@ -636,7 +631,6 @@ type SessionState = {
   nodeInfoAcceptedAtMs: number | null;
   nodeMetrics: {
     frame: Omit<NodeMetricsFrame, "type">;
-    sample: NodeMetricsSample | null;
     receivedAt: Date;
   } | null;
   nodeMetricsAcceptedAtMs: number | null;
@@ -1573,42 +1567,30 @@ export class RelaySessionManager {
   async handleTextFrame(socket: RelaySocket, frame: string, now = new Date()) {
     const session = this.sessionsBySocket.get(socket);
     if (!session) return;
-    // Refuse a different protocol before applying the strict current hello schema.
-    const subprotocolRefusal =
-      preRegistration(session.phase) && helloAccess(frame) !== null && socket.protocol !== undefined
-        ? helloSubprotocolRefusal(rejectedHelloFacts(frame).protocolVersion, socket.protocol)
-        : null;
-    if (preRegistration(session.phase) && (helloNeedsUpgrade(frame) || subprotocolRefusal)) {
-      const rejected = rejectedHelloFacts(frame);
-      const code =
-        subprotocolRefusal ??
-        (refusedRelayProtocolReason(rejected.protocolVersion) === "cli_too_new"
-          ? "upgrade_server"
-          : "upgrade_cli");
-      console.error("[relay] refused a hello this server does not speak", { ...rejected, code });
-      closeWithProtocolError(
-        session,
-        code,
-        code === "upgrade_server"
-          ? "This wsmp uses a newer relay protocol. Upgrade the WS Model Proxy server."
-          : RELAY_UPGRADE_REQUIRED_MESSAGE,
-      );
-      await recordRejectedNodeHello(session.identity, rejected, now).catch((error: unknown) => {
-        console.error("[relay] recording a refused hello failed", errorName(error));
-      });
-      await this.removeSession(socket, now);
-      return;
-    }
-    let message: SessionNodeFrame;
+    const registering = preRegistration(session.phase);
+    const updateOnly = liveNode(session.phase)?.relayAccess === "update_only";
+    let access: ReturnType<typeof helloAccess> = null;
+    let rejected: ReturnType<typeof rejectedHelloFacts> | undefined;
+    let refusal: "upgrade_cli" | "upgrade_server" | null = null;
+    let message: SessionNodeFrame | null = null;
     try {
-      const updateOnly =
-        liveNode(session.phase)?.relayAccess === "update_only" ||
-        (preRegistration(session.phase) && helloAccess(frame) === "update_only");
-      const parsed = updateOnly
-        ? parseUpdateOnlyFrame(frame, preRegistration(session.phase))
-        : parseRelayClientControlFrame(frame);
-      if (!parsed) return;
-      message = parsed;
+      const envelope = updateOnly ? controlEnvelope(frame) : decodeRelayControlFrame(frame);
+      access = registering ? helloAccess(envelope) : null;
+      // Refuse a different protocol before applying the strict current hello schema.
+      if (access !== null) {
+        rejected = rejectedHelloFacts(envelope);
+        refusal =
+          (socket.protocol === undefined
+            ? null
+            : helloSubprotocolRefusal(rejected.protocolVersion, socket.protocol)) ??
+          (access === "upgrade_cli" || access === "upgrade_server" ? access : null);
+      }
+      if (!refusal) {
+        message =
+          updateOnly || access === "update_only"
+            ? parseUpdateOnlyFrame(envelope, registering)
+            : parseRelayClientControlFrame(envelope);
+      }
     } catch (error) {
       if (this.isolateMalformedInteractiveFrame(session, frame)) return;
       const description = describeRelayControlParseError(error);
@@ -1620,9 +1602,9 @@ export class RelaySessionManager {
         console.error("[relay] control frame schema rejected", description.issues);
         // An older wsmp build of this protocol: tell it to upgrade (it prints the message and
         // stops) and show the node as needing an upgrade, instead of an opaque "malformed".
-        if (preRegistration(session.phase) && isCurrentProtocolHello(frame)) {
+        if (access === "full" && rejected) {
           closeWithProtocolError(session, "upgrade_cli", RELAY_CLI_BUILD_UPGRADE_REQUIRED_MESSAGE);
-          await recordRejectedNodeHello(session.identity, rejectedHelloFacts(frame), now).catch(
+          await recordRejectedNodeHello(session.identity, rejected, now).catch(
             (recordError: unknown) => {
               console.error("[relay] recording a refused hello failed", errorName(recordError));
             },
@@ -1637,6 +1619,26 @@ export class RelaySessionManager {
       await this.removeSession(socket, now);
       return;
     }
+
+    if (refusal && rejected) {
+      console.error("[relay] refused a hello this server does not speak", {
+        ...rejected,
+        code: refusal,
+      });
+      closeWithProtocolError(
+        session,
+        refusal,
+        refusal === "upgrade_server"
+          ? "This wsmp uses a newer relay protocol. Upgrade the WS Model Proxy server."
+          : RELAY_UPGRADE_REQUIRED_MESSAGE,
+      );
+      await recordRejectedNodeHello(session.identity, rejected, now).catch((error: unknown) => {
+        console.error("[relay] recording a refused hello failed", errorName(error));
+      });
+      await this.removeSession(socket, now);
+      return;
+    }
+    if (!message) return;
 
     if (message.type === "hello") {
       await this.handleHello(session, message, now);
@@ -3224,15 +3226,7 @@ export class RelaySessionManager {
     }
     session.nodeMetricsAcceptedAtMs = nowMs;
     const { type: _type, ...frame } = message;
-    const {
-      ts: _ts,
-      custom: _custom,
-      metricCommands: _metricCommands,
-      abandonedRecovery: _abandonedRecovery,
-      ...legacy
-    } = frame;
-    const sample = parseNodeMetricsSample(legacy);
-    session.nodeMetrics = { frame, sample, receivedAt: now };
+    session.nodeMetrics = { frame, receivedAt: now };
     const maxOf = (values: Array<number | null | undefined>) =>
       values.reduce<number | null>(
         (max, value) => (value == null ? max : max == null ? value : Math.max(max, value)),
@@ -3284,13 +3278,17 @@ export class RelaySessionManager {
     // A closed session publishes no more verdicts.
     const state = liveNode(session.phase)?.routingEvaluation;
     if (!state) return;
-    this.routingEvaluator.schedule(state, () => ({
-      nodeMetrics:
-        session.nodeMetrics?.sample != null
-          ? { sample: session.nodeMetrics.sample, receivedAt: session.nodeMetrics.receivedAt }
+    this.routingEvaluator.schedule(state, () => {
+      const metrics = session.nodeMetrics;
+      // Routing uses built-in telemetry. Node metric command output is display-only.
+      const { cpu, memory, disks, gpus } = metrics?.frame ?? {};
+      return {
+        nodeMetrics: metrics
+          ? { sample: { cpu, memory, disks, gpus }, receivedAt: metrics.receivedAt }
           : null,
-      runtimeLoad: [...session.runtimeLoad.values()],
-    }));
+        runtimeLoad: [...session.runtimeLoad.values()],
+      };
+    });
   }
 
   /** A pool's metric routing rules were replaced: clear its stored verdicts. */

@@ -8,9 +8,8 @@
  * logged goes through {@link redactFrameForLog} (a `secret.set` value never reaches a log).
  */
 import { z } from "zod";
-import { compareProtocolVersions, selectRelaySubprotocol } from "./update-channel/access.js";
+import { selectRelaySubprotocol } from "./update-channel/access.js";
 import { currentRelayProtocolVersion } from "./update-channel/current-protocol.js";
-import { helloAccess } from "./update-channel/session-codec.js";
 
 export { type OpenAiCompatibleCapabilities } from "@ws-model-proxy/api/lib/openai-compatible-capabilities";
 
@@ -144,46 +143,16 @@ export function encodeRelayServerControlMessage(frame: ServerToNodeControlFrame)
   return encoded;
 }
 
-/** Parse one node control frame (size cap, JSON, strict 4.0 schema). */
-export function parseRelayClientControlFrame(frame: string): NodeToServerControlFrame {
+/** Decode bounded control JSON before inspecting or validating any of its fields. */
+export function decodeRelayControlFrame(frame: string): unknown {
   if (utf8Length(frame) > RELAY_JSON_CONTROL_MAX_BYTES) {
     throw new RelayProtocolError(OVERSIZE_MESSAGE);
   }
-  const parsed: unknown = JSON.parse(frame);
-  return nodeToServerControlFrameSchema.parse(parsed);
+  return JSON.parse(frame) as unknown;
 }
 
-/**
- * A hello with a different protocol is checked before the strict schema, so the node receives
- * a coded `protocol.error` instead of an opaque malformed-message error.
- */
-export function helloNeedsUpgrade(frame: string): boolean {
-  if (utf8Length(frame) > RELAY_JSON_CONTROL_MAX_BYTES) return false;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(frame);
-  } catch {
-    return false;
-  }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
-  const record = parsed as Record<string, unknown>;
-  return (
-    record.type === "hello" && ["upgrade_cli", "upgrade_server"].includes(helloAccess(frame) ?? "")
-  );
-}
-
-/** A `hello` frame that claims this server's relay protocol (whether or not it parses). */
-export function isCurrentProtocolHello(frame: string): boolean {
-  if (utf8Length(frame) > RELAY_JSON_CONTROL_MAX_BYTES) return false;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(frame);
-  } catch {
-    return false;
-  }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
-  const record = parsed as Record<string, unknown>;
-  return record.type === "hello" && record.protocolVersion === currentRelayProtocolVersion();
+export function parseRelayClientControlFrame(envelope: unknown): NodeToServerControlFrame {
+  return nodeToServerControlFrameSchema.parse(envelope);
 }
 
 /** `major.minor`, the only shape stored for a refused hello. */
@@ -200,20 +169,13 @@ function versionField(value: unknown, pattern: RegExp): string | null {
  * The protocol and wsmp versions a refused hello claimed. Values without a short version
  * shape are dropped.
  */
-export function rejectedHelloFacts(frame: string): {
+export function rejectedHelloFacts(envelope: unknown): {
   protocolVersion: string | null;
   cliVersion: string | null;
 } {
-  const none = { protocolVersion: null, cliVersion: null };
-  if (utf8Length(frame) > RELAY_JSON_CONTROL_MAX_BYTES) return none;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(frame);
-  } catch {
-    return none;
-  }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return none;
-  const record = parsed as Record<string, unknown>;
+  if (!envelope || typeof envelope !== "object" || Array.isArray(envelope))
+    return { protocolVersion: null, cliVersion: null };
+  const record = envelope as Record<string, unknown>;
   const holder = record.node;
   return {
     protocolVersion: versionField(record.protocolVersion, REJECTED_PROTOCOL_PATTERN),
@@ -222,15 +184,6 @@ export function rejectedHelloFacts(frame: string): {
         ? versionField((holder as Record<string, unknown>).version, REJECTED_CLI_VERSION_PATTERN)
         : null,
   };
-}
-
-/** Whether a protocol claimed by a refused hello is newer than this server speaks. */
-export function refusedRelayProtocolReason(
-  protocolVersion: string | null | undefined,
-): "cli_too_old" | "cli_too_new" {
-  return (compareProtocolVersions(protocolVersion, currentRelayProtocolVersion()) ?? -1) > 0
-    ? "cli_too_new"
-    : "cli_too_old";
 }
 
 const RELAY_CONTROL_PARSE_ISSUE_LIMIT = 20;

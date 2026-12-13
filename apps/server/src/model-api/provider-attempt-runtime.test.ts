@@ -49,7 +49,12 @@ describe("provider attempt failure policy", () => {
     );
 
     await expect(
-      heartbeatProviderAttempt({ attemptId: "attempt", fencingToken: 7n, extensionMs: 900_000 }),
+      heartbeatProviderAttempt({
+        attemptId: "attempt",
+        fencingToken: 7n,
+        extensionMs: 900_000,
+        isHalfOpen: true,
+      }),
     ).resolves.toBe(true);
     expect(tx.providerAccount.updateMany).toHaveBeenCalledWith({
       where: {
@@ -102,7 +107,12 @@ describe("provider attempt failure policy", () => {
     );
 
     await expect(
-      heartbeatProviderAttempt({ attemptId: "orphan", fencingToken: 7n, extensionMs: 900_000 }),
+      heartbeatProviderAttempt({
+        attemptId: "orphan",
+        fencingToken: 7n,
+        extensionMs: 900_000,
+        isHalfOpen: true,
+      }),
     ).resolves.toBe(false);
     expect(tx.attempt.updateMany).not.toHaveBeenCalled();
     expect(tx.providerAccount.updateMany).not.toHaveBeenCalled();
@@ -131,15 +141,29 @@ describe("provider attempt failure policy", () => {
   it("persists provider-directed cooldowns for a terminal rate-limit response", async () => {
     const now = new Date("2026-08-25T00:00:00.000Z");
     const tx = {
-      $queryRaw: vi.fn().mockResolvedValue([]),
+      $queryRaw: vi
+        .fn()
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([{ id: "durable-attempt" }])
+        .mockResolvedValueOnce([{ eligible: true }]),
       providerModel: {
-        findUniqueOrThrow: vi.fn().mockResolvedValue({ healthFailureCount: 0 }),
+        findUniqueOrThrow: vi.fn().mockResolvedValue({
+          healthFailureCount: 0,
+          healthHalfOpenAttemptId: null,
+          healthHalfOpenFencingToken: null,
+          healthFencingWatermark: 4n,
+        }),
         update: vi.fn().mockResolvedValue({}),
       },
       providerAccount: {
-        findUniqueOrThrow: vi
-          .fn()
-          .mockResolvedValue({ healthFailureCount: 0, healthNextRetryAt: null }),
+        findUniqueOrThrow: vi.fn().mockResolvedValue({
+          healthFailureCount: 0,
+          healthNextRetryAt: null,
+          healthHalfOpenAttemptId: null,
+          healthHalfOpenFencingToken: null,
+          healthFencingWatermark: 4n,
+        }),
         update: vi.fn().mockResolvedValue({}),
       },
     };
@@ -152,7 +176,8 @@ describe("provider attempt failure policy", () => {
       providerAccountId: "account",
       providerModelId: "model",
       success: false,
-      failureClass: "RATE_LIMIT",
+      attemptId: "rate-limited",
+      fencingToken: 5n,
       retryAfterMs: 45_000,
       now,
     });
@@ -182,7 +207,12 @@ describe("provider attempt failure policy", () => {
       healthFencingWatermark: 8n,
     };
     const tx = {
-      $queryRaw: vi.fn().mockResolvedValue([]),
+      $queryRaw: vi
+        .fn()
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([{ id: "durable-attempt" }])
+        .mockResolvedValueOnce([{ eligible: true }]),
       providerAccount: {
         findUniqueOrThrow: vi.fn().mockResolvedValue(completedSuccessor),
         update: vi.fn(),
@@ -205,6 +235,7 @@ describe("provider attempt failure policy", () => {
       success: false,
     });
 
+    expect(tx.providerAccount.findUniqueOrThrow).toHaveBeenCalled();
     expect(tx.providerAccount.update).not.toHaveBeenCalled();
     expect(tx.providerModel.update).not.toHaveBeenCalled();
   });
@@ -613,7 +644,7 @@ describe("provider attempt failure policy", () => {
         attemptId: "ready-attempt",
         fencingToken: 5n,
         extensionMs: 900_000,
-        ownsHalfOpenTrial: false,
+        isHalfOpen: false,
       }),
     ).resolves.toBe(true);
     expect(tx.attempt.updateMany).toHaveBeenCalledTimes(1);
@@ -655,7 +686,7 @@ describe("provider attempt failure policy", () => {
         attemptId: "trial-attempt",
         fencingToken: 7n,
         extensionMs: 900_000,
-        ownsHalfOpenTrial: true,
+        isHalfOpen: true,
       }),
     ).resolves.toBe(false);
     expect(tx.attempt.updateMany).not.toHaveBeenCalled();

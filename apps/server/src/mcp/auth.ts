@@ -260,7 +260,7 @@ export interface McpVerifiedRequest {
  *    body reads (the installed verifier/transport chain drops the signal —
  *    body reads are not cancellable through it). The FACTORY FENCE
  *    (mcp/handler.ts) is the enforcement that no post-abort server is
- *    created; the DB-SEAM FENCE (@ws-model-proxy/auth/auth-db-shutdown-fence,
+ *    created; the DB-SEAM FENCE (@ws-model-proxy/db/shutdown-fence,
  *    armed by the admission gate's onClosed) is the enforcement that no
  *    post-close database operation starts.
  * 5. FRAMING-SAFE EARLY EXITS (F10 pass 5): every handler-built early-exit

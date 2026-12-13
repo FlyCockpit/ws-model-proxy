@@ -1311,30 +1311,4 @@ mod tests {
             assert!(serde_json::from_value::<OpenAiCompatibleCapabilities>(invalid).is_err());
         }
     }
-
-    #[test]
-    fn matches_shared_v3_wire_fixtures() {
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../../packages/api/src/lib/fixtures/capabilities-v3-wire.json"
-        ))
-        .expect("shared capability fixture");
-        for valid in fixture["valid"].as_array().expect("valid fixtures") {
-            let parsed = serde_json::from_value::<OpenAiCompatibleCapabilities>(valid.clone())
-                .expect("valid TS/Rust fixture");
-            let serialized = serde_json::to_value(&parsed).expect("serialize valid fixture");
-            assert_eq!(serialized, *valid, "Rust wire output stays sparse");
-            assert!(
-                !serialized.to_string().contains(":null"),
-                "Rust capability profiles must omit absent optional fields"
-            );
-            let round_trip: OpenAiCompatibleCapabilities =
-                serde_json::from_value(serialized).expect("round-trip serialized profile");
-            assert_eq!(round_trip, parsed);
-        }
-        for invalid in fixture["invalid"].as_array().expect("invalid fixtures") {
-            assert!(
-                serde_json::from_value::<OpenAiCompatibleCapabilities>(invalid.clone()).is_err()
-            );
-        }
-    }
 }

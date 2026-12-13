@@ -3,9 +3,7 @@ import {
   normalizeTranscriptionCapabilities,
   openAiCapabilitiesFromCoarse,
   parseOpenAiCompatibleCapabilities,
-  resolveEffectiveCapabilityMetadata,
   supportsChatCompletions,
-  transformerSupportedModalities,
 } from "./openai-compatible-capabilities";
 import { realtimeMaxItemSeconds } from "./transcription-profile";
 
@@ -13,12 +11,6 @@ const endpointCaps = {
   version: 1 as const,
   protocol: "openai-compatible" as const,
   chatCompletions: { supported: true, streaming: true, vision: true },
-};
-
-const overrideVisionFalse = {
-  version: 1 as const,
-  protocol: "openai-compatible" as const,
-  chatCompletions: { supported: true, streaming: true, vision: false },
 };
 
 describe("strict capabilities", () => {
@@ -37,45 +29,6 @@ describe("strict capabilities", () => {
         surfaces: { openaiCompletions: { supported: true } },
       }),
     ).toBeNull();
-  });
-});
-
-describe("resolveEffectiveCapabilityMetadata", () => {
-  it("uses parseable OVERRIDE metadata when present", () => {
-    const caps = resolveEffectiveCapabilityMetadata({
-      capabilityOverrideMode: "OVERRIDE",
-      capabilityOverrideMetadata: overrideVisionFalse,
-      endpointCapabilityMetadata: endpointCaps,
-    });
-    expect(transformerSupportedModalities(caps).images).toBe(false);
-  });
-
-  it("falls back to endpoint defaults when OVERRIDE metadata is malformed", () => {
-    const caps = resolveEffectiveCapabilityMetadata({
-      capabilityOverrideMode: "OVERRIDE",
-      capabilityOverrideMetadata: { not: "valid", chatCompletions: { vision: true } },
-      endpointCapabilityMetadata: endpointCaps,
-    });
-    expect(caps).toEqual(endpointCaps);
-    expect(transformerSupportedModalities(caps).images).toBe(true);
-  });
-
-  it("falls back to endpoint defaults when OVERRIDE metadata is null", () => {
-    const caps = resolveEffectiveCapabilityMetadata({
-      capabilityOverrideMode: "OVERRIDE",
-      capabilityOverrideMetadata: null,
-      endpointCapabilityMetadata: endpointCaps,
-    });
-    expect(transformerSupportedModalities(caps).images).toBe(true);
-  });
-
-  it("inherits endpoint metadata when not OVERRIDE", () => {
-    const caps = resolveEffectiveCapabilityMetadata({
-      capabilityOverrideMode: "INHERIT_ENDPOINT_DEFAULTS",
-      capabilityOverrideMetadata: overrideVisionFalse,
-      endpointCapabilityMetadata: endpointCaps,
-    });
-    expect(transformerSupportedModalities(caps).images).toBe(true);
   });
 });
 
@@ -126,11 +79,6 @@ describe("capability inventory v4", () => {
     const parsed = parseOpenAiCompatibleCapabilities(v4);
     expect(parsed?.version).toBe(4);
     expect(supportsChatCompletions({ capabilities: parsed })).toBe(true);
-    expect(transformerSupportedModalities(parsed)).toEqual({
-      images: true,
-      audio: false,
-      video: false,
-    });
     expect(parseOpenAiCompatibleCapabilities(endpointCaps)?.version).toBe(1);
   });
 

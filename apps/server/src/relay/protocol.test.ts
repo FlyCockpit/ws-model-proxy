@@ -4,11 +4,11 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   binaryFrameTarget,
+  decodeRelayControlFrame,
   describeRelayControlParseError,
   encodeRelayBinaryFrame,
   encodeRelayServerControlMessage,
   frameForLog,
-  helloNeedsUpgrade,
   parseRelayBinaryFrame,
   parseRelayClientControlFrame,
   parseRelaySubprotocolHeader,
@@ -16,12 +16,11 @@ import {
   RELAY_PROTOCOL_VERSION,
   RELAY_SUBPROTOCOL,
   RelayProtocolError,
-  refusedRelayProtocolReason,
   rejectedHelloFacts,
   type ServerBinaryMetadata,
   type ServerToNodeControlFrame,
 } from "./protocol.js";
-import { encodeUpdateOnlyFrame } from "./update-channel/session-codec.js";
+import { encodeUpdateOnlyFrame, helloAccess } from "./update-channel/session-codec.js";
 
 const FIXTURES = fileURLToPath(new URL("../../../cli/tests/fixtures/relay-4.0/", import.meta.url));
 
@@ -62,7 +61,10 @@ describe("relay 4.0 codec", () => {
 
   it("parses every node → server fixture unchanged", () => {
     for (const [name, frame] of load("frames/node-to-server")) {
-      expect(parseRelayClientControlFrame(JSON.stringify(frame)), name).toEqual(frame);
+      expect(
+        parseRelayClientControlFrame(decodeRelayControlFrame(JSON.stringify(frame))),
+        name,
+      ).toEqual(frame);
     }
   });
 
@@ -77,7 +79,7 @@ describe("relay 4.0 codec", () => {
     for (const [name, frame] of load("invalid/node-to-server")) {
       let thrown: unknown;
       try {
-        parseRelayClientControlFrame(JSON.stringify(frame));
+        parseRelayClientControlFrame(decodeRelayControlFrame(JSON.stringify(frame)));
       } catch (error) {
         thrown = error;
       }
@@ -114,7 +116,7 @@ describe("relay 4.0 codec", () => {
     });
     let thrown: unknown;
     try {
-      parseRelayClientControlFrame(oversize);
+      decodeRelayControlFrame(oversize);
     } catch (error) {
       thrown = error;
     }
@@ -123,25 +125,19 @@ describe("relay 4.0 codec", () => {
   });
 
   it("tells a different-protocol hello apart and keeps only version-shaped facts", () => {
-    const old = JSON.stringify({
+    const newer = {
       type: "hello",
       id: "h1",
       protocolVersion: "5.0",
       node: { slug: "box", version: "2.0.0" },
-    });
-    expect(helloNeedsUpgrade(old)).toBe(true);
-    expect(rejectedHelloFacts(old)).toEqual({ protocolVersion: "5.0", cliVersion: "2.0.0" });
-    const [, hello] = load("frames/node-to-server").find(([name]) => name === "hello.json") ?? [];
-    expect(helloNeedsUpgrade(JSON.stringify(hello))).toBe(false);
+    };
+    expect(rejectedHelloFacts(newer)).toEqual({ protocolVersion: "5.0", cliVersion: "2.0.0" });
     expect(
-      rejectedHelloFacts(
-        JSON.stringify({ type: "hello", protocolVersion: "evil text", node: { version: "x y" } }),
-      ),
+      rejectedHelloFacts({ type: "hello", protocolVersion: "evil text", node: { version: "x y" } }),
     ).toEqual({ protocolVersion: null, cliVersion: null });
-    expect(refusedRelayProtocolReason("2.9")).toBe("cli_too_old");
-    expect(refusedRelayProtocolReason("3.1")).toBe("cli_too_old");
-    expect(refusedRelayProtocolReason("5.0")).toBe("cli_too_new");
-    expect(refusedRelayProtocolReason(null)).toBe("cli_too_old");
+    expect(helloAccess(newer)).toBe("upgrade_server");
+    for (const protocolVersion of ["2.9", "3.1", null])
+      expect(helloAccess({ ...newer, protocolVersion })).toBe("upgrade_cli");
   });
 
   it("redacts secret values for logs", () => {

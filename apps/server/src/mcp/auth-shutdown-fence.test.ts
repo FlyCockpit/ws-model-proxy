@@ -42,10 +42,6 @@ vi.mock("@ws-model-proxy/db", async () => {
   return { default: mockDeep() };
 });
 
-import {
-  armAuthDbShutdownFence,
-  disarmAuthDbShutdownFence,
-} from "@ws-model-proxy/auth/auth-db-shutdown-fence";
 import prismaDefault from "@ws-model-proxy/db";
 import {
   armDbShutdownFence,
@@ -200,9 +196,7 @@ afterEach(() => {
   errorSpy.mockRestore();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
-  // The PART F compatibility surface (packages/auth delegation) drives the
-  // same seam — using it here pins that the delegation still disarms.
-  disarmAuthDbShutdownFence();
+  disarmDbShutdownFence();
 });
 
 describe("F8 pass 5 — DB-seam fence + shadow-awaited release (real requireMcpAuth)", () => {
@@ -232,9 +226,8 @@ describe("F8 pass 5 — DB-seam fence + shadow-awaited release (real requireMcpA
     const fetchMock = vi.fn(async () => jwksPending);
     vi.stubGlobal("fetch", fetchMock);
     const events: string[] = [];
-    // The PART F compatibility arm (packages/auth delegation → the ONE
-    // db-seam fence state): production app.ts wiring, exercised here.
-    const gate = createMcpAdmissionGate({ onClosed: armAuthDbShutdownFence });
+    // Exercise the same DB shutdown fence that app.ts arms when admissions close.
+    const gate = createMcpAdmissionGate({ onClosed: armDbShutdownFence });
     const { request } = mountHandler(buildFencedAuthInstance(), gate, {
       abortShadowAwaitMs: 60_000,
     });

@@ -19,10 +19,6 @@ import { startCacheAffinityCleanup } from "./model-api/cache-affinity-runtime.js
 import { startRequestProfileProbes } from "./model-api/compat/probe.js";
 import { closeDiagnosticsCapacityRuntime } from "./model-api/diagnostics.js";
 import { stopKvEvictionFeedback } from "./model-api/kv-eviction-feedback.js";
-import {
-  providerAttemptExpiryEnabled,
-  startProviderAttemptExpiry,
-} from "./model-api/provider-attempt-lifecycle.js";
 import { startProviderBudgetRepair } from "./model-api/provider-budget-runtime.js";
 import { checkDashboardSession } from "./model-api/realtime/dashboard-session.js";
 import { flushRealtimeMetering } from "./model-api/realtime/metering.js";
@@ -190,11 +186,6 @@ const stopRelayTelemetryRecovery = startRelayTelemetryRecovery();
 // head node, loopback only); see model-api/compat/probe.ts.
 const stopRequestProfileProbes = startRequestProfileProbes(relaySessionManager);
 const stopProviderBudgetRepair = startProviderBudgetRepair();
-const stopProviderAttemptExpiry = providerAttemptExpiryEnabled(
-  env.WMP_PUBLIC_PROVIDER_EGRESS_ENABLED,
-)
-  ? startProviderAttemptExpiry()
-  : undefined;
 // OAuth/MCP retention cleanup (Phase 8) — same periodic lifecycle as the
 // jobs above; null when WMP_MCP_ENABLED is off (rollback stops token-data
 // deletion). In-flight runs abort cleanly between batches via the shared DB
@@ -259,7 +250,6 @@ installServerShutdown({
     stopRelayTelemetryRecovery,
     stopRequestProfileProbes,
     stopProviderBudgetRepair,
-    stopProviderAttemptExpiry,
     stopOauthCleanup,
     stopSessionCleanup,
     stopNeedsYouMail,

@@ -1649,16 +1649,6 @@ export class PostgresCapacityAdmissionStore implements CapacityAdmissionStore {
     return cancelled.result;
   }
 
-  /** @deprecated Prefer terminalizeAttempt so an admission race cannot be hidden. */
-  async cancelAttempt(attemptId: string): Promise<boolean> {
-    return (await this.terminalizeAttempt(attemptId, "CANCELLED")).state === "CANCELLED";
-  }
-
-  /** @deprecated Prefer terminalizeAttempt so an admission race cannot be hidden. */
-  async expireAttempt(attemptId: string): Promise<boolean> {
-    return (await this.terminalizeAttempt(attemptId, "EXPIRED")).state === "EXPIRED";
-  }
-
   async reclaimExpired(_now: Date, limit: number): Promise<number> {
     const clockRows = await this.db.$queryRaw<
       Array<{ now: Date }>

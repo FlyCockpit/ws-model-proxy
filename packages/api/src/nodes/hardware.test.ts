@@ -356,16 +356,13 @@ describe("physical RAM versus accelerator-addressable memory", () => {
     expect(hardwareOf({ memoryTotalMiB: 0, unifiedMemoryMiB: 63324 }).memoryGb.value).toBe(0);
   });
 
-  it("keeps browser/agent declarations above node config and both above detection", () => {
+  it("keeps browser/agent declarations above detection", () => {
     const info = {
       nodeKind: "unified",
       memoryTotalMiB: 126136,
       unifiedMemoryMiB: 63324,
       acceleratorMemoryMiB: 63324,
-      declared: { memoryGb: 110, acceleratorMemoryGb: 55 },
     };
-    expect(hardwareOf(info).memoryGb).toEqual({ value: 110, source: "node" });
-    expect(hardwareOf(info).acceleratorMemoryGb).toEqual({ value: 55, source: "node" });
     const hardware = hardwareOf(info, { memoryGb: 120, acceleratorMemoryGb: 60 });
     expect(hardware.memoryGb).toEqual({ value: 120, source: "browser" });
     expect(hardware.acceleratorMemoryGb).toEqual({ value: 60, source: "browser" });
@@ -416,8 +413,6 @@ describe("detected APU host RAM budget", () => {
   });
   it("does not infer carve-outs for declared totals, legacy totals or other GPU vendors", () => {
     expect(ramOnlyMemoryBudgetGb(hardwareOf(info, { memoryGb: 120 }), info)).toBeNull();
-    const declared = { ...info, declared: { memoryGb: 120 } };
-    expect(ramOnlyMemoryBudgetGb(hardwareOf(declared), declared)).toBeNull();
     const legacy = { nodeKind: "unified", unifiedMemoryMiB: 114113, gpus: info.gpus };
     expect(ramOnlyMemoryBudgetGb(hardwareOf(legacy), legacy)).toBeNull();
     for (const vendor of ["apple", "nvidia"]) {

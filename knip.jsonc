@@ -19,9 +19,6 @@
     "apps/server/src/model-api/protocols/streams.ts": ["exports"],
     "apps/server/src/model-api/transcription-request.ts": ["exports"],
     "apps/web/src/lib/nav-items.ts": ["exports"],
-    // resolveRouteSession is @deprecated (prefer resolveRouteSessionFromAuth);
-    // kept only for the projection-assertion tests documented on it.
-    "apps/web/src/server/auth-session.ts": ["exports"],
     // Type-level contract assertion: McpContext must satisfy the production
     // oRPC Context. No value-space consumer by design; the constraint is
     // checked at declaration time.

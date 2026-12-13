@@ -332,8 +332,7 @@ export const auth = betterAuth({
   // better-auth's adapter operations AND the direct procedure/diagnostic
   // calls every other consumer of the ONE shared client makes. Once the
   // MCP shutdown gate closes (apps/server/src/app.ts wires the gate's
-  // onClosed into armAuthDbShutdownFence — a thin delegation to
-  // armDbShutdownFence), any NEW database operation initiated by any
+  // onClosed into armDbShutdownFence), any NEW database operation initiated by any
   // continuation of this auth instance (including the un-cancellable
   // requireMcpAuth verifier continuations doing DPoP replay
   // reservations) rejects immediately. See

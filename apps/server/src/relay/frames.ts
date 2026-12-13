@@ -32,7 +32,6 @@ import {
   NODE_COMMAND_TAIL_MAX_BYTES,
   NODE_SECRET_VALUE_MAX_BYTES,
   nodeCommandRanWithSchema,
-  nodeDeclaredHardwareSchema,
   nodeFabricSetsSchema,
   nodeFeaturesSchema,
   nodeMetricCommandsSchema,
@@ -382,8 +381,6 @@ export const nodeInfoFrameSchema = z
       ])
       .optional(),
     version: z.string().trim().min(1).max(80).optional(),
-    /** The node-side hardware declaration (config.json `hardware`), incl. reserved memory. */
-    declared: nodeDeclaredHardwareSchema.optional(),
   })
   .strict();
 

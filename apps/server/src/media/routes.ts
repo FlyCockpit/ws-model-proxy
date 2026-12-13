@@ -12,7 +12,7 @@ import { forcedTwoFactorResponse } from "../force-2fa-gate.js";
 import { deleteAllMedia, getMediaStats } from "./admin.js";
 import { sweepExpiredMedia } from "./cleanup.js";
 import { getMediaConfig, MEDIA_NOT_CONFIGURED_MESSAGE, type MediaConfig } from "./config.js";
-import { deleteExpiredMedia } from "./deletion.js";
+import { claimAndDeleteExpiredMedia } from "./lifecycle.js";
 import { MediaQuotaExceededError, uploadMedia } from "./service.js";
 import { buildSignedMediaUrl, verifyMediaSignature } from "./signing.js";
 import { MediaTypeNotAllowedError } from "./sniff.js";
@@ -254,7 +254,7 @@ export function createMediaGetHandler(deps: MediaHandlerDeps = {}) {
     // Lazy expiry: an expired asset is deleted on access, then 404s.
     const expiryCheckTime = new Date(now());
     if (asset.expiresAt <= expiryCheckTime) {
-      await deleteExpiredMedia({
+      await claimAndDeleteExpiredMedia({
         id,
         now: expiryCheckTime,
         prisma,

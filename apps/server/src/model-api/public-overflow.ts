@@ -2868,16 +2868,15 @@ async function recordProviderHealth(
   target: PublicProviderTarget,
   userId: string,
   success: boolean,
-  response?: { status: number; retryAfter?: string | string[] },
-  owner?: { attemptId: string; fencingToken: bigint },
+  retryAfter: string | string[] | undefined,
+  owner: { attemptId: string; fencingToken: bigint },
 ): Promise<void> {
   await recordProviderOutcome({
     userId,
     providerAccountId: target.providerAccountId,
     providerModelId: target.providerModelId,
     success,
-    failureClass: success ? undefined : classifyProviderFailure(response?.status),
-    retryAfterMs: success ? undefined : parseRetryAfter(response?.retryAfter),
+    retryAfterMs: success ? undefined : parseRetryAfter(retryAfter),
     ...owner,
   }).catch(() => undefined);
 }
@@ -3578,7 +3577,7 @@ export async function dispatchPublicOverflow(
         attemptId,
         fencingToken,
         extensionMs: 15 * 60_000,
-        ownsHalfOpenTrial: healthClaim === "HALF_OPEN",
+        isHalfOpen: healthClaim === "HALF_OPEN",
       })
         .then((alive) => {
           if (!alive) loseOwnership(new Error("provider attempt lease expired"));
@@ -3841,7 +3840,6 @@ export async function dispatchPublicOverflow(
             providerAccountId: target.providerAccountId,
             providerModelId: target.providerModelId,
             success: false,
-            failureClass: classifyProviderFailure(status),
             retryAfterMs: parseRetryAfter(response.headers["retry-after"]),
             attemptId,
             fencingToken,
@@ -4009,7 +4007,7 @@ export async function dispatchPublicOverflow(
               target,
               request.userId,
               ok && healthOutcome === "SUCCESS",
-              { status, retryAfter: response.headers["retry-after"] },
+              response.headers["retry-after"],
               { attemptId, fencingToken },
             ).catch(() => undefined);
           }
@@ -4444,7 +4442,6 @@ export async function dispatchPublicOverflow(
           providerAccountId: target.providerAccountId,
           providerModelId: target.providerModelId,
           success: false,
-          failureClass: "TRANSPORT",
           attemptId,
           fencingToken,
         }).catch(() => undefined);

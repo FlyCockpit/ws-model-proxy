@@ -84,10 +84,10 @@ export interface McpAdmissionGate {
 export interface CreateMcpAdmissionGateOptions {
   /**
    * Invoked exactly once, synchronously, when close() flips the gate
-   * closed. Production (app.ts) passes `armAuthDbShutdownFence` so that no
+   * closed. Production (app.ts) passes `armDbShutdownFence` so that no
    * better-auth adapter DB operation can START after shutdown began (the
    * un-cancellable requireMcpAuth verifier continuations are fenced at the
-   * Prisma seam — see @ws-model-proxy/auth/auth-db-shutdown-fence).
+   * Prisma seam — see @ws-model-proxy/db/shutdown-fence).
    */
   onClosed?: () => void;
 }

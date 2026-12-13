@@ -31,7 +31,7 @@ Three rules never bend:
 | `pnpm db:check-migrations --base <git-ref>` | Runs the CI migration checks locally ([schema-changes-recipe.md § What CI checks](./schema-changes-recipe.md#what-ci-checks)). Needs `CHECK_DATABASE_URL` pointing at a disposable Postgres superuser URL. |
 | `pnpm db:release-squash <last-tag> <release-name>` | In the version-bump PR: squashes every migration added since `<last-tag>` into one release folder ([§ Releases](#releases)). Writes files only. |
 | `pnpm db:check-release <last-tag>` | The release PR's checks (Guards A and B) against `<last-tag>`. Needs `CHECK_DATABASE_URL`. |
-| `pnpm db:test-unit` | Unit tests of the runner, generator, analyzer and baseline (no database). |
+| `pnpm db:test-unit` | Unit tests of the runner, generator and analyzer (no database). |
 | `pnpm db:test-migrations` | End-to-end test of the migration tooling and the runner against a throwaway `postgres:17` Docker container named `<prefix>-<hex>` (prefix `-- --container-prefix <name>`, else `TEST_CONTAINER_PREFIX`, else `wmp-test-migrations`), or `-- --server-url <superuser url>`. It works in a temporary repo copy that adds a test-only `project` model; nothing in this checkout is written. |
 | `pnpm db:studio` / `pnpm db:generate` / `pnpm db:validate` | Browse, regenerate the client, validate the schema (`db:validate` also checks the hardening and the entrypoint, see [§ The hardening](#the-hardening)). |
 

@@ -48,7 +48,7 @@ export async function heartbeatProviderAttempt(input: {
    * When `false`, the attempt was admitted while the target was healthy: renew its attempt lease
    * without failing if a sibling attempt later starts a half-open trial.
    */
-  ownsHalfOpenTrial?: boolean;
+  isHalfOpen: boolean;
 }): Promise<boolean> {
   return prisma.$transaction(async (tx) => {
     // One attempt pipeline (lane B4): a cloud attempt is an `attempt` row of kind CLOUD.
@@ -57,7 +57,7 @@ export async function heartbeatProviderAttempt(input: {
       select: { userId: true, providerAccountId: true, providerModelId: true },
     });
     if (!row?.providerAccountId || !row.providerModelId) return false;
-    if (input.ownsHalfOpenTrial === false) {
+    if (!input.isHalfOpen) {
       const now = new Date();
       const updated = await tx.attempt.updateMany({
         where: {
@@ -96,13 +96,7 @@ export async function heartbeatProviderAttempt(input: {
     ]);
     const owns = (health: typeof accountHealth) =>
       providerTrialOwnedBy(health, input.attemptId, input.fencingToken);
-    const ownsHalfOpen = owns(accountHealth) && owns(modelHealth);
-    if (input.ownsHalfOpenTrial === true && !ownsHalfOpen) return false;
-    if (
-      !ownsHalfOpen &&
-      !(providerTrialUnclaimed(accountHealth) && providerTrialUnclaimed(modelHealth))
-    )
-      return false;
+    if (!owns(accountHealth) || !owns(modelHealth)) return false;
     // Evaluate expiry only after every contended ownership lock is held. A
     // timestamp captured before the wait could renew an already-expired lease.
     const now = new Date();
@@ -123,7 +117,6 @@ export async function heartbeatProviderAttempt(input: {
       healthHalfOpenAttemptId: input.attemptId,
       healthHalfOpenFencingToken: input.fencingToken,
     };
-    if (!ownsHalfOpen) return true;
     const [account, model] = await Promise.all([
       tx.providerAccount.updateMany({
         where: { id: attempt.providerAccountId, userId: attempt.userId, ...owner },
@@ -136,14 +129,6 @@ export async function heartbeatProviderAttempt(input: {
     ]);
     return account.count === 1 && model.count === 1;
   });
-}
-
-export async function expireProviderAttempts(_now = new Date()): Promise<number> {
-  // Provider-attempt state, its immutable ledger, and every reservation must
-  // transition in one transaction. repairExpiredProviderBudgets is the sole
-  // crash-recovery owner; a state-only expiry sweep can strand both finite
-  // reservations and the durable anchor created for unlimited policies.
-  return 0;
 }
 
 /** Atomically excludes cooldown targets and grants at most one half-open probe. */
@@ -230,13 +215,11 @@ export async function recordProviderOutcome(input: {
   providerAccountId: string;
   providerModelId: string;
   success: boolean;
-  failureClass?: ProviderFailureClass;
   retryAfterMs?: number;
-  attemptId?: string;
-  fencingToken?: bigint;
+  attemptId: string;
+  fencingToken: bigint;
   now?: Date;
 }): Promise<boolean> {
-  if ((input.attemptId === undefined) !== (input.fencingToken === undefined)) return false;
   const now = input.now ?? new Date();
   return prisma.$transaction(async (tx) => {
     // Health mutations use one global lock order: account, model, attempt.
@@ -245,9 +228,25 @@ export async function recordProviderOutcome(input: {
     // that gap and allow an orphan to overwrite a successor's health state.
     await tx.$queryRaw`SELECT id FROM provider_account WHERE id = ${input.providerAccountId} AND "userId" = ${input.userId} FOR UPDATE`;
     await tx.$queryRaw`SELECT id FROM provider_model WHERE id = ${input.providerModelId} AND "userId" = ${input.userId} FOR UPDATE`;
-    if (input.attemptId !== undefined && input.fencingToken !== undefined) {
-      const lockedAttempt = await tx.$queryRaw<Array<{ id: string }>>`
-        SELECT id
+    const lockedAttempt = await tx.$queryRaw<Array<{ id: string }>>`
+      SELECT id
+      FROM attempt
+      WHERE id = ${input.attemptId}
+        AND kind = 'CLOUD'::"AttemptKind"
+        AND "fencingToken" = ${input.fencingToken}
+        AND "userId" = ${input.userId}
+        AND "providerAccountId" = ${input.providerAccountId}
+        AND "providerModelId" = ${input.providerModelId}
+      FOR UPDATE
+    `;
+    if (lockedAttempt.length !== 1) return false;
+
+    // This must be a separate statement after FOR UPDATE. A transaction can
+    // wait for the row lock long enough for the attempt to expire, so an app
+    // timestamp captured before the wait is not authoritative.
+    const authoritative = await tx.$queryRaw<Array<{ eligible: boolean }>>`
+      SELECT EXISTS (
+        SELECT 1
         FROM attempt
         WHERE id = ${input.attemptId}
           AND kind = 'CLOUD'::"AttemptKind"
@@ -255,29 +254,11 @@ export async function recordProviderOutcome(input: {
           AND "userId" = ${input.userId}
           AND "providerAccountId" = ${input.providerAccountId}
           AND "providerModelId" = ${input.providerModelId}
-        FOR UPDATE
-      `;
-      if (lockedAttempt.length !== 1) return false;
-
-      // This must be a separate statement after FOR UPDATE. A transaction can
-      // wait for the row lock long enough for the attempt to expire, so an app
-      // timestamp captured before the wait is not authoritative.
-      const authoritative = await tx.$queryRaw<Array<{ eligible: boolean }>>`
-        SELECT EXISTS (
-          SELECT 1
-          FROM attempt
-          WHERE id = ${input.attemptId}
-            AND kind = 'CLOUD'::"AttemptKind"
-            AND "fencingToken" = ${input.fencingToken}
-            AND "userId" = ${input.userId}
-            AND "providerAccountId" = ${input.providerAccountId}
-            AND "providerModelId" = ${input.providerModelId}
-            AND state = 'ACTIVE'::"AttemptState"
-            AND "expiresAt" > clock_timestamp()
-        ) AS eligible
-      `;
-      if (authoritative.length !== 1 || !authoritative[0]?.eligible) return false;
-    }
+          AND state = 'ACTIVE'::"AttemptState"
+          AND "expiresAt" > clock_timestamp()
+      ) AS eligible
+    `;
+    if (authoritative.length !== 1 || !authoritative[0]?.eligible) return false;
     const [accountCurrent, current] = await Promise.all([
       tx.providerAccount.findUniqueOrThrow({
         where: { id: input.providerAccountId, userId: input.userId },
@@ -308,11 +289,9 @@ export async function recordProviderOutcome(input: {
         !providerTrialUnclaimed(health) &&
         !providerTrialOwnedBy(health, input.attemptId, input.fencingToken),
     );
-    const superseded =
-      input.fencingToken !== undefined &&
-      [accountCurrent, current].some(
-        (health) => input.fencingToken! < health.healthFencingWatermark,
-      );
+    const superseded = [accountCurrent, current].some(
+      (health) => input.fencingToken < health.healthFencingWatermark,
+    );
     if (ownedByAnother || superseded) return false;
     const failures = input.success ? 0 : current.healthFailureCount + 1;
     const modelHealth = input.success
@@ -329,9 +308,7 @@ export async function recordProviderOutcome(input: {
           healthHalfOpenAt: null,
           healthHalfOpenAttemptId: null,
           healthHalfOpenFencingToken: null,
-          ...(input.fencingToken !== undefined
-            ? { healthFencingWatermark: input.fencingToken }
-            : {}),
+          healthFencingWatermark: input.fencingToken,
         }
       : {
           health: modelHealth,
@@ -341,9 +318,7 @@ export async function recordProviderOutcome(input: {
           healthHalfOpenAt: null,
           healthHalfOpenAttemptId: null,
           healthHalfOpenFencingToken: null,
-          ...(input.fencingToken !== undefined
-            ? { healthFencingWatermark: input.fencingToken }
-            : {}),
+          healthFencingWatermark: input.fencingToken,
         };
     await tx.providerModel.update({
       where: { id: input.providerModelId, userId: input.userId },
@@ -361,9 +336,7 @@ export async function recordProviderOutcome(input: {
               healthHalfOpenAt: null,
               healthHalfOpenAttemptId: null,
               healthHalfOpenFencingToken: null,
-              ...(input.fencingToken !== undefined
-                ? { healthFencingWatermark: input.fencingToken }
-                : {}),
+              healthFencingWatermark: input.fencingToken,
             }
           : {
               healthFailureCount: { increment: 1 },
@@ -377,9 +350,7 @@ export async function recordProviderOutcome(input: {
               healthHalfOpenAt: null,
               healthHalfOpenAttemptId: null,
               healthHalfOpenFencingToken: null,
-              ...(input.fencingToken !== undefined
-                ? { healthFencingWatermark: input.fencingToken }
-                : {}),
+              healthFencingWatermark: input.fencingToken,
             }),
       },
     });

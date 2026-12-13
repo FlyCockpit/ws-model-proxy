@@ -378,15 +378,6 @@ const commands = {
           "BAD_REQUEST",
         );
       }
-      if (nodeReason === "bad_command" && (argv || input.shell)) {
-        // A node from before shells could be named cannot read the request at all.
-        throw refuseAbout(
-          "upgrade_wsmp",
-          node.id,
-          `Node ${node.slug} refused the command; if its wsmp predates argv commands and shell, upgrade it, or send plain text.`,
-          "CONFLICT",
-        );
-      }
       throw refuseAbout(
         "node_offline",
         node.id,

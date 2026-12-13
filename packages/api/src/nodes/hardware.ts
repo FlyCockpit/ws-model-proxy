@@ -1,21 +1,16 @@
 /**
- * Effective node hardware (spec §3.2): each field from the browser/agent declaration, else the
- * node's own declaration (`node.info.declared`; the 0.4.0 node never sends one), else
- * detection (`node.info`). Pure: the procedures pass the stored JSON columns.
+ * Effective node hardware uses browser/agent declarations first and fills in missing fields
+ * from detection (`node.info`). The procedures pass the stored JSON columns.
  */
 import { z } from "zod";
 import type { effectiveHardwareSchema } from "../contracts/nodes";
 import { overlapMemoryGb } from "../lib/claim-overlap";
 import { isFabricIp } from "../lib/ip-literal";
-import {
-  type DeclaredHardware,
-  declaredHardwareSchema,
-  nodeDeclaredHardwareSchema,
-} from "../lib/runtime-spec";
+import { type DeclaredHardware, declaredHardwareSchema } from "../lib/runtime-spec";
 
 type EffectiveHardware = z.infer<typeof effectiveHardwareSchema>;
 /** `browser`: a person declared it; `agent`: an agent did (node_update). */
-type Source = "browser" | "agent" | "node" | "detected";
+type Source = "browser" | "agent" | "detected";
 const GPU_VENDORS = ["nvidia", "amd", "intel", "apple", "other"] as const;
 type Vendor = (typeof GPU_VENDORS)[number];
 
@@ -52,7 +47,6 @@ const nodeInfoSchema = z.object({
       }),
     )
     .optional(),
-  declared: z.unknown().optional(),
 });
 export type NodeInfoView = z.infer<typeof nodeInfoSchema>;
 
@@ -80,14 +74,6 @@ export function parseDeclared(value: unknown): DeclaredHardware | null {
   return parsed.success ? parsed.data : null;
 }
 
-/** The node's own declaration (`node.info.declared`, may carry labels). */
-function parseNodeDeclared(value: unknown): DeclaredHardware | null {
-  const parsed = nodeDeclaredHardwareSchema.safeParse(value);
-  if (!parsed.success) return null;
-  const { labels: _labels, ...hardware } = parsed.data;
-  return hardware;
-}
-
 /** GiB with two decimals. */
 function gb(mib: number): number {
   return Math.round((mib / 1024) * 100) / 100;
@@ -100,11 +86,9 @@ function round(value: number): number {
 function pick<T>(
   declaredSource: "browser" | "agent",
   browser: T | undefined,
-  node: T | undefined,
   detected: T | undefined,
 ): { value: T | null; source: Source | null } {
   if (browser !== undefined) return { value: browser, source: declaredSource };
-  if (node !== undefined) return { value: node, source: "node" };
   if (detected !== undefined) return { value: detected, source: "detected" };
   return { value: null, source: null };
 }
@@ -270,7 +254,6 @@ export function effectiveHardware(input: HardwareInput): EffectiveHardware {
   const browser = parseDeclared(input.declaredResources) ?? {};
   const declaredSource = input.declaredBy === "AGENT" ? "agent" : "browser";
   const info = parseNodeInfo(input.nodeInfo);
-  const node = parseNodeDeclared(info?.declared) ?? {};
 
   // OS physical memory and the GPU-addressable pool are independent (AMD TTM, Apple wired limit).
   const detectedMemoryMiB = info?.memoryTotalMiB ?? info?.unifiedMemoryMiB;
@@ -282,29 +265,21 @@ export function effectiveHardware(input: HardwareInput): EffectiveHardware {
   const detectedAcceleratorMiB =
     info?.acceleratorMemoryMiB ?? (detectedVramMiB > 0 ? detectedVramMiB : undefined);
 
-  const kind = pick(declaredSource, browser.kind, node.kind, info?.nodeKind);
+  const kind = pick(declaredSource, browser.kind, info?.nodeKind);
   const memoryGb = pick(
     declaredSource,
     browser.memoryGb,
-    node.memoryGb,
     detectedMemoryMiB === undefined ? undefined : gb(detectedMemoryMiB),
   );
   const acceleratorMemoryGb = pick(
     declaredSource,
     browser.acceleratorMemoryGb,
-    node.acceleratorMemoryGb,
     detectedAcceleratorMiB === undefined ? undefined : gb(detectedAcceleratorMiB),
   );
-  const reservedMemoryGb = pick(
-    declaredSource,
-    browser.reservedMemoryGb,
-    node.reservedMemoryGb,
-    undefined,
-  );
+  const reservedMemoryGb = pick(declaredSource, browser.reservedMemoryGb, undefined);
 
   const gpus = new Map<string, EffectiveHardware["gpus"][number]>();
-  const reservedVram = (key: string) =>
-    browser.reservedVramGb?.[key] ?? node.reservedVramGb?.[key] ?? 0;
+  const reservedVram = (key: string) => browser.reservedVramGb?.[key] ?? 0;
   const addGpu = (
     gpu: { vendor: Vendor; index: number; name?: string | null; vramGb: number | null },
     source: Source,
@@ -328,7 +303,6 @@ export function effectiveHardware(input: HardwareInput): EffectiveHardware {
     vramGb: gpu.unified === true ? null : (gpu.vramGb ?? 0),
   });
   for (const gpu of browser.gpus ?? []) addGpu(declaredGpu(gpu), declaredSource);
-  for (const gpu of node.gpus ?? []) addGpu(declaredGpu(gpu), "node");
   // An integrated GPU (or one without VRAM of its own on a unified node: GB10 reports `[N/A]`)
   // shares system memory: no VRAM figure, placement counts it against node memory.
   for (const gpu of detectedGpus) {

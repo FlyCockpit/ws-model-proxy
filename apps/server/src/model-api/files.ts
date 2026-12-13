@@ -7,7 +7,7 @@ import {
 import defaultPrisma from "@ws-model-proxy/db";
 import type { Context } from "hono";
 import { getMediaConfig, type MediaConfig } from "../media/config.js";
-import { deleteExpiredMedia } from "../media/deletion.js";
+import { claimAndDeleteExpiredMedia } from "../media/lifecycle.js";
 import { MediaQuotaExceededError, uploadMedia } from "../media/service.js";
 import { buildSignedMediaUrl } from "../media/signing.js";
 import { MediaTypeNotAllowedError } from "../media/sniff.js";
@@ -307,7 +307,7 @@ export function createModelApiFileGetHandler(deps: ModelApiFilesDeps = {}) {
     // concurrent dedup renewal can never lose its backing bytes.
     const expiryCheckTime = new Date(nowMs);
     if (asset.expiresAt.getTime() <= nowMs) {
-      await deleteExpiredMedia({
+      await claimAndDeleteExpiredMedia({
         id,
         now: expiryCheckTime,
         prisma,

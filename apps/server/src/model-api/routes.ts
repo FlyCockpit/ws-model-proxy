@@ -76,7 +76,6 @@ import {
   countSerializedRequestContext,
   withCalibratedContextCount,
 } from "./capacity/context.js";
-import { contextCounterRegistry } from "./capacity/counter-registry.js";
 import {
   capacityLeaseLostSignal,
   precommitLeaseLost,
@@ -886,23 +885,9 @@ async function nativeContextCount({
   if (!operation.contextInput) return null;
   const capacity = selected.instance;
   const countStrategy = capacity.countStrategy;
-  const registeredCounter = contextCounterRegistry.resolve({
-    runtimeIdentityKey: capacity.runtimeIdentityKey,
-    runtimeModel: capacity.runtimeModel,
-    runtimeRevision: capacity.runtimeRevision,
-    tokenizer: capacity.tokenizer,
-    tokenizerVersion: capacity.tokenizerVersion,
-    template: capacity.template,
-    templateVersion: capacity.templateVersion,
-  });
   const countWithConfiguredCounter = async () => {
-    const useRegistry =
-      countStrategy === "TOKENIZER" ||
-      countStrategy === "TEMPLATE_AWARE" ||
-      countStrategy === "ENGINE_REPORTED";
     const raw = await countSerializedRequestContext({
       input: operation.contextInput,
-      counters: useRegistry && registeredCounter ? [registeredCounter] : [],
       useTokenEstimate: true,
       imageTokenAllowance: capacity.imageTokenAllowance,
       signal: request.signal,

@@ -222,79 +222,44 @@ export function parseStoredRemoteMetricSources(value: unknown): RemoteMetricSour
   return parsed.success ? parsed.data : [];
 }
 
-/**
- * The subset of a relay 2.7 `node.metrics` body this module reads. Parsed
- * leniently: the relay already validated it strictly, and a stored snapshot
- * from an older build must not break reads.
- */
-const optionalNumber = z.number().finite().nullable().optional();
-export const nodeMetricsSampleSchema = z.object({
-  ts: z.string().optional(),
-  cpu: z
-    .object({
-      usagePercent: optionalNumber,
-      load1: optionalNumber,
-      load5: optionalNumber,
-      load15: optionalNumber,
-    })
-    .partial()
-    .optional(),
-  memory: z
-    .object({
-      totalMiB: optionalNumber,
-      availableMiB: optionalNumber,
-      swapTotalMiB: optionalNumber,
-      swapFreeMiB: optionalNumber,
-    })
-    .partial()
-    .optional(),
-  disks: z
-    .array(z.object({ mount: z.string(), totalMiB: optionalNumber, freeMiB: optionalNumber }))
-    .optional(),
-  gpus: z
-    .array(
-      z.object({
-        index: z.number().int(),
-        vramUsedMiB: optionalNumber,
-        vramTotalMiB: optionalNumber,
-        gttUsedMiB: optionalNumber,
-        utilizationPercent: optionalNumber,
-        temperatureC: optionalNumber,
-        powerW: optionalNumber,
-      }),
-    )
-    .optional(),
-  custom: z
-    .array(
-      z.object({
-        source: z.string(),
-        name: z.string(),
-        labels: z.record(z.string(), z.string()).optional(),
-        value: z.number(),
-        ts: z.string(),
-      }),
-    )
-    .optional(),
-  sources: z
-    .array(
-      z.object({
-        name: z.string(),
-        origin: z.enum(["local", "remote"]),
-        state: z.string(),
-        commandSha256: z.string().optional(),
-        error: z.string().optional(),
-        intervalSecs: z.number().int().optional(),
-      }),
-    )
-    .optional(),
-  abandonedRecovery: z.number().int().nonnegative().optional(),
-});
-export type NodeMetricsSample = z.infer<typeof nodeMetricsSampleSchema>;
-
-export function parseNodeMetricsSample(value: unknown): NodeMetricsSample | null {
-  const parsed = nodeMetricsSampleSchema.safeParse(value);
-  return parsed.success ? parsed.data : null;
-}
+/** Fields read when flattening a validated node metrics sample. */
+export type NodeMetricsSample = {
+  ts?: string;
+  cpu?: {
+    usagePercent?: number | null;
+    load1?: number | null;
+    load5?: number | null;
+    load15?: number | null;
+  };
+  memory?: {
+    totalMiB?: number | null;
+    availableMiB?: number | null;
+    swapFreeMiB?: number | null;
+  };
+  disks?: Array<{ mount: string; freeMiB?: number | null }>;
+  gpus?: Array<{
+    index: number;
+    vramUsedMiB?: number | null;
+    vramTotalMiB?: number | null;
+    gttUsedMiB?: number | null;
+    utilizationPercent?: number | null;
+    temperatureC?: number | null;
+    powerW?: number | null;
+  }>;
+  custom?: Array<{
+    source: string;
+    name: string;
+    labels?: Record<string, string>;
+    value: number;
+    ts: string;
+  }>;
+  sources?: Array<{
+    name: string;
+    origin: "local" | "remote";
+    state: string;
+    intervalSecs?: number;
+  }>;
+};
 
 /** One flattened, timestamped series a rule can reference. */
 export type MetricSeries = {

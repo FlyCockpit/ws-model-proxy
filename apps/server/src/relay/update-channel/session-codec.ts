@@ -50,8 +50,7 @@ export function controlEnvelope(frame: string): unknown {
   }
 }
 
-export function helloAccess(frame: string) {
-  const envelope = controlEnvelope(frame);
+export function helloAccess(envelope: unknown) {
   if (
     !envelope ||
     typeof envelope !== "object" ||
@@ -63,8 +62,10 @@ export function helloAccess(frame: string) {
 }
 
 /** Only the frozen inbound lane is parsed. Everything else is silently discarded. */
-export function parseUpdateOnlyFrame(frame: string, allowHello = false): SessionNodeFrame | null {
-  const envelope = controlEnvelope(frame);
+export function parseUpdateOnlyFrame(
+  envelope: unknown,
+  allowHello: boolean,
+): SessionNodeFrame | null {
   if (!envelope || typeof envelope !== "object" || !("type" in envelope)) return null;
   if (
     !["hello", "heartbeat", "node.state", "agent.update.progress"].includes(String(envelope.type))

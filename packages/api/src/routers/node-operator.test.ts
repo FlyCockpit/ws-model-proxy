@@ -441,7 +441,7 @@ describe("node commands", () => {
     expect(db.nodeCommand.create).not.toHaveBeenCalled();
   });
 
-  it("says which shell the node could not use, and when its wsmp is too old for one", async () => {
+  it("reports shell and command startup failures", async () => {
     db.node.findFirst.mockResolvedValue(fullNode as never);
     db.nodeCommand.create.mockResolvedValue(commandRow as never);
     db.nodeCommand.updateMany.mockResolvedValue({ count: 1 });
@@ -458,7 +458,7 @@ describe("node commands", () => {
     ).rejects.toMatchObject({ data: { reason: "shell_unavailable" } });
     await expect(
       client(FULL_AGENT, refusedWith("bad_command")).commands.run({ ...runInput, command: ["ls"] }),
-    ).rejects.toMatchObject({ data: { reason: "upgrade_wsmp" } });
+    ).rejects.toMatchObject({ data: { reason: "node_offline" } });
     await expect(
       client(FULL_AGENT, refusedWith("bad_command")).commands.run(runInput),
     ).rejects.toMatchObject({ data: { reason: "node_offline" } });
