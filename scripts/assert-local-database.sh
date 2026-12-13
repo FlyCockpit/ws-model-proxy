@@ -2,8 +2,6 @@
 # Positive allowlist for commands that can mutate a Postgres database.
 #
 # Usage:  bash scripts/assert-local-database.sh <COMMAND_NAME> [--shadow]
-#         bash scripts/assert-local-database.sh db:test-adopt-released
-#           validates local routing only; the test creates its own scratch DBs
 #         bash scripts/assert-local-database.sh --self-test
 #   COMMAND_NAME is one of
 #     db:seed | db:studio | db:migrate:apply          (escape hatch allowed)
@@ -122,20 +120,6 @@ parse_url() {
 expected_main() {
   node "$ROOT/scripts/db/lib/local-db-name.mjs" main --cwd "$ROOT"
 }
-
-# Integration harness: the URL names a disposable local server, not this
-# checkout's database. The harness creates its own guarded scratch databases.
-# No .env loading or escape hatch; reuse the exact routing-parameter allowlist.
-if [[ "$CMD" == db:test-adopt-released ]]; then
-  [[ -n "${DATABASE_URL:-}" ]] || { echo "FATAL: set CHECK_DATABASE_URL to a disposable local Postgres server." >&2; exit 1; }
-  parsed="$(parse_url "$DATABASE_URL")" || exit 1
-  host="$(printf '%s' "$parsed" | sed -n '1p')"
-  case "$DATABASE_URL" in postgres://*|postgresql://*) ;; *) echo "FATAL: a Postgres URL is required." >&2; exit 1 ;; esac
-  case "$host" in
-    localhost|127.0.0.1|::1) exit 0 ;;
-    *) echo "FATAL: db:test-adopt-released requires a disposable Postgres on localhost; no override." >&2; exit 1 ;;
-  esac
-fi
 
 # -- self-test ---------------------------------------------------------------
 # Wired into `pnpm verify` through the `policy:local-db-guard` script, so a

@@ -989,10 +989,12 @@ fn production_callers_negotiate_hybrid_and_classical_fallback_without_proxy() {
                     ..wsmp::node::config::EndpointConfig::default()
                 };
                 let report = wsmp::host::probe::probe_endpoint(&endpoint);
-                assert!(
-                    report.error.is_some(),
+                assert_eq!(
+                    report.status,
+                    wsmp::node::config::ProbeStatus::Offline,
                     "untrusted cert must make probe fail closed"
                 );
+                assert!(report.discovered_model_ids.is_empty());
                 let obs = handle
                     .join()
                     .expect("endpoint probe thread")

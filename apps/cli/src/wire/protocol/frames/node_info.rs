@@ -5,8 +5,6 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::wire::protocol::runtime_spec::DeclaredHardware;
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NodeOs {
@@ -148,10 +146,6 @@ pub struct NodeInfo {
     pub execution_mechanism: Option<ExecutionMechanism>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
-    /// A node-side hardware declaration. The 0.4.0 node never sends one:
-    /// hardware is declared on the server (web app or MCP), not on the node.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub declared: Option<DeclaredHardware>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

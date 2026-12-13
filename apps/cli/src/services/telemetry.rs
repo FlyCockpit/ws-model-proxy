@@ -929,7 +929,6 @@ fn collect_node_info(gpu: &mut GpuQuery) -> NodeInfo {
         interfaces: Some(interfaces),
         execution_mechanism: Some(execution_mechanism()),
         version: Some(env!("CARGO_PKG_VERSION").to_string()),
-        declared: None,
     }
 }
 
@@ -1795,7 +1794,6 @@ mod tests {
         detected.last_probe = Some(crate::node::config::ProbeSnapshot {
             status: crate::node::config::ProbeStatus::Online,
             models: Vec::new(),
-            suggested_capabilities: crate::node::config::OpenAiCompatibleCapabilities::default(),
             engine: Some(crate::node::engine_facts::DetectedEngine {
                 kind: Some(EngineKind::LlamaCpp),
                 ..crate::node::engine_facts::DetectedEngine::default()

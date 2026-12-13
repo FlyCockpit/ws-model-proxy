@@ -13,13 +13,17 @@ export function validateReleases(value) {
   assert.deepEqual(Object.keys(value), ["releases"]);
   assert(Array.isArray(value.releases) && value.releases.length > 0);
   const versions = new Set();
+  const counts = new Map();
   for (const release of value.releases) {
     assert.deepEqual(Object.keys(release).sort(), ["assets", "relayProtocol", "version"]);
     assert.match(release.version, /^\d+\.\d+\.\d+$/);
-    assert.match(release.relayProtocol, /^\d{1,4}\.\d{1,4}$/);
+    assert.match(release.relayProtocol, /^(?:0|[1-9]\d{0,3})\.(?:0|[1-9]\d{0,3})$/);
     assert(Number(release.relayProtocol.split(".")[0]) >= 4, "release predates update channel v1");
     assert(!versions.has(release.version), `duplicate release ${release.version}`);
     versions.add(release.version);
+    const count = (counts.get(release.relayProtocol) ?? 0) + 1;
+    assert(count <= 2, `Relay protocol ${release.relayProtocol} has more than two release pins.`);
+    counts.set(release.relayProtocol, count);
     assert(release.assets[TARGET], `${release.version}: missing ${TARGET}`);
     for (const [target, asset] of Object.entries(release.assets)) {
       assert.match(target, /^[a-zA-Z0-9_]+(?:-[a-zA-Z0-9_]+){2,3}$/);

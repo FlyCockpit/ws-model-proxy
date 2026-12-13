@@ -343,8 +343,6 @@ const GRAPH_WRITERS: Record<string, string> = {
   "packages/db/prisma/migrations/20261112000000_upgrade_to_1_0_0/migration.sql":
     "D: the 1.0 upgrade's backfills (bypass marker)",
   "packages/db/prisma/fixtures/0_init.sql": "D: migration test fixture rows (bypass marker)",
-  "packages/db/prisma/baselines/v0.4.3-fa1c7aad.sql":
-    "D: trigger bodies of the frozen 0.4.x build schema, created only in the adoption comparison's rolled-back scratch schema",
   "scripts/backup/test-backup-restore.mjs": "Test driver: synthetic rows in a disposable database",
 };
 

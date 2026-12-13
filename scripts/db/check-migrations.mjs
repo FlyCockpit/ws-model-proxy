@@ -66,7 +66,6 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { ONE_TIME_MIGRATIONS } from "./lib/baseline.mjs";
 import {
   applyAllContracts,
   describeEffects,
@@ -83,7 +82,11 @@ import {
 } from "./lib/diff-source.mjs";
 import { git, migrationFoldersAt } from "./lib/local.mjs";
 import { withDatabase } from "./lib/local-db-name.mjs";
-import { pgConnectionString, readMigrationsFolder } from "./lib/migration-state.mjs";
+import {
+  ONE_TIME_MIGRATIONS,
+  pgConnectionString,
+  readMigrationsFolder,
+} from "./lib/migration-state.mjs";
 import {
   FIXTURES_DIR,
   loadPg,
@@ -447,7 +450,7 @@ export function checkFolder(migration, { catalog, retired, sections = null }) {
   // 0_init (the released 0.4.3 schema) and the one-time 0.4.3 → 1.0 upgrade
   // carry the former schema-hardening.sql (triggers, functions, DROP … IF
   // EXISTS + re-create). They run once, on a new database or right after a
-  // 0.4.3 database is adopted (scripts/db/lib/baseline.mjs), so their in-place
+  // initial deployment has applied only 0_init, so their in-place
   // and unreadable statements are reported, not failed.
   const oneTime = ONE_TIME_MIGRATIONS.has(name);
   const oneTimeFindings = oneTime
@@ -1584,7 +1587,7 @@ export function render({ baseRef, added, checks, report }) {
       );
     if (result.oneTimeFindings)
       lines.push(
-        `- One-time migration (0.4.3 baseline / 1.0 upgrade, scripts/db/lib/baseline.mjs): ${result.oneTimeFindings} in-place or unanalyzed statement(s) reported, not failed; it runs only on a new database or right after a 0.4.3 database is adopted.`,
+        `- One-time migration (0.4.3 baseline / 1.0 upgrade, scripts/db/lib/migration-state.mjs): ${result.oneTimeFindings} in-place or unanalyzed statement(s) reported, not failed; it runs only during initial deployment.`,
       );
     lines.push(
       ONE_TIME_MIGRATIONS.has(result.name)

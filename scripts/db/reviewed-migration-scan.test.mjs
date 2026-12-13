@@ -23,5 +23,4 @@ test("CI exempts only reviewed migration.sql and contract.sql inside migration f
   ])
     assert.equal(exempt.test(`${file}:12:SQL`), false, file);
   assert.match(workflow, /run: pnpm db:check-migrations/);
-  assert.match(workflow, /run: pnpm db:test-adopt-released/);
 });

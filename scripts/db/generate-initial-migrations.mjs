@@ -1,14 +1,14 @@
 #!/usr/bin/env node
 /**
  * Regenerates 0_init, the baseline that replaces `prisma db push` +
- * schema-hardening.sql in 1.0 (see scripts/db/lib/baseline.mjs), and the
+ * schema-hardening.sql in 1.0, and the
  * hardening section of the 1.0 upgrade migration:
  *
  *   0_init/migration.sql
  *     Prisma's from-empty SQL for the schema of the released BASELINE_RELEASE
  *     (git tag), then that release's packages/db/prisma/schema-hardening.sql
  *     without its BEGIN/COMMIT. A released 0.4.3 database holds exactly this
- *     schema, which is what lets the runner adopt it automatically.
+ *     schema, which the v1.1.2 runner can adopt.
  *
  * It gets the standard transactional wrapper (scripts/db/lib/sql.mjs).
  *
@@ -18,7 +18,7 @@
  *     generated: it was Prisma's diff from the BASELINE_RELEASE schema, and
  *     the release cut folded the per-PR migrations after it into it verbatim
  *     and made its column adds IF NOT EXISTS for the 0.4.x build variant
- *     (BASELINE_VARIANTS); a fresh diff would lose both.
+ *     from before Prisma Migrate; a fresh diff would lose both.
  *
  *   node scripts/db/generate-initial-migrations.mjs
  *     write both
@@ -35,7 +35,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { hardeningSqlBody } from "../../packages/db/scripts/hardening-sql.mjs";
-import { BASELINE_MIGRATION, BASELINE_RELEASE, UPGRADE_MIGRATION } from "./lib/baseline.mjs";
+import { BASELINE_MIGRATION, UPGRADE_MIGRATION } from "./lib/migration-state.mjs";
+
+const BASELINE_RELEASE = "v0.4.3";
+
 import { MIGRATIONS_DIR, prisma, ROOT } from "./lib/prisma.mjs";
 import { wrapTransactional } from "./lib/sql.mjs";
 

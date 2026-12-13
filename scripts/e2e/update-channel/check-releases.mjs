@@ -34,10 +34,13 @@ export function checkPublishedReleases(tags, releases) {
     "No published stable tags >= v1.0.0 found. Check the canonical repository and retry.",
   );
   const pinned = new Set(releases.map((release) => release.version));
-  for (const version of stable) {
+  for (const version of pinned) {
+    assert(stable.includes(version), `Pinned CLI v${version} has no published stable tag.`);
+  }
+  for (const version of new Set([stable[0], stable.at(-1)])) {
     assert(
       pinned.has(version),
-      `Published release v${version} is missing from apps/cli/tests/compat/released-cli.json. Add its version, relayProtocol and verified archive checksums, then retry.`,
+      `Published release v${version} is missing from apps/cli/tests/compat/released-cli.json. Pin the first and latest release for each relay protocol with verified archive checksums.`,
     );
   }
   return stable;
@@ -52,7 +55,7 @@ export async function checkReleases({
 } = {}) {
   if (env.WSMP_COMPAT_SKIP_RELEASE_CHECK === "1") {
     stderr(
-      "WARNING: WSMP_COMPAT_SKIP_RELEASE_CHECK=1: SKIPPING published CLI release completeness. Use only for forks or offline work. This run does not prove release coverage.\n",
+      "WARNING: WSMP_COMPAT_SKIP_RELEASE_CHECK=1: SKIPPING published CLI pin checks. Use only for forks or offline work. This run does not prove release coverage.\n",
     );
     return;
   }
@@ -63,9 +66,10 @@ export async function checkReleases({
     encoding: "utf8",
     timeout: 30_000,
   });
-  const stable = checkPublishedReleases(tags, await load());
+  const releases = await load();
+  const stable = checkPublishedReleases(tags, releases);
   stdout(
-    `All ${stable.length} published stable releases >= v1.0.0 are in the compatibility list.\n`,
+    `Verified ${releases.length} published CLI pins, including v${stable[0]} and v${stable.at(-1)}.\n`,
   );
 }
 

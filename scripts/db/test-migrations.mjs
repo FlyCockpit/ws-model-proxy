@@ -8,8 +8,8 @@
  * are copied unchanged and are what the first steps apply. "An earlier
  * release" is the base commit's folders (asOfBase: 0_init, the one-time 1.0
  * upgrade, the fixture); only the 0_init.sql data fixture uses asOfInit.
- * wmp-specific behavior asserted here: the 0.4.3 adoption attempt (NOT
- * ADOPTED) for a database without history, the attempt-checksum gate on
+ * wmp-specific behavior asserted here: refusing a nonempty database without
+ * history, the attempt-checksum gate on
  * automatic recovery, and a scratch folder for the retired marker (no shipped
  * migration carries it). Every scenario that adds a folder removes it in
  * `finally`, so one failure cannot leak into later steps.
@@ -42,7 +42,7 @@
  *     (attempt checksum); a non-transactional failure is never auto-recovered
  *   - runtime: in-place breaking changes (and the retired marker) refused on a
  *     served database, nothing applied; a fresh database applies them;
- *     db-ahead refusal, a non-0.4.3 database without history NOT ADOPTED,
+ *     db-ahead refusal, a nonempty database without history refused untouched,
  *     wait mode
  *   - runtime: two concurrent leaders serialize on the runner lock (one
  *     deploy, both exit 0); a migration another session is still applying
@@ -956,32 +956,22 @@ async function main() {
       },
     );
 
-    await step(
-      "runtime: non-empty database without history and not the 0.4.3 schema is NOT ADOPTED, unchanged",
-      async () => {
-        const db = await freshDb("wmp_test_nohistory");
-        await query(db, 'CREATE TABLE "legacy" ("id" INTEGER)');
-        const r = await runtime(db);
-        assert.equal(r.code, 1, r.out);
-        // wmp first tries the 0.4.3 adoption (lib/baseline.mjs); a schema
-        // that is not exactly 0_init's is refused with the differences.
-        assert.match(r.out, /comparing its schema with 0_init/);
-        assert.match(
-          r.out,
-          /NOT ADOPTED: this database has tables but no migration history, and its schema is not the v0\.4\.3 schema \(0_init\)/,
-        );
-        assert.match(r.out, /relation legacy kind=r/);
-        assert.match(r.out, /so it was not adopted and nothing was changed/);
-        assert.match(r.out, /docs\/schema-migrations\.md § Upgrading a 0\.4\.x database/);
-        assert.doesNotMatch(r.out, /prisma migrate (deploy|resolve)/);
-        const after = await query(
-          db,
-          `SELECT to_regclass('public._prisma_migrations') AS history,
-                  (SELECT count(*)::int FROM pg_namespace WHERE nspname LIKE '\\_wmp\\_baseline\\_%') AS scratch`,
-        );
-        assert.deepEqual(after.rows, [{ history: null, scratch: 0 }], "nothing was changed");
-      },
-    );
+    await step("runtime: nonempty database without history is refused untouched", async () => {
+      const db = await freshDb("wmp_test_nohistory");
+      await query(db, 'CREATE TABLE "legacy" ("id" INTEGER)');
+      for (const mode of ["apply", "wait"]) {
+        const result = await runtime(db, { mode });
+        assert.equal(result.code, 1, result.out);
+        assert.match(result.out, /already has tables but no Prisma migration history/);
+        assert.match(result.out, /deploy v1\.1\.2 first/);
+        assert.doesNotMatch(result.out, /prisma migrate (deploy|resolve)/);
+      }
+      const after = await query(
+        db,
+        "SELECT to_regclass('public._prisma_migrations') AS history, to_regclass('public.legacy') AS original",
+      );
+      assert.deepEqual(after.rows, [{ history: null, original: "legacy" }]);
+    });
 
     await step("runtime: unreachable database fails; wait mode times out on pending", async () => {
       const r = await runtime("postgresql://postgres:postgres@127.0.0.1:1/none");

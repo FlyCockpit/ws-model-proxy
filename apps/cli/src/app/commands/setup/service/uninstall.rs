@@ -122,18 +122,14 @@ impl Manager for SystemManager {
         }
         #[cfg(windows)]
         {
-            let (names, account) = crate::host::service::task_scheduler::relay_task_names()?;
-            let done = crate::host::service::task_names::unregister(
+            let name = crate::host::service::task_scheduler::windows_task_name()?;
+            let removed = crate::host::service::task_names::unregister(
                 &crate::host::service::task_scheduler::SystemTasks,
-                &names,
-                &account,
+                &name,
                 || self.processes.verify(),
             )?;
             crate::host::service::task_scheduler::confirm_relay_stopped()?;
-            for note in done.notes() {
-                crate::app::output::diagnostic(note)?;
-            }
-            Ok(!done.removed.is_empty())
+            Ok(removed)
         }
     }
     fn remove_files(&mut self) -> Result<bool> {

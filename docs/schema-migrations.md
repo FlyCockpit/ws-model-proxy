@@ -68,8 +68,6 @@ The generated templates carry a version token (`v1`); CI regenerates each block 
 
 ## Released-image adoption test
 
-`CHECK_DATABASE_URL=<disposable localhost Postgres URL> pnpm db:test-adopt-released` runs the published `v0.4.3` image with `APPLY_SCHEMA=safe`, adopts and upgrades that schema with the runtime runner, and compares its catalog with a fresh migration. It also installs `pgcrypto`, `pg_trgm`, and `pg_stat_statements` in the released database to verify provider extensions do not block adoption. CI runs this in the `migrations` job. Docker must support `--network host`; the Postgres port must be reachable on localhost. The URL is used only to create two randomly named scratch databases; the harness removes them, its release container (`<prefix>-fx-release-<hex>`, the prefix from `TEST_CONTAINER_PREFIX` or `-- --container-prefix <name>`), and its temporary secrets file afterwards. Remote hosts and routing overrides in the URL are refused.
-
 Enum additions and their first use (including a column default) must be generated as two migrations: add the value first, then generate its use. PostgreSQL requires the addition to commit before use; the generator refuses a combined file.
 
 ## Test fixtures for migrations
@@ -99,7 +97,7 @@ The runner reads the database's migration history and decides one of these state
 | `pending` | The image has migrations the database lacks. | Refuses if one is unsafe for the running release (an in-place drop / rename / type change, unannotated SQL it cannot read) or reuses a name an earlier deletion removes, except on a brand-new database and for the one-time 1.0 upgrade ([§ Upgrading a 0.4.x database](#upgrading-a-04x-database)). Otherwise runs the pre-migration backup hook only with `BACKUP_ENABLED=true`, then `prisma migrate deploy`. | Waits. |
 | `db-ahead` | The database has applied migrations this image does not contain (a rollback or stale deploy). | Starts only if every newer migration is rollback-safe and none of their deletions has run; otherwise refuses. | Same rule. |
 | `failed` | A migration is recorded as failed. | Tries [automatic recovery](#automatic-recovery); otherwise refuses. | Waits while a runner works on it; otherwise refuses. |
-| `no-history-nonempty` | Tables but no `_prisma_migrations`. | Adopts a released 0.4.3 schema (or that of the 0.4.x build fa1c7aad), refuses anything else ([§ Upgrading a 0.4.x database](#upgrading-a-04x-database)). | Waits (the leader may be adopting it). |
+| `no-history-nonempty` | Tables but no `_prisma_migrations`. | Refuses. A 0.4.x deployment must upgrade through v1.1.2 first. | Refuses. |
 | `unreachable` | Cannot connect. | Refuses (the platform retries). | Keeps waiting until timeout. |
 
 Followers poll for at most 300 s (`WAIT_TIMEOUT_MS`), never run scheduled deletions, and refuse on timeout, `db-ahead`, or a `failed` migration nobody is working on.
@@ -229,29 +227,17 @@ It **refuses to start**, changing nothing, when a `replaced/` copy does not matc
 - **`0_init`** — exactly the released **v0.4.3** schema: Prisma's from-empty SQL for the v0.4.3 `packages/db/prisma/schema`, then the v0.4.3 `schema-hardening.sql`. A 0.4.3 database already holds this.
 - **`20261112000000_upgrade_to_1_0_0`** — Prisma's diff from v0.4.3 to the 1.0 schema, the 1.0 hardening with its one-time backfills (`runGeneration` 0 rows, retired completion capability keys, sidecars whose owner lost `canUse` on the target), `DROP FUNCTION IF EXISTS wmp_schema_hardening_state();` (the 0.4.x hardening version gate), then the per-PR migrations folded into it at the release cut, unchanged and in order (the usage ledger's `additionalInputTokens` / `additionalOutputTokens`).
 
-A new database runs both in order. A 0.4.3 database has tables but no `_prisma_migrations`, so the runner adopts it (`adoptBaseline` in `scripts/db/migrate-runtime.mjs`, `scripts/db/lib/baseline.mjs`), under its advisory lock:
+A new database applies both migrations in order. Existing 0.4.x databases must
+first run v1.1.2 to adopt the database into migration history and apply the initial
+migrations. Follow the [upgrade steps](../UPGRADING.md#upgrading-a-04x-deployment).
 
-1. It applies `0_init`'s body inside a transaction that is **always rolled back**, in a temporary schema `_wmp_baseline_<hex>` of the same database, and compares that catalog with the live one: tables, columns (type, nullability, default, identity, generated, collation), constraints including CHECK, indexes, triggers, functions and procedures, enums, sequences, policies, extensions. It ignores column order, ownership, privileges, the `wmp_schema_hardening_state()` gate, `_prisma_migrations` and `_wmp_*`. Comparing on the same server means no catalog text is committed and the PostgreSQL version cannot cause a false difference. Bound: 30 s (`BASELINE_COMPARE_TIMEOUT_MS`). The database role needs the CREATE privilege on the database for the temporary schema.
-2. **Equal** → `prisma migrate resolve --applied 0_init` (logged `adopted a v0.4.3 database: …`). The upgrade migration then runs like any pending migration, after the optional pre-migration backup (`BACKUP_ENABLED=true`). It changes the released hardening in place, so the runner admits it only while the applied history is exactly `[0_init]` (or empty); CI check 5 reports the two one-time migrations instead of failing them.
-3. **Different** → it applies each file of `BASELINE_VARIANTS` (`packages/db/prisma/baselines/`) on top, in the same scratch schema, and compares again. These are the 0.4.x builds deployed from the default branch after v0.4.3, before migrations existed: `v0.4.3-fa1c7aad.sql` (build `fa1c7aad`) adds nine nullable columns and changes five hardening objects, copied verbatim and frozen. **Equal** → adopted the same way at `0_init` (logged `adopted a database of the 0.4.x build fa1c7aad …`); the upgrade migration adds those columns `IF NOT EXISTS`, keeping their values, and re-creates the hardening, so the result is the same 1.0 schema.
-4. **Still different** → `NOT ADOPTED`, up to 25 differences from `0_init` printed per side, and a refusal. Nothing is changed.
-
-A fresh 1.0 database, an adopted 0.4.3 database, an adopted fa1c7aad database, and a database built by the former 1.0 `db push` + hardening path end with identical catalogs (`pnpm db:test-adopt-released` checks the first three; it builds the fa1c7aad schema from that commit, so it needs the full history).
-
-**Operator steps.** Take a backup first. Stop the 0.4.x server if you can (it cannot serve 1.0 nodes anyway); the upgrade's LOCK retries if it cannot. Replace `APPLY_SCHEMA` with nothing (the server migrates by default) or `MIGRATE_ON_START=true`, then start 1.0.
-
-**When it refuses:**
-
-- `DATABASE_URL` names another app's database, or one created by hand → fix `DATABASE_URL`. A new install needs an empty database.
-- A ws-model-proxy database **older than v0.4.3** → start the v0.4.3 image once with `APPLY_SCHEMA=safe` (that brings it to the 0.4.3 schema), stop it, then start 1.0.
-- A 0.4.3 database whose schema was **changed by hand** (the listed differences) → undo exactly those changes, or restore the pre-upgrade backup, and start again.
-- `could not compare the database with 0_init` → usually a missing CREATE privilege on the database; grant it to the app role for the upgrade.
-
-**Regenerating (before 1.0.0 ships only).** `node scripts/db/generate-initial-migrations.mjs` rewrites `0_init` from the `v0.4.3` git tag (`git fetch --tags`) and the upgrade migration's `-- section hardening` from `schema-hardening.sql`; `--check` exits 1 when either is stale. The rest of the upgrade migration is no longer generated (a fresh diff would lose the folded migrations and the `IF NOT EXISTS` adds). Once 1.0.0 is released both folders are immutable like every released migration.
+The two initial migration folders are immutable. The runner still resumes a fresh
+deployment interrupted after `0_init`. CI check 5 reports the in-place changes
+in these two initial migrations because they must remain in the released history.
 
 ## A database with tables but no migration history
 
-Outside the 0.4.3 adoption above, the runner refuses `no-history-nonempty`: it never adopts an unknown schema. The usual cause is a `DATABASE_URL` pointing at the wrong database. Check it first. Bringing a database something else created under this app's migrations is a one-time production change with no safe default: stop and ask the owner. Agents never hold production database credentials.
+The runner refuses `no-history-nonempty`. The usual cause is a `DATABASE_URL` pointing at the wrong database. Check it first. Bringing a database something else created under this app's migrations is a one-time production change with no safe default: stop and ask the owner. Agents never hold production database credentials.
 
 Locally, `pnpm db:migrate:apply` refuses such a database and tells you to run `pnpm db:reset:local` (disposable local data only).
 
@@ -281,7 +267,7 @@ Use this when a deploy stops with `failed`, `db-ahead`, or a history mismatch, a
 
 **`db-ahead`** means the image is older than the database and the rollback was refused. Deploy a release that contains every applied migration. Do not delete rows from `_prisma_migrations` or `_wmp_migration` to make an old image start.
 
-**The 1.0 upgrade failed after adoption.** The history is `[0_init]` with the upgrade failed or pending. The upgrade is wrapped, so it rolled back; the next start retries it (the in-place admission still applies). If it keeps failing, read the replayed error in the log and stop for the owner; restore the pre-upgrade backup to return to 0.4.3.
+**The initial deployment stopped after `0_init`.** The history is `[0_init]` with the upgrade failed or pending. The upgrade is wrapped, so it rolled back; the next start retries it (the in-place admission still applies). If it keeps failing, read the replayed error in the log and stop for the owner; restore the pre-upgrade backup if you need to return to the previous release.
 
 **A stuck scheduled deletion.** Read the `[migrate] scheduled deletion` lines; they say why each waits (`waiting for: …`, `held until …`, `needs a person: …`). Inspect `_wmp_migration`, `_wmp_instance` and `_wmp_hold` read-only. "Needs a person" means it failed 3 times in this release and nothing was deleted: ship a fix migration, or stop and ask the owner. In 1.0 every deletion waits ([§ Expand and contract](#expand-and-contract)).
 

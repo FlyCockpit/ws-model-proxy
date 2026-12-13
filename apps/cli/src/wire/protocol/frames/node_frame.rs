@@ -27,7 +27,7 @@ pub enum NodeFrame {
     Hello {
         id: String,
         protocol_version: String,
-        node: HelloNode,
+        node: Box<HelloNode>,
         trust: TrustState,
         features: NodeFeatures,
         definitions: Vec<HeldDefinition>,

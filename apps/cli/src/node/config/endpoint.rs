@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::node::engine_facts;
 
-use super::capabilities::OpenAiCompatibleCapabilities;
+use crate::wire::protocol::runtime_spec::RealtimeProfile;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -20,20 +20,12 @@ pub struct EndpointConfig {
     /// Off by default; opt in for local upstreams that cannot fetch remote URLs.
     #[serde(skip_serializing_if = "is_false")]
     pub expand_media: bool,
-    /// Hard concurrency sent on every model at registration. Omitted means the
-    /// server fallback of 1. An existing non-null capacity is left unchanged.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub concurrency_limit: Option<u32>,
-    /// Declared total KV capacity in tokens. Digest-excluded like
-    /// `concurrencyLimit`; when set it wins over a probed K.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kv_tokens: Option<u64>,
-    /// Upstream engine. `auto` (the default) detects it at probe time; an
-    /// explicit value overrides detection. llama.cpp and vLLM advertise
+    /// The upstream engine, when declared by the recipe. llama.cpp and vLLM advertise
     /// `top_k` in the inventory only when declared explicitly.
     #[serde(default, skip_serializing_if = "is_auto_engine")]
     pub engine: EndpointEngine,
-    pub default_capabilities: OpenAiCompatibleCapabilities,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub realtime: Option<RealtimeProfile>,
     pub headers: Vec<HeaderEnvRef>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auth: Option<EndpointAuthConfig>,
@@ -50,10 +42,8 @@ impl Default for EndpointConfig {
             base_url: String::new(),
             enabled: true,
             expand_media: false,
-            concurrency_limit: None,
-            kv_tokens: None,
             engine: EndpointEngine::Auto,
-            default_capabilities: OpenAiCompatibleCapabilities::default(),
+            realtime: None,
             headers: Vec::new(),
             auth: None,
             models: Vec::new(),
@@ -73,8 +63,7 @@ fn is_auto_engine(engine: &EndpointEngine) -> bool {
     *engine == EndpointEngine::Auto
 }
 
-/// Declared upstream engine. `Auto` means "detect at probe time"; every other
-/// value is the person's declaration and turns detection off. Only an explicit
+/// Declared upstream engine. `Auto` leaves the engine undeclared. Only an explicit
 /// llama.cpp or vLLM advertises `top_k`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -91,22 +80,6 @@ pub enum EndpointEngine {
 }
 
 impl EndpointEngine {
-    pub fn accepts_top_k(self) -> bool {
-        matches!(self, Self::LlamaCpp | Self::Vllm)
-    }
-
-    pub fn as_config_str(self) -> &'static str {
-        match self {
-            Self::Auto => "auto",
-            Self::Generic => "generic",
-            Self::LlamaCpp => "llama.cpp",
-            Self::Vllm => "vllm",
-            Self::Sglang => "sglang",
-            Self::Ollama => "ollama",
-            Self::LmStudio => "lm-studio",
-        }
-    }
-
     /// The engine kind this declaration names, or `None` for `auto`.
     pub fn declared_kind(self) -> Option<engine_facts::EngineKind> {
         use engine_facts::EngineKind;
@@ -146,38 +119,11 @@ pub struct HeaderEnvRef {
     pub env: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ModelConfig {
     pub slug: Option<String>,
     pub upstream_model_id: String,
-    pub capability_override_mode: CapabilityOverrideMode,
-    pub capabilities: Option<OpenAiCompatibleCapabilities>,
-    pub probe_suggestions: Option<OpenAiCompatibleCapabilities>,
-    /// When true, a successful probe keeps this model even if `/v1/models` omits it.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub pinned: bool,
-}
-
-impl Default for ModelConfig {
-    fn default() -> Self {
-        Self {
-            slug: None,
-            upstream_model_id: String::new(),
-            capability_override_mode: CapabilityOverrideMode::Inherit,
-            capabilities: None,
-            probe_suggestions: None,
-            pinned: false,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum CapabilityOverrideMode {
-    #[default]
-    Inherit,
-    Override,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -185,7 +131,6 @@ pub enum CapabilityOverrideMode {
 pub struct ProbeSnapshot {
     pub status: ProbeStatus,
     pub models: Vec<String>,
-    pub suggested_capabilities: OpenAiCompatibleCapabilities,
     /// Static engine facts from the last probe (engine detection). Reported in
     /// the inventory and never part of the inventory digest.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -170,7 +170,6 @@ type StartupBudget = { parts: Array<{ label: string; seconds: number }> };
 /** Millisecond constants, each one timed step (label = the constant's name). */
 const BUDGET_STEPS = [
   "WAIT_TIMEOUT_MS",
-  "BASELINE_COMPARE_TIMEOUT_MS",
   "PREDEPLOY_CATALOG_TIMEOUT_MS",
   "CONTRACT_RUN_BUDGET_MS",
   "CONTRACT_PREAMBLE_TIMEOUT_MS",
@@ -368,16 +367,16 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=${startPeriod}s \\
   CMD node -e "process.exit(0)"
 `;
   const budget = startupBudget(
-    "export const WAIT_TIMEOUT_MS = 300_000;\nexport const BASELINE_COMPARE_TIMEOUT_MS = 30_000;\n" +
+    "export const WAIT_TIMEOUT_MS = 300_000;\n" +
       "export const PREDEPLOY_CATALOG_TIMEOUT_MS = 10_000;\nexport const CONTRACT_RUN_BUDGET_MS = 30_000;\n" +
       "export const CONTRACT_PREAMBLE_TIMEOUT_MS = 5_000;\nexport const IMAGE_SCHEMA_TIMEOUT_MS = 20_000;\n" +
       "export const CONTRACTS_CATALOG_TIMEOUT_MS = 5_000;\nexport const REGISTER_TIMEOUT_MS = 5_000;\n" +
       "export const RUNTIME_STEPS = 5;\nexport const RUNTIME_STEP_TIMEOUT_MS = 2_000;\n",
   );
   if (!budget) throw new Error("startupBudget did not parse the fixture");
-  deepStrictEqual(healthcheckStartPeriodErrors("Dockerfile", healthcheckFixture(540), budget), []);
+  deepStrictEqual(healthcheckStartPeriodErrors("Dockerfile", healthcheckFixture(510), budget), []);
   deepStrictEqual(
-    healthcheckStartPeriodErrors("Dockerfile", healthcheckFixture(535), budget).length,
+    healthcheckStartPeriodErrors("Dockerfile", healthcheckFixture(505), budget).length,
     1,
   );
   deepStrictEqual(startupBudget("export const WAIT_TIMEOUT_MS = 300_000;"), null);

@@ -1,6 +1,6 @@
 /**
  * The Docker name prefix of every disposable test fixture (backup:test,
- * db:test-migrations, db:test-adopt-released; test:pg uses the shell twin,
+ * db:test-migrations; test:pg uses the shell twin,
  * scripts/lib/test-container-prefix.sh, with the same rules).
  *
  * `--container-prefix <name>` wins; otherwise TEST_CONTAINER_PREFIX;

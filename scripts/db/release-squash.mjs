@@ -47,9 +47,8 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { ONE_TIME_MIGRATIONS } from "./lib/baseline.mjs";
 import { git, migrationFoldersAt } from "./lib/local.mjs";
-import { readMigrationsFolder } from "./lib/migration-state.mjs";
+import { ONE_TIME_MIGRATIONS, readMigrationsFolder } from "./lib/migration-state.mjs";
 import { FIXTURES_DIR, MIGRATIONS_DIR, ROOT } from "./lib/prisma.mjs";
 import {
   FROM_MARKER,
@@ -89,11 +88,10 @@ export function releaseSlug(name) {
 export function buildRelease({ release, tag, migrations }) {
   const problems = [];
   for (const m of migrations) {
-    // 0_init (the v0.4.3 baseline a 0.4.x database is adopted against) and the
-    // 1.0 upgrade are found by name (scripts/db/lib/baseline.mjs) and never move.
+    // Keep the initial deployment migrations outside every release squash.
     if (ONE_TIME_MIGRATIONS.has(m.name)) {
       problems.push(
-        `${m.name} is one of the one-time migrations the 0.4.x adoption finds by name; squash only what was added after it (a tag that contains it).`,
+        `${m.name} is one of the one-time migrations; squash only what was added after it (a tag that contains it).`,
       );
       continue;
     }

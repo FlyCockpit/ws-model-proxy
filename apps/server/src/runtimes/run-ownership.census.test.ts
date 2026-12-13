@@ -414,10 +414,6 @@ const RS = "packages/api/src/lib/reservations.ts";
 const SM = "apps/server/src/relay/session-manager.ts";
 const DB = "packages/db/src";
 const CENSUS: Record<string, [number, string]> = {
-  "apps/server/src/database-backfill-startup.ts | readLegacyRows | $queryRaw | raw": [
-    1,
-    "Read-only startup check for unbackfilled run generations and retired capability keys; never writes a run, claim or step.",
-  ],
   "apps/server/src/model-api/cache-affinity-generation.ts | instanceByHandleSql | Prisma.sql | fragment":
     [1, "Reads an instance id by node and handle (SELECT only)."],
   "apps/server/src/model-api/cache-affinity-generation.ts | persistAffinityCounterEpoch | Prisma.sql | fragment":

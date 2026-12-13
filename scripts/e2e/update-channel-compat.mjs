@@ -37,7 +37,7 @@ const { values } = parseArgs({
 });
 if (values.help) {
   console.log(
-    "pnpm test:e2e:update-channel [--version 1.0.1] [--mode current|bump] [--timeout-secs 3600]",
+    "pnpm test:e2e:update-channel [--version 1.0.0] [--mode current|bump] [--timeout-secs 3600]",
   );
   process.exit(0);
 }

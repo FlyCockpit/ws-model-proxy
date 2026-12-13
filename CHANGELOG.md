@@ -8,6 +8,9 @@ style. See [release notes](docs/release-notes/) for the 0.4.x history.
 ### Changed
 
 - Newly issued credentials are hidden by default in the dashboard, with Show/Hide and Copy controls.
+- Upgrades from 0.4.x now require an intermediate upgrade to v1.1.2 for the server and nodes.
+  See [Upgrading](UPGRADING.md#upgrading-a-04x-deployment).
+- Update-channel CI tests the first and latest released CLI for each relay protocol.
 
 ## [1.1.2] - 2026-12-08
 

@@ -701,24 +701,6 @@ fn enable_linger(account: &str) {
     let _ = crate::process::bounded_run::run_bounded("loginctl", &args, LOGINCTL_TIMEOUT, 4096);
 }
 
-/// An update has not confirmed yet (its dead-man may still roll back). A
-/// state that cannot be read counts as pending: moving the task during a
-/// trial from 0.4.x would leave its rollback without a task to restart.
-#[cfg(windows)]
-fn update_trial_pending() -> bool {
-    match crate::relay::update::update_dir().and_then(|dir| crate::relay::update::state::load(&dir))
-    {
-        Ok(current) => current.is_some_and(|current| current.in_progress()),
-        Err(error) => {
-            tracing::warn!(
-                error = %format!("{error:#}"),
-                "the update state could not be read; treating an update as on trial"
-            );
-            true
-        }
-    }
-}
-
 #[cfg(windows)]
 fn write_windows_task_xml_atomic(file: &std::path::Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
@@ -772,24 +754,16 @@ pub fn install(to_stderr: bool) -> Result<()> {
         &file,
         &crate::host::service::windows_task::utf16_bytes(&xml),
     )?;
-    let (names, account) = crate::host::service::task_scheduler::relay_task_names()?;
-    // Registered under the SID name; this account's 0.4.x task, if any, is
-    // ended and deleted after it (task_names::register). While an update from
-    // 0.4.x is on trial, the 0.4.x name stays (its rollback restarts it).
-    let registered = crate::host::service::task_names::register(
-        &crate::host::service::task_scheduler::SystemTasks,
-        &names,
-        &account,
-        &file_arg,
-        update_trial_pending(),
-    )?;
-    let name = registered.name.clone();
+    let name = crate::host::service::task_names::task_name(
+        crate::host::service::task_names::RELAY_PREFIX,
+        &sid,
+    );
+    crate::host::service::task_scheduler::schtasks(&[
+        "/Create", "/TN", &name, "/XML", &file_arg, "/F",
+    ])?;
     // Reinstall or upgrade: a running relay is replaced by the new binary.
     crate::host::service::task_scheduler::end_windows_task(&name);
     crate::host::service::task_scheduler::schtasks(&["/Run", "/TN", &name])?;
-    for note in registered.notes() {
-        say(to_stderr, note)?;
-    }
     for (option, value) in [
         ("--config", &config),
         ("--state-dir", &state_dir),
@@ -809,7 +783,7 @@ pub fn install(to_stderr: bool) -> Result<()> {
         to_stderr,
         format!("installed and started the scheduled task `{name}`"),
     )?;
-    registered.into_result()
+    Ok(())
 }
 
 #[cfg(windows)]

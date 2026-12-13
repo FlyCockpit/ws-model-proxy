@@ -385,15 +385,6 @@ fn finish(
     restart: crate::host::service::Restart,
 ) -> Result<()> {
     if service {
-        // Windows: a node installed by 0.4.x moves onto the SID-named relay
-        // task now (a no-op elsewhere, and once moved). A failure leaves the
-        // task the relay runs from, so the update goes on.
-        if let Err(error) = crate::host::service::task_scheduler::migrate_relay_task_for(to) {
-            tracing::warn!(
-                error = %format!("{error:#}"),
-                "moving the relay service to its new scheduled-task name failed; run `wsmp service install` to retry"
-            );
-        }
         crate::host::service::restart_quietly(restart).context("restarting the relay service")?;
         let text = match rollback {
             Some(secs) => format!(

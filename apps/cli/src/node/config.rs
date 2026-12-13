@@ -15,19 +15,13 @@ use crate::slug::validate_slug;
 use crate::wire::protocol::frames::TrustValue;
 use crate::wire::protocol::runtime_spec::{FileRootsSource, RemoteUpdates};
 
-mod capabilities;
 mod endpoint;
 mod file_roots;
 mod store;
 
-pub use capabilities::{
-    AudioOperationCapabilities, CapabilityConfidence, CapabilitySource,
-    OpenAiCompatibleCapabilities, RealtimeAdapter, ReasoningConfig, SurfaceCapabilities,
-    SurfaceInventory,
-};
 pub use endpoint::{
-    CapabilityOverrideMode, EndpointAuthConfig, EndpointAuthMode, EndpointConfig, EndpointEngine,
-    EndpointKind, HeaderEnvRef, ModelConfig, ProbeSnapshot, ProbeStatus,
+    EndpointAuthConfig, EndpointAuthMode, EndpointConfig, EndpointEngine, EndpointKind,
+    HeaderEnvRef, ModelConfig, ProbeSnapshot, ProbeStatus,
 };
 pub use file_roots::validate_file_roots;
 pub use store::ConfigLock;
@@ -41,10 +35,6 @@ pub const CONFIG_VERSION: u8 = 3;
 #[serde(rename_all = "camelCase")]
 pub struct Config {
     pub version: u8,
-    /// A diagnostic about a retired key in the loaded file, never a setting.
-    /// Skipped on every save; it has no effect on the node's permissions.
-    #[serde(skip)]
-    pub retired_command_policy_warning: Option<&'static str>,
     pub server_url: Option<String>,
     /// The server's public origin, pinned by a person on this machine
     /// (`wsmp config set-server <URL> --public-origin <origin>`). The relay
@@ -189,16 +179,6 @@ impl Config {
         }
     }
 
-    /// Whether a server URL is set (the node was enrolled or pointed at one).
-    pub fn has_server_url(&self) -> bool {
-        self.server_url.is_some()
-    }
-
-    /// The trust this config grants: unset is Relay only (fail closed).
-    pub fn configured_trust(&self) -> TrustValue {
-        self.trust.unwrap_or(TrustValue::Relay)
-    }
-
     /// The origin the relay hello may sign: the pinned public origin, else
     /// the server URL's origin.
     pub fn hello_origin(&self) -> Result<String> {
@@ -256,9 +236,6 @@ impl Config {
         home: impl FnOnce() -> Option<PathBuf>,
         mut warn: impl FnMut(String) -> Result<()>,
     ) -> Result<serde_json::Value> {
-        if let Some(warning) = self.retired_command_policy_warning {
-            warn(format!("warning: {warning}"))?;
-        }
         let mut shown = serde_json::to_value(self)?;
         let (roots, source) = self.effective_file_roots(home().as_deref());
         shown["fileRoots"] = serde_json::to_value(&roots)?;
@@ -275,7 +252,7 @@ impl Config {
         }
         // The origin the relay hello signs (pinned, else the server URL's),
         // once a server URL or a public origin is set.
-        if self.has_server_url() || self.public_origin.is_some() {
+        if self.server_url.is_some() || self.public_origin.is_some() {
             shown["helloOrigin"] = match self.hello_origin() {
                 Ok(origin) => origin.into(),
                 Err(error) => {
@@ -336,10 +313,6 @@ struct ConfigWire {
     public_origin: Option<String>,
     cli_slug: Option<String>,
     trust: Option<TrustValue>,
-    // Accept and discard a setting written by unreleased 1.0 builds,
-    // retaining only a diagnostic for startup and `config show`.
-    #[serde(rename = "agentCommands")]
-    retired_command_policy_warning: RetiredCommandPolicyWarning,
     runtime_hosts: Vec<String>,
     media_trusted_origins: Vec<String>,
     allow_human_terminal: bool,
@@ -362,7 +335,6 @@ impl Default for ConfigWire {
             public_origin: None,
             cli_slug: None,
             trust: None,
-            retired_command_policy_warning: RetiredCommandPolicyWarning::default(),
             runtime_hosts: Vec::new(),
             media_trusted_origins: Vec::new(),
             allow_human_terminal: false,
@@ -374,25 +346,6 @@ impl Default for ConfigWire {
             disable_file_tools: false,
             remote_updates: RemoteUpdates::Allowed,
         }
-    }
-}
-
-#[derive(Default)]
-struct RetiredCommandPolicyWarning(Option<&'static str>);
-
-impl<'de> Deserialize<'de> for RetiredCommandPolicyWarning {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        // Keep accepting any JSON value, just as the accept-and-drop reader did.
-        // Never echo an arbitrary config value into a diagnostic.
-        let value = serde_json::Value::deserialize(deserializer)?;
-        Ok(Self(Some(if value.as_str() == Some("isolated") {
-            "The agentCommands setting was removed in wsmp 1.0 and is ignored. Agent commands now follow this node's trust level: at Full control they run as this user. Lower trust with `wsmp trust relay` if you relied on isolated."
-        } else {
-            "The agentCommands setting was removed in wsmp 1.0 and is ignored."
-        })))
     }
 }
 
@@ -418,8 +371,13 @@ impl<'de> Deserialize<'de> for Config {
         }
         if wire.version == 0 {
             return Err(serde::de::Error::custom(format!(
-                "unsupported config version 0; expected 1..={CONFIG_VERSION}"
+                "unsupported config version 0; expected 2..={CONFIG_VERSION}"
             )));
+        }
+        if wire.version == 1 {
+            return Err(serde::de::Error::custom(
+                "config version 1 requires wsmp v1.1.2 first; save the config with that release before upgrading",
+            ));
         }
         Ok(wire.into())
     }
@@ -428,9 +386,7 @@ impl<'de> Deserialize<'de> for Config {
 impl From<ConfigWire> for Config {
     fn from(wire: ConfigWire) -> Self {
         Self {
-            // 0.4.x preserved earlier version stamps even after saving current keys.
             version: CONFIG_VERSION,
-            retired_command_policy_warning: wire.retired_command_policy_warning.0,
             server_url: wire.server_url,
             public_origin: wire.public_origin,
             cli_slug: wire.cli_slug,
@@ -453,7 +409,6 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             version: CONFIG_VERSION,
-            retired_command_policy_warning: None,
             server_url: None,
             public_origin: None,
             cli_slug: None,
@@ -608,7 +563,7 @@ mod tests {
 
     #[test]
     fn current_config_accepts_existing_version_stamps_and_rejects_unknown_keys() {
-        for version in 1..=CONFIG_VERSION {
+        for version in 2..=CONFIG_VERSION {
             let config =
                 serde_json::from_value::<Config>(serde_json::json!({ "version": version }))
                     .expect("current keys with an earlier stamp");
@@ -616,6 +571,7 @@ mod tests {
         }
         for (version, message) in [
             (0, "unsupported config version 0"),
+            (1, "requires wsmp v1.1.2 first"),
             (u64::from(CONFIG_VERSION) + 1, "written by a newer wsmp"),
             (256, "written by a newer wsmp"),
             (u64::MAX, "written by a newer wsmp"),
@@ -625,6 +581,7 @@ mod tests {
             assert!(error.to_string().contains(message), "{error}");
         }
         for key in [
+            "agentCommands",
             "allowMcpCommands",
             "mcpCommandMode",
             "cliTokenEnv",
@@ -632,7 +589,7 @@ mod tests {
             "endpoints",
             "unknown",
         ] {
-            for version in 1..=CONFIG_VERSION {
+            for version in 2..=CONFIG_VERSION {
                 let dir = tempfile::tempdir().expect("dir");
                 let path = dir.path().join("config.json");
                 std::fs::write(
@@ -659,119 +616,6 @@ mod tests {
             "relay"
         );
         assert!(serde_json::from_value::<Config>(serde_json::json!({ "trust": "root" })).is_err());
-    }
-
-    #[test]
-    fn retired_command_policy_is_ignored_on_load_and_dropped_on_save() {
-        for mode in ["standard", "isolated"] {
-            let dir = tempfile::tempdir().expect("dir");
-            let path = dir.path().join("config.json");
-            std::fs::write(
-                &path,
-                serde_json::json!({
-                    "agentCommands": mode,
-                    "trust": "relay",
-                    "requireTerminalApproval": true,
-                })
-                .to_string(),
-            )
-            .expect("write");
-            let mut config = Config::load_from_path(&path).expect("load prerelease config");
-            let warning = config.retired_command_policy_warning.expect("load warning");
-            assert!(
-                warning.starts_with(
-                    "The agentCommands setting was removed in wsmp 1.0 and is ignored."
-                )
-            );
-            assert_eq!(warning.contains("wsmp trust relay"), mode == "isolated");
-            // The diagnostic is the only in-memory difference.
-            config.retired_command_policy_warning = None;
-            assert_eq!(
-                config,
-                Config {
-                    trust: Some(TrustValue::Relay),
-                    require_terminal_approval: true,
-                    ..Config::default()
-                }
-            );
-            config.retired_command_policy_warning = Some(warning);
-            config.save_to_path(path.clone()).expect("save");
-            let saved: serde_json::Value =
-                serde_json::from_str(&std::fs::read_to_string(&path).expect("read"))
-                    .expect("saved json");
-            assert!(saved.get("agentCommands").is_none());
-            assert!(saved.get("retiredCommandPolicyWarning").is_none());
-            config.retired_command_policy_warning = None;
-            assert_eq!(Config::load_from_path(&path).expect("reload"), config);
-        }
-    }
-
-    #[test]
-    fn retired_command_policy_accepts_other_json_values_without_echoing_them() {
-        for value in [
-            serde_json::Value::Null,
-            serde_json::json!(false),
-            serde_json::json!(42),
-            serde_json::json!(["unrecognized"]),
-            serde_json::json!({ "unrecognized": true }),
-            serde_json::json!("unrecognized\nvalue"),
-        ] {
-            let config: Config =
-                serde_json::from_value(serde_json::json!({ "agentCommands": value }))
-                    .expect("accept and drop any retired value");
-            assert_eq!(
-                config.retired_command_policy_warning,
-                Some("The agentCommands setting was removed in wsmp 1.0 and is ignored.")
-            );
-            assert_eq!(
-                serde_json::to_value(config).expect("serialize"),
-                serde_json::to_value(Config::default()).expect("default")
-            );
-        }
-        assert!(Config::default().retired_command_policy_warning.is_none());
-        assert!(
-            serde_json::from_str::<Config>("{}")
-                .expect("no retired key")
-                .retired_command_policy_warning
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn a_0_4_3_config_with_version_1_preserves_settings_and_saves_version_3() {
-        let text = include_str!("../../tests/fixtures/upgrade-0.4.3/config-version-1.json");
-        // The fixture is a Unix node's file. On Windows `/workspace/models` is drive-relative,
-        // not absolute, so a Windows node's file names a drive-absolute root instead.
-        #[cfg(windows)]
-        let text = &text.replace(r#""/workspace/models""#, r#""C:\\workspace\\models""#);
-        let root = if cfg!(windows) {
-            r"C:\workspace\models"
-        } else {
-            "/workspace/models"
-        };
-        let dir = tempfile::tempdir().expect("dir");
-        let path = dir.path().join("config.json");
-        std::fs::write(&path, text).expect("write");
-        let config = Config::load_from_path(&path).expect("load");
-        assert_eq!(config.version, CONFIG_VERSION);
-        assert_eq!(config.trust, Some(TrustValue::Relay));
-        assert!(config.require_terminal_approval);
-        assert_eq!(config.max_terminals, Some(2));
-        assert_eq!(config.remote_updates, RemoteUpdates::Off);
-        assert_eq!(config.file_roots, [PathBuf::from(root)]);
-        config.save_to_path(path.clone()).expect("save");
-        let mut expected: serde_json::Value = serde_json::from_str(text).expect("fixture");
-        expected["version"] = serde_json::json!(CONFIG_VERSION);
-        let actual: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).expect("read"))
-                .expect("saved json");
-        // Serialization omits false switches; compare the complete typed settings.
-        assert_eq!(Config::load_from_path(&path).expect("reload"), config);
-        assert_eq!(
-            serde_json::from_value::<Config>(expected).expect("expected"),
-            config
-        );
-        assert_eq!(actual["version"], CONFIG_VERSION);
     }
 
     #[test]

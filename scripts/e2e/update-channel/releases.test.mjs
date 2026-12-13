@@ -14,17 +14,17 @@ import {
 
 test("every pinned release has a valid musl asset and unique version", async () => {
   const releases = await loadReleases();
-  for (const version of ["1.0.0", "1.0.1", "1.1.0", "1.1.1", "1.1.2"])
-    assert(
-      releases.some((release) => release.version === version),
-      `keep released ${version}`,
-    );
-  for (const release of releases) {
-    assert(release.assets[TARGET]);
-    if (["1.0.0", "1.0.1", "1.1.0", "1.1.1", "1.1.2"].includes(release.version))
-      assert.equal(release.relayProtocol, "4.0");
-  }
-  for (const relayProtocol of [undefined, 4, "4", "bad", "3.0", "12345.0"]) {
+  assert.equal(releases.find((release) => release.version === "1.0.0")?.relayProtocol, "4.0");
+  for (const release of releases) assert(release.assets[TARGET]);
+  const pins = ["1.0.0", "1.1.2", "1.2.0"].map((version) => ({
+    ...releases[0],
+    version,
+    relayProtocol: "4.0",
+  }));
+  assert.throws(() => validateReleases({ releases: pins }), /more than two release pins/);
+  pins[2].relayProtocol = "5.0";
+  assert.deepEqual(validateReleases({ releases: pins }), pins);
+  for (const relayProtocol of [undefined, 4, "4", "bad", "3.0", "12345.0", "04.0"]) {
     assert.throws(() => validateReleases({ releases: [{ ...releases[0], relayProtocol }] }));
   }
   assert.throws(() => validateReleases({ releases: [releases[0], releases[0]] }), /duplicate/);

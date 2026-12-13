@@ -154,7 +154,7 @@ test("readMigrationState reports the runner lock and Prisma's lock separately", 
         }
         async query(sql, params = []) {
           if (/pg_locks/.test(sql)) return { rows: [{ held: held.has(params[0]) }] };
-          if (/to_regclass/.test(sql)) return { rows: [{ t: "_prisma_migrations" }] };
+          if (/AS has_history/.test(sql)) return { rows: [{ has_history: true }] };
           return {
             rows: [
               {
@@ -202,17 +202,17 @@ test("readMigrationState ignores extension-owned tables but counts application t
         async end() {}
         async query(sql, params = []) {
           if (/pg_locks/.test(sql)) return { rows: [{ held: false }] };
-          if (/to_regclass/.test(sql)) return { rows: [{ t: null }] };
-          assert.match(sql, /FROM pg_catalog\.pg_tables/);
+          assert.match(sql, /_prisma_migrations.*AS has_history/);
+          assert.match(sql, /FROM pg_catalog\.pg_class/);
           assert.match(sql, /NOT EXISTS/);
           assert.match(sql, /FROM pg_catalog\.pg_depend/);
           assert.match(sql, /classid\s*=\s*'pg_catalog\.pg_class'::regclass/);
-          assert.match(sql, /objid\s*=\s*format\('%I\.%I', schemaname, tablename\)::regclass/);
+          assert.match(sql, /objid\s*=\s*c\.oid/);
           assert.match(sql, /deptype\s*=\s*'e'/);
           assert.deepEqual(params, ['provider "schema']);
           // public.spatial_ref_sys (or its custom-schema equivalent) is an
           // extension member, so only application tables remain in the count.
-          return { rows: [{ n: applicationTables }] };
+          return { rows: [{ has_history: false, has_app_tables: applicationTables > 0 }] };
         }
       },
     };

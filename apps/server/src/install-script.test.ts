@@ -347,26 +347,21 @@ describe.skipIf(!canRun)("install.sh behavior", () => {
     expect(out.installed).not.toBeNull();
   });
 
-  it("installs a GNU-only mirror (pre-1.0 releases) on new glibc and builds from source on old", () => {
-    const fits = run(releaseScript, { glibc: "2.35" }, { target: "x86_64-unknown-linux-gnu" });
-    expect(fits.status).toBe(0);
-    expect(receiptTarget(fits.home)).toBe("x86_64-unknown-linux-gnu");
-    for (const glibc of [null, "2.17", "2.33", "invalid"]) {
-      const out = run(releaseScript, { glibc }, { target: "x86_64-unknown-linux-gnu" });
-      expect(out.status).toBe(0);
+  it("fails closed when a release omits the selected libc archive", () => {
+    for (const [glibc, selected, available] of [
+      ["2.35", "gnu", "musl"],
+      [null, "musl", "gnu"],
+      ["2.33", "musl", "gnu"],
+    ] as const) {
+      const out = run(releaseScript, { glibc }, { target: `x86_64-unknown-linux-${available}` });
+      expect(out.status).not.toBe(0);
       expect(out.output).toContain(
-        `only GNU Linux binaries, which need glibc ${floor} or newer; building from source instead`,
+        `sha256.sum has no checksum for wsmp-x86_64-unknown-linux-${selected}.tar.xz`,
       );
-      expect(out.calls).toContain(`cargo install --git ${CLI_REPOSITORY} --tag v${SERVER_VERSION}`);
-      expect(out.calls).not.toContain(`${RELEASE}/wsmp-x86_64-unknown-linux-gnu.tar.xz`);
+      expect(out.installed).toBeNull();
+      expect(out.calls).not.toContain(".tar.xz");
+      expect(out.calls).not.toMatch(/^cargo /m);
     }
-  });
-
-  it("installs the musl build when a release lists no GNU archive", () => {
-    const out = run(releaseScript, { glibc: "2.35" }, { target: "x86_64-unknown-linux-musl" });
-    expect(out.status).toBe(0);
-    expect(out.output).toContain("has no wsmp-x86_64-unknown-linux-gnu.tar.xz; installing");
-    expect(receiptTarget(out.home)).toBe("x86_64-unknown-linux-musl");
   });
 
   it("fails closed on a checksum mismatch of either flavour", () => {

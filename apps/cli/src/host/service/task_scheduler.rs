@@ -1,6 +1,5 @@
 //! Task Scheduler through `schtasks` and PowerShell, every call bounded: the
-//! relay task's names for this account, starting and ending it, and moving
-//! it off the 0.4.x names.
+//! relay task name for this account, starting and ending it.
 
 #[cfg(windows)]
 use std::path::PathBuf;
@@ -23,22 +22,6 @@ use super::task_names;
 #[cfg(windows)]
 pub fn kick_relay_task() -> Result<()> {
     schtasks(&["/Run", "/TN", &windows_task_name()?]).map(|_| ())
-}
-
-/// This account, for the scheduled-task names ([`task_names`]): its SID,
-/// `USERNAME` (the 0.4.x names) and its absolute state directory.
-#[cfg(windows)]
-pub(crate) fn windows_account() -> Result<task_names::Account> {
-    let state_dir = std::path::absolute(crate::paths::state_dir()?)
-        .context("resolving the state directory")?
-        .into_os_string()
-        .into_string()
-        .map_err(|_| anyhow::anyhow!("the state directory is not valid UTF-8"))?;
-    Ok(task_names::Account {
-        sid: wsmp_windows::current_user_sid().context("reading this user's SID")?,
-        user: std::env::var("USERNAME").ok(),
-        state_dir,
-    })
 }
 
 /// Task Scheduler through `schtasks` and PowerShell, every call bounded.
@@ -110,12 +93,6 @@ impl task_names::Tasks for SystemTasks {
             _ => None,
         }
     }
-    fn create(&self, name: &str, xml_file: &str) -> Result<()> {
-        schtasks(&["/Create", "/TN", name, "/XML", xml_file, "/F"]).map(|_| ())
-    }
-    fn end(&self, name: &str) {
-        end_windows_task(name);
-    }
     fn enabled(&self, name: &str) -> Result<bool> {
         let script = format!(
             "(Get-ScheduledTask -TaskName '{name}' -TaskPath '\\' -ErrorAction Stop).Settings.Enabled"
@@ -156,22 +133,13 @@ impl task_names::Tasks for SystemTasks {
     }
 }
 
-/// The relay task's names for this account.
-#[cfg(windows)]
-pub(crate) fn relay_task_names() -> Result<(task_names::TaskNames, task_names::Account)> {
-    let account = windows_account()?;
-    Ok((
-        task_names::TaskNames::new(task_names::RELAY_PREFIX, &account),
-        account,
-    ))
-}
-
-/// The relay task commands act on: the SID-named one, or this account's
-/// 0.4.x task on a node updated from 0.4.x ([`task_names::active_name`]).
+/// The SID-named relay task for this Windows account.
 #[cfg(windows)]
 pub(crate) fn windows_task_name() -> Result<String> {
-    let (names, account) = relay_task_names()?;
-    task_names::active_name(&SystemTasks, &names, &account)
+    let sid = wsmp_windows::current_user_sid().context("reading this user's SID")?;
+    let name = task_names::task_name(task_names::RELAY_PREFIX, &sid);
+    task_names::own_task_exists(&SystemTasks, &name)?;
+    Ok(name)
 }
 
 /// `wsmp update` to a build older than 1.0 on Windows, while a relay
@@ -184,8 +152,8 @@ pub fn refuse_pre_sid_downgrade(version: &str) -> Result<()> {
     if task_names::uses_sid_names(version) {
         return Ok(());
     }
-    let (names, _) = relay_task_names()?;
-    let task = task_names::Tasks::exists(&SystemTasks, &names.current)?;
+    let name = windows_task_name()?;
+    let task = task_names::Tasks::exists(&SystemTasks, &name)?;
     anyhow::ensure!(
         !super::installed() && task == task_names::Presence::Absent,
         "wsmp {version} predates 1.0 and only knows the 0.4 scheduled-task names; run `wsmp service uninstall` first, then install {version} with its installer and run its `wsmp service install`"
@@ -196,39 +164,6 @@ pub fn refuse_pre_sid_downgrade(version: &str) -> Result<()> {
 /// Elsewhere there is no scheduled task to keep.
 #[cfg(not(windows))]
 pub fn refuse_pre_sid_downgrade(_version: &str) -> Result<()> {
-    Ok(())
-}
-
-/// `wsmp update` to `version`: move a node installed by 0.4.x onto the
-/// SID-named relay task, from the definition file its install wrote, before
-/// the restart. Only for a 1.0+ target (an older build looks for the old
-/// name) and only when the definition file is there. Never on a restart or a
-/// rollback: a rollback to 0.4.x must find the task 0.4.x knows.
-#[cfg(windows)]
-pub fn migrate_relay_task_for(version: &str) -> Result<()> {
-    if !task_names::uses_sid_names(version) {
-        return Ok(());
-    }
-    let file = super::service_file()?;
-    if !file.exists() {
-        return Ok(());
-    }
-    let file_arg = super::text::path_text("the task definition", &file)?.to_string();
-    let (names, account) = relay_task_names()?;
-    match task_names::migrate(&SystemTasks, &names, &account, &file_arg)? {
-        Some(moved) => {
-            for note in moved.notes() {
-                tracing::info!("{note}");
-            }
-            moved.into_result()
-        }
-        None => Ok(()),
-    }
-}
-
-/// Elsewhere there is no scheduled task to move.
-#[cfg(not(windows))]
-pub fn migrate_relay_task_for(_version: &str) -> Result<()> {
     Ok(())
 }
 

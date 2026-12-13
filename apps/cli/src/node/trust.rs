@@ -25,7 +25,7 @@ pub fn at_startup(config: &Config) -> TrustValue {
         .map(|path| path.exists())
         .unwrap_or(true);
     if frozen {
-        if config.configured_trust() == TrustValue::Full {
+        if config.trust == Some(TrustValue::Full) {
             tracing::warn!(
                 "config.json says `full` but this node was lowered; only `wsmp trust full` raises it"
             );
@@ -33,7 +33,7 @@ pub fn at_startup(config: &Config) -> TrustValue {
         }
         return TrustValue::Relay;
     }
-    config.configured_trust()
+    config.trust.unwrap_or(TrustValue::Relay)
 }
 
 /// The trust a hot reload sees: an unreadable or unparsable config, or one
@@ -88,7 +88,7 @@ pub fn effective(config: &Config) -> TrustValue {
     if frozen {
         TrustValue::Relay
     } else {
-        config.configured_trust()
+        config.trust.unwrap_or(TrustValue::Relay)
     }
 }
 

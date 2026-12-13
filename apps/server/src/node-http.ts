@@ -325,33 +325,6 @@ install_release() {
   fetch "$WSMP_RELEASE_URL/sha256.sum" "$tmp/sha256.sum" ||
     die "could not download $WSMP_RELEASE_URL/sha256.sum (is wsmp $WSMP_VERSION published there?)."
   expected=$(awk -v f="$archive" '{ sub(/\\r$/, "") } $2 == f || $2 == "*" f { print tolower($1); exit }' "$tmp/sha256.sum")
-  # A release that does not list the chosen Linux flavour (a mirror of a pre-1.0 release has
-  # GNU archives only) falls back to the other one only where it runs; never past an archive
-  # named anywhere in sha256.sum, even on a malformed line (that fails closed below).
-  if [ -z "$expected" ] && ! grep -F -q "$archive" "$tmp/sha256.sum"; then
-    case "$target" in
-      *-unknown-linux-gnu) other="\${target%-gnu}-musl" ;;
-      *-unknown-linux-musl) other="\${target%-musl}-gnu" ;;
-      *) other="" ;;
-    esac
-    if [ -n "$other" ]; then
-      other_expected=$(awk -v f="wsmp-$other.tar.xz" '{ sub(/\\r$/, "") } $2 == f || $2 == "*" f { print tolower($1); exit }' "$tmp/sha256.sum")
-      case "$other" in
-        *-gnu) other_runs=0; glibc_ok && other_runs=1 ;;
-        *) other_runs=1 ;;
-      esac
-      if [ -n "$other_expected" ] && [ "$other_runs" = 1 ]; then
-        say "this release has no $archive; installing wsmp-$other.tar.xz instead."
-        target=$other
-        archive="wsmp-$target.tar.xz"
-        expected=$other_expected
-      elif [ -n "$other_expected" ]; then
-        say "this release has only GNU Linux binaries, which need glibc ${CLI_RELEASE_MIN_GLIBC.major}.${CLI_RELEASE_MIN_GLIBC.minor} or newer; building from source instead."
-        install_source ${sourceArgs}
-        return 0
-      fi
-    fi
-  fi
   case "$expected" in
     "" | *[!0-9a-f]*) die "sha256.sum has no checksum for $archive; not installing it." ;;
   esac

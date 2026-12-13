@@ -2,8 +2,8 @@
 //! adapter a session uses is the endpoint's configured `RealtimeAdapter`.
 //! The wire shapes and their bounds are `protocol::stt`.
 
-use crate::node::config::RealtimeAdapter;
 use crate::wire::protocol::frames::{SttAdapter, SttConfig};
+use crate::wire::protocol::runtime_spec::RealtimeAdapter;
 use crate::wire::protocol::{RelayFailure, ServerFrame};
 
 /// The `stt.*` server frames, as the speech registry handles them.

@@ -99,7 +99,7 @@ pub fn load(config: &Config, stop_proof: bool) -> LocalView {
     let trust = if frozen {
         TrustValue::Relay
     } else {
-        config.configured_trust()
+        config.trust.unwrap_or(TrustValue::Relay)
     };
     let mut warnings = Vec::new();
     let store = crate::node::runtime_store::load_for(trust).unwrap_or_else(|error| {

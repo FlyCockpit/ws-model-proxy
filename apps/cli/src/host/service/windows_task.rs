@@ -196,13 +196,6 @@ mod tests {
             ),
             "wsmp-relay-S-1-5-21-1-2-3-1001"
         );
-        assert_eq!(
-            crate::host::service::task_names::legacy_task_name(
-                crate::host::service::task_names::RELAY_PREFIX,
-                r"Jo Doe\x"
-            ),
-            "wsmp-relay-Jo_Doe_x"
-        );
         assert_eq!(last_lines("a\nb\nc\n", 2), ["b", "c"]);
         assert_eq!(last_lines("a\n", 5), ["a"]);
     }

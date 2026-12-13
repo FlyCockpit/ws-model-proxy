@@ -923,10 +923,8 @@ mod tests {
             assert!(!startup.full_control());
             assert!(session.access.is_update_only());
             assert_eq!(
-                Config::load_required()
-                    .expect("saved config")
-                    .configured_trust(),
-                crate::wire::protocol::frames::TrustValue::Relay
+                Config::load_required().expect("saved config").trust,
+                Some(crate::wire::protocol::frames::TrustValue::Relay)
             );
             assert!(
                 crate::node::runtime_store::frozen_path()

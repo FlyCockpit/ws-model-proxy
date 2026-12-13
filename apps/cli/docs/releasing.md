@@ -219,29 +219,15 @@ missing `sha256.sum`), so run the workflow right after merging, or deploy from t
 image. After the release, set the constant back to `false` (and point `CLI_PREVIEW_BRANCH` at the
 next preview branch) when work on the next version starts.
 
-### Required post-release step: pin the release in `released-cli.json`
+### Required post-release step: update the representative CLI pins
 
-Immediately after publishing a stable `vX.Y.Z` release (step 5 above), add the new
-version's Linux x86_64 musl and Apple aarch64 Darwin SHA-256 values (and GNU when
-published) from the release's `.sha256` files to `apps/cli/tests/compat/released-cli.json`
-and merge that commit to `main`. Set `relayProtocol` to that released CLI's
-relay version (`"4.0"` for `1.0.0`, `1.0.1`, `1.1.0`, `1.1.1`, and `1.1.2`). Keep every older entry. Release preflight
-and CLI CI's `update-channel-compat` job run
-`node scripts/e2e/update-channel/check-releases.mjs` (from the repository root).
-It queries `git ls-remote --tags https://github.com/FlyCockpit/ws-model-proxy.git`
-directly, independent of a fork's `origin` and local checkout depth, and requires
-every published stable tag at or above `v1.0.0`, including intermediate releases,
-in the list. Skipping this step turns `CLI CI` (`update-channel-compat`) red on
-every subsequent push to `main` until the entry is added. Prereleases
-and earlier tags are excluded. Tag-query errors also fail the check. Add the
-release's version, relay protocol and verified checksums before the next CI run.
-For forks or offline work only, `WSMP_COMPAT_SKIP_RELEASE_CHECK=1` skips the
-completeness check with a loud warning. This escape hatch does not prove release
-coverage and does not skip artifact verification or the compatibility matrix.
-The matrix enrolls each CLI against a bootstrap server speaking its pinned protocol,
-then switches to the server under test at the same origin and database. Run
-`pnpm test:e2e:update-channel` against the full released-CLI matrix; see
-[the compatibility instructions](../../../docs/update-channel.md#compatibility-matrix).
+After publishing a stable release, update `apps/cli/tests/compat/released-cli.json` on
+`main`. Keep the first and latest stable CLI for each distinct relay protocol version,
+or a single entry when both are the same release. Replace the prior latest pin when the
+same protocol gets a new release. The compatibility harness verifies archive hashes and
+enrolls every pinned CLI against its relay protocol before testing update and rollback.
+Use the [compatibility instructions](../../../docs/update-channel.md#compatibility-matrix)
+for the checksum, preflight and test commands.
 
 The workflow validates that it is running from `main`, that the version matches
 both the CLI and server, and that the release notes are present. It runs the

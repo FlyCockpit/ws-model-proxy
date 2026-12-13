@@ -723,48 +723,21 @@ impl ScheduledTask {
         Ok(matches!(output.trim(), "Running" | "Queued"))
     }
 
-    fn names() -> Result<(
-        crate::host::service::task_names::TaskNames,
-        crate::host::service::task_names::Account,
-    )> {
-        let account = crate::host::service::task_scheduler::windows_account()?;
-        Ok((
-            crate::host::service::task_names::TaskNames::new(WINDOWS_TASK_PREFIX, &account),
-            account,
+    fn name() -> Result<String> {
+        let sid = wsmp_windows::current_user_sid().context("reading this user's SID")?;
+        Ok(crate::host::service::task_names::task_name(
+            WINDOWS_TASK_PREFIX,
+            &sid,
         ))
     }
-    fn name() -> Result<String> {
-        Ok(Self::names()?.0.current)
-    }
-    /// The registered dead-man tasks: the SID-named one, and this account's
-    /// 0.4.x one (armed by a 0.4.x `wsmp update` into this build).
-    fn registered() -> Result<Vec<String>> {
-        use crate::host::service::task_names::{Legacy, Presence, Tasks, legacy};
-        let tasks = crate::host::service::task_scheduler::SystemTasks;
-        let (names, account) = Self::names()?;
-        let mut found = Vec::new();
-        match tasks.exists(&names.current)? {
-            Presence::Absent => {}
-            Presence::Present => found.push(names.current.clone()),
-            Presence::Unreadable => anyhow::bail!(
-                "the update dead-man task `{}` exists but this account may not read it",
-                names.current
-            ),
-        }
-        match legacy(&tasks, &names, &account)? {
-            Legacy::Ours(old) => found.push(old),
-            Legacy::NotOurs { name, owner: None } => {
-                static ONCE: std::sync::Once = std::sync::Once::new();
-                ONCE.call_once(|| {
-                    tracing::warn!(
-                        task = %name,
-                        "a wsmp 0.4 update dead-man task could not be confirmed as this account's and is left alone; if it is yours, remove it with `schtasks /Delete /TN {name} /F`"
-                    );
-                });
-            }
-            _ => {}
-        }
-        Ok(found)
+    fn registered() -> Result<Option<String>> {
+        let name = Self::name()?;
+        let present = crate::host::service::task_names::own_task_exists(
+            &crate::host::service::task_scheduler::SystemTasks,
+            &name,
+        )
+        .with_context(|| format!("checking update dead-man task `{name}`"))?;
+        Ok(present.then_some(name))
     }
     fn schtasks(args: &[&str]) -> Result<(bool, String)> {
         let args: Vec<String> = args.iter().map(|arg| (*arg).to_string()).collect();
@@ -780,15 +753,13 @@ impl ScheduledTask {
 #[cfg(windows)]
 impl Scheduler for ScheduledTask {
     fn present(&self) -> Result<bool> {
-        Ok(!Self::registered()?.is_empty())
+        Ok(Self::registered()?.is_some())
     }
     fn running(&self) -> Result<bool> {
-        for name in Self::registered()? {
-            if Self::task_running(&name)? {
-                return Ok(true);
-            }
+        match Self::registered()? {
+            Some(name) => Self::task_running(&name),
+            None => Ok(false),
         }
-        Ok(false)
     }
     fn register(&self, spec: &DeadmanSpec) -> Result<()> {
         let now = super::unix_now();
@@ -835,7 +806,7 @@ impl Scheduler for ScheduledTask {
         Ok(())
     }
     fn remove(&self) -> Result<()> {
-        for name in Self::registered()? {
+        if let Some(name) = Self::registered()? {
             crate::host::service::task_names::delete_verified(
                 &crate::host::service::task_scheduler::SystemTasks,
                 &name,
@@ -850,7 +821,7 @@ impl Scheduler for ScheduledTask {
         Ok(())
     }
     fn remove_for_uninstall(&self) -> Result<()> {
-        for name in Self::registered()? {
+        if let Some(name) = Self::registered()? {
             task_removal::stop_and_delete(self, &name, Duration::from_secs(15))
                 .with_context(|| format!("removing update dead-man task `{name}`"))?;
         }

@@ -71,11 +71,6 @@ export async function resolveRun(db: Db, instanceId: string): Promise<number> {
     where: { id: instanceId },
     select: { runGeneration: true },
   });
-  if (row && row.runGeneration < 1) {
-    throw new Error(
-      "Runtime instance schema backfill not applied: the 1.0 upgrade migration has not run (see UPGRADING.md).",
-    );
-  }
   return row?.runGeneration ?? 0;
 }
 

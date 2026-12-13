@@ -611,46 +611,6 @@ pub struct NodeMetricCommand {
     pub map: Option<BTreeMap<String, ReaderMapEntry>>,
 }
 
-/// The hardware declaration: browser or agent (`Node.declaredResources`), or
-/// the node's `node.info.declared` (which also carries `labels`; the 0.4.0
-/// node never sends one).
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct DeclaredHardware {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kind: Option<HardwareKind>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub memory_gb: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub accelerator_memory_gb: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reserved_memory_gb: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reserved_vram_gb: Option<BTreeMap<String, f64>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gpus: Option<Vec<DeclaredGpu>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub labels: Option<Vec<String>>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum HardwareKind {
-    Cpu,
-    Discrete,
-    Unified,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct DeclaredGpu {
-    pub vendor: GpuVendor,
-    pub index: u8,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    pub vram_gb: f64,
-}
-
 /// Evidence only (hello / `node.state`), never a setting.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

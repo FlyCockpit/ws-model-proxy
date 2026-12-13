@@ -62,7 +62,7 @@ fn program_name(definition: Option<&str>) -> Result<String> {
 /// Captured before deleting definitions, so a renamed relay is checked at the end too.
 #[derive(Debug)]
 pub(crate) struct RelayProcesses {
-    names: Vec<String>,
+    name: String,
     state_dir: String,
 }
 
@@ -71,65 +71,39 @@ impl RelayProcesses {
     pub(crate) fn new() -> Result<Self> {
         use super::super::task_names::Tasks;
         let tasks = super::SystemTasks;
-        let (names, account) = super::relay_task_names()?;
-        let task = super::super::task_names::uninstall_name(&tasks, &names, &account)?;
+        let task = super::windows_task_name()?;
+        let state_dir = std::path::absolute(crate::paths::state_dir()?)
+            .context("resolving the state directory")?
+            .into_os_string()
+            .into_string()
+            .map_err(|_| anyhow::anyhow!("the state directory is not valid UTF-8"))?;
         let definition = super::super::binary::registered_task_definition(
             tasks.exists(&task),
             &task,
             || tasks.definition(&task),
             super::super::binary::kept_task_definition,
         )?;
-        let mut definitions = vec![(task.clone(), definition)];
-        if let Some(old) = &names.legacy
-            && old != &task
-            && tasks.exists(old)? == super::super::task_names::Presence::Present
-        {
-            let xml = super::super::binary::registered_task_definition(
-                Ok(super::super::task_names::Presence::Present),
-                old,
-                || tasks.definition(old),
-                || Ok(None),
-            )?;
-            if xml.as_deref().is_some_and(|xml| {
-                super::super::task_names::task_owner(xml, &account)
-                    == super::super::task_names::Owner::Ours
-            }) {
-                definitions.push((old.clone(), xml));
-            }
-        }
-        Self::capture(&definitions, account.state_dir)
+        Self::capture(&task, definition.as_deref(), state_dir)
     }
 
-    fn capture(definitions: &[(String, Option<String>)], state_dir: String) -> Result<Self> {
-        let mut names = Vec::new();
-        for (task, definition) in definitions {
-            if let Some(xml) = definition {
-                let dir = super::super::state_dir::task_dir(xml).with_context(|| {
-                    format!("cannot read --state-dir from relay task `{task}`; restore its definition, then retry; nothing changed")
-                })?;
-                anyhow::ensure!(
-                    dir.eq_ignore_ascii_case(&state_dir),
-                    "relay tasks `{}` (state directory `{state_dir}`) and `{task}` (state directory `{dir}`) use different state directories; run `wsmp service install` once to retire the old task, then uninstall; nothing changed",
-                    definitions[0].0
-                );
-            }
-            let name = program_name(definition.as_deref())?;
-            if !names
-                .iter()
-                .any(|old: &String| old.eq_ignore_ascii_case(&name))
-            {
-                names.push(name);
-            }
+    fn capture(task: &str, definition: Option<&str>, state_dir: String) -> Result<Self> {
+        if let Some(xml) = definition {
+            let dir = super::super::state_dir::task_dir(xml).with_context(|| {
+                format!("cannot read --state-dir from relay task `{task}`; restore its definition, then retry; nothing changed")
+            })?;
+            anyhow::ensure!(
+                dir.eq_ignore_ascii_case(&state_dir),
+                "relay task `{task}` uses state directory `{dir}`, expected `{state_dir}`; check the task definition, then retry"
+            );
         }
-        Ok(Self { names, state_dir })
+        Ok(Self {
+            name: program_name(definition)?,
+            state_dir,
+        })
     }
 
     fn filter(&self) -> String {
-        self.names
-            .iter()
-            .map(|name| format!("Name='{}'", name.replace('\'', "\\'")))
-            .collect::<Vec<_>>()
-            .join(" OR ")
+        format!("Name='{}'", self.name.replace('\'', "\\'"))
     }
 
     #[cfg(windows)]
@@ -174,49 +148,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn two_owned_tasks_refuse_different_state_and_check_both_programs_for_pre_pipe_children() {
-        let definition = |program, state| {
-            let args = super::super::super::windows_task::arguments(program, "c", state, "l");
-            Some(super::super::super::windows_task::render_xml(
-                "sid", &args, "C:\\",
-            ))
+    fn checks_the_registered_program_and_state_directory_for_pre_pipe_children() {
+        let task = "wsmp-relay-S-1-5-21-1";
+        let definition = |state| {
+            let args = super::super::super::windows_task::arguments(
+                r"C:\bin\renamed.exe",
+                "c",
+                state,
+                "l",
+            );
+            super::super::super::windows_task::render_xml("sid", &args, "C:\\")
         };
-        let mut definitions = vec![
-            (
-                "wsmp-relay-S-1-5-21-1".into(),
-                definition(r"C:\bin\wsmp.exe", r"C:\a"),
-            ),
-            (
-                "wsmp-relay-jo".into(),
-                definition(r"C:\old\renamed.exe", r"C:\b"),
-            ),
-        ];
-        let error = RelayProcesses::capture(&definitions, r"C:\a".into())
-            .expect_err("refuse before either task can be mutated")
+        let error = RelayProcesses::capture(task, Some(&definition(r"C:\b")), r"C:\a".into())
+            .expect_err("refuse a different state directory")
             .to_string();
-        for expected in [
-            "wsmp-relay-S-1-5-21-1",
-            "wsmp-relay-jo",
-            r"C:\a",
-            r"C:\b",
-            "wsmp service install",
-            "then uninstall",
-        ] {
+        for expected in [task, r"C:\a", r"C:\b"] {
             assert!(error.contains(expected), "{error}");
         }
-        definitions[1].1 = definition(r"C:\old\renamed.exe", r"c:\A");
-        let captured = RelayProcesses::capture(&definitions, r"C:\a".into()).expect("same state");
-        assert_eq!(captured.filter(), "Name='wsmp.exe' OR Name='renamed.exe'");
-        // /End removed the hosts, but the renamed legacy child has not opened its pipe yet.
-        let rows = r#"[{"ProcessId":42,"CommandLine":"C:\\old\\renamed.exe run --service --state-dir C:\\a"}]"#;
+        let captured = RelayProcesses::capture(task, Some(&definition(r"c:\A")), r"C:\a".into())
+            .expect("same state");
+        assert_eq!(captured.filter(), "Name='renamed.exe'");
+        let rows = r#"[{"ProcessId":42,"CommandLine":"C:\\bin\\renamed.exe run --service --state-dir C:\\a"}]"#;
         assert!(
             captured
                 .verify_output(rows)
-                .expect_err("legacy survivor")
+                .expect_err("relay survivor")
                 .to_string()
                 .contains("pid 42")
         );
-        captured.verify_output("[]").expect("both exited");
+        captured.verify_output("[]").expect("relay exited");
     }
 
     #[test]

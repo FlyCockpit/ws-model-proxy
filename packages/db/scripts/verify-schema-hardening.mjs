@@ -21,9 +21,132 @@ import {
   readLastSection,
   upgradeHardening,
 } from "../../../scripts/db/generate-initial-migrations.mjs";
-import { diffCatalogs, readSchemaCatalog } from "../../../scripts/db/lib/baseline.mjs";
 import { hardeningSqlBody } from "./hardening-sql.mjs";
 import { currentBlock, registryChecksSql } from "./registry-checks.mjs";
+
+/**
+ * One text row per schema object, schema-independent: the reading session's
+ * search_path is the inspected schema, so pg_get_* print names unqualified.
+ * $1 = schema name. Column order, ownership, privileges, statistics and
+ * sequence positions are deliberately ignored.
+ */
+const CATALOG_SQL = `
+WITH ns AS (SELECT oid, nspname FROM pg_catalog.pg_namespace WHERE nspname = $1),
+extension_members AS (
+  SELECT classid, objid FROM pg_catalog.pg_depend WHERE deptype = 'e'
+)
+SELECT item FROM (
+  SELECT 'relation ' || c.relname || ' kind=' || c.relkind::text
+         || ' persistence=' || c.relpersistence::text || ' rls=' || c.relrowsecurity::text AS item
+    FROM pg_catalog.pg_class c JOIN ns ON c.relnamespace = ns.oid
+   WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f') AND c.relname NOT IN ('_prisma_migrations')
+     AND c.relname NOT LIKE '\\_wmp\\_%'
+     AND NOT EXISTS (SELECT 1 FROM extension_members x WHERE x.classid = 'pg_catalog.pg_class'::regclass AND x.objid = c.oid)
+  UNION ALL
+  SELECT 'column ' || c.relname || '.' || a.attname || ' ' || pg_catalog.format_type(a.atttypid, a.atttypmod)
+         || CASE WHEN a.attnotnull THEN ' not null' ELSE '' END
+         || coalesce(' default ' || pg_catalog.pg_get_expr(d.adbin, d.adrelid), '')
+         || CASE WHEN a.attidentity <> '' THEN ' identity=' || a.attidentity::text ELSE '' END
+         || CASE WHEN a.attgenerated <> '' THEN ' generated=' || a.attgenerated::text ELSE '' END
+         || CASE WHEN a.attcollation <> 0 AND a.attcollation <> t.typcollation
+                 THEN ' collate ' || co.collname ELSE '' END
+    FROM pg_catalog.pg_class c JOIN ns ON c.relnamespace = ns.oid
+    JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+    JOIN pg_catalog.pg_type t ON t.oid = a.atttypid
+    LEFT JOIN pg_catalog.pg_collation co ON co.oid = a.attcollation
+    LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = c.oid AND d.adnum = a.attnum
+   WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f') AND c.relname NOT IN ('_prisma_migrations')
+     AND c.relname NOT LIKE '\\_wmp\\_%'
+     AND NOT EXISTS (SELECT 1 FROM extension_members x WHERE x.classid = 'pg_catalog.pg_class'::regclass AND x.objid = c.oid)
+  UNION ALL
+  SELECT 'constraint ' || coalesce(c.relname, '-') || '.' || k.conname || ' ' || pg_catalog.pg_get_constraintdef(k.oid)
+         || CASE WHEN k.convalidated THEN '' ELSE ' not valid' END
+    FROM pg_catalog.pg_constraint k JOIN ns ON k.connamespace = ns.oid
+    LEFT JOIN pg_catalog.pg_class c ON c.oid = k.conrelid
+   WHERE coalesce(c.relname, '') NOT IN ('_prisma_migrations') AND coalesce(c.relname, '') NOT LIKE '\\_wmp\\_%'
+     AND NOT EXISTS (SELECT 1 FROM extension_members x WHERE x.classid = 'pg_catalog.pg_constraint'::regclass AND x.objid = k.oid)
+     AND NOT EXISTS (SELECT 1 FROM extension_members x WHERE x.classid = 'pg_catalog.pg_class'::regclass AND x.objid = c.oid)
+  UNION ALL
+  -- pg_get_indexdef always qualifies the table.
+  SELECT 'index ' || replace(pg_catalog.pg_get_indexdef(i.indexrelid), ' ON ' || quote_ident($1) || '.', ' ON ')
+    FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class ic ON ic.oid = i.indexrelid
+    JOIN ns ON ic.relnamespace = ns.oid JOIN pg_catalog.pg_class tc ON tc.oid = i.indrelid
+   WHERE tc.relname NOT IN ('_prisma_migrations') AND tc.relname NOT LIKE '\\_wmp\\_%'
+     AND NOT EXISTS (SELECT 1 FROM extension_members x WHERE x.classid = 'pg_catalog.pg_class'::regclass AND x.objid = ic.oid)
+     AND NOT EXISTS (SELECT 1 FROM extension_members x WHERE x.classid = 'pg_catalog.pg_class'::regclass AND x.objid = tc.oid)
+  UNION ALL
+  SELECT 'trigger ' || replace(pg_catalog.pg_get_triggerdef(t.oid), ' ON ' || quote_ident($1) || '.', ' ON ')
+         || ' enabled=' || t.tgenabled::text
+    FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
+    JOIN ns ON c.relnamespace = ns.oid
+   WHERE NOT t.tgisinternal
+     AND NOT EXISTS (SELECT 1 FROM extension_members x WHERE x.classid = 'pg_catalog.pg_trigger'::regclass AND x.objid = t.oid)
+     AND NOT EXISTS (SELECT 1 FROM extension_members x WHERE x.classid = 'pg_catalog.pg_class'::regclass AND x.objid = c.oid)
+  UNION ALL
+  SELECT 'routine ' || p.proname || '(' || pg_catalog.pg_get_function_identity_arguments(p.oid) || ') '
+         || md5(regexp_replace(pg_catalog.pg_get_functiondef(p.oid),
+                  '^CREATE OR REPLACE (FUNCTION|PROCEDURE) [^(]*\\(', 'CREATE OR REPLACE \\1 ' || p.proname || '('))
+    FROM pg_catalog.pg_proc p JOIN ns ON p.pronamespace = ns.oid
+   WHERE p.prokind IN ('f', 'p') AND p.proname <> 'wmp_schema_hardening_state'
+     AND NOT EXISTS (SELECT 1 FROM extension_members x WHERE x.classid = 'pg_catalog.pg_proc'::regclass AND x.objid = p.oid)
+  UNION ALL
+  SELECT 'enum ' || t.typname || ' (' || string_agg(e.enumlabel, ', ' ORDER BY e.enumsortorder) || ')'
+    FROM pg_catalog.pg_type t JOIN ns ON t.typnamespace = ns.oid
+    JOIN pg_catalog.pg_enum e ON e.enumtypid = t.oid
+   WHERE NOT EXISTS (SELECT 1 FROM extension_members x WHERE x.classid = 'pg_catalog.pg_type'::regclass AND x.objid = t.oid)
+   GROUP BY t.typname
+  UNION ALL
+  SELECT 'type ' || t.typname || ' kind=' || t.typtype::text
+    FROM pg_catalog.pg_type t JOIN ns ON t.typnamespace = ns.oid
+   WHERE NOT EXISTS (SELECT 1 FROM extension_members x WHERE x.classid = 'pg_catalog.pg_type'::regclass AND x.objid = t.oid)
+     AND t.typtype IN ('d', 'c') AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class c WHERE c.oid = t.typrelid AND c.relkind <> 'c')
+  UNION ALL
+  SELECT 'sequence ' || c.relname || ' ' || pg_catalog.format_type(s.seqtypid, NULL)
+         || ' start=' || s.seqstart || ' increment=' || s.seqincrement || ' min=' || s.seqmin
+         || ' max=' || s.seqmax || ' cycle=' || s.seqcycle::text
+         || coalesce(' owned by ' || oc.relname || '.' || oa.attname, '')
+    FROM pg_catalog.pg_class c JOIN ns ON c.relnamespace = ns.oid
+    JOIN pg_catalog.pg_sequence s ON s.seqrelid = c.oid
+    LEFT JOIN pg_catalog.pg_depend dep ON dep.objid = c.oid AND dep.classid = 'pg_catalog.pg_class'::regclass
+         AND dep.refclassid = 'pg_catalog.pg_class'::regclass AND dep.deptype IN ('a', 'i')
+    LEFT JOIN pg_catalog.pg_class oc ON oc.oid = dep.refobjid
+    LEFT JOIN pg_catalog.pg_attribute oa ON oa.attrelid = dep.refobjid AND oa.attnum = dep.refobjsubid
+   WHERE NOT EXISTS (SELECT 1 FROM extension_members x WHERE x.classid = 'pg_catalog.pg_class'::regclass AND x.objid = c.oid)
+  UNION ALL
+  SELECT 'policy ' || c.relname || '.' || pol.polname || ' ' || pol.polcmd::text || ' '
+         || coalesce(pg_catalog.pg_get_expr(pol.polqual, pol.polrelid), '') || ' '
+         || coalesce(pg_catalog.pg_get_expr(pol.polwithcheck, pol.polrelid), '')
+    FROM pg_catalog.pg_policy pol JOIN pg_catalog.pg_class c ON c.oid = pol.polrelid
+    JOIN ns ON c.relnamespace = ns.oid
+   WHERE NOT EXISTS (SELECT 1 FROM extension_members x WHERE x.classid = 'pg_catalog.pg_policy'::regclass AND x.objid = pol.oid)
+     AND NOT EXISTS (SELECT 1 FROM extension_members x WHERE x.classid = 'pg_catalog.pg_class'::regclass AND x.objid = c.oid)
+  UNION ALL
+  SELECT 'extension ' || x.extname
+    FROM pg_catalog.pg_extension x JOIN ns ON x.extnamespace = ns.oid
+) items ORDER BY item`;
+
+/**
+ * Read the catalog rows of `schema`, with search_path set to it for the
+ * duration of the caller's transaction (SET LOCAL).
+ * @param {import("pg").Client} client inside an open transaction
+ */
+async function readSchemaCatalog(client, schema) {
+  await client.query(`SET LOCAL search_path TO ${client.escapeIdentifier(schema)}`);
+  const { rows } = await client.query(CATALOG_SQL, [schema]);
+  return rows.map((row) => row.item);
+}
+
+/** Pure: what only one side has. */
+function diffCatalogs(expected, live) {
+  const want = new Set(expected);
+  const have = new Set(live);
+  return {
+    missing: expected.filter((item) => !have.has(item)),
+    // Provider-installed extensions are allowed; an extension required by the
+    // baseline must still be present (the missing side remains strict).
+    unexpected: live.filter((item) => !want.has(item) && !item.startsWith("extension ")),
+  };
+}
 
 const sqlPath = fileURLToPath(new URL("../prisma/schema-hardening.sql", import.meta.url));
 const schemaDir = fileURLToPath(new URL("../prisma/schema/", import.meta.url));

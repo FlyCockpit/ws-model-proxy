@@ -10,7 +10,6 @@ import { env } from "@ws-model-proxy/env/server";
 import { WebSocketServer } from "ws";
 import { createApp } from "./app.js";
 import { installBetterCallErrorLogShim } from "./better-call-error-log-shim.js";
-import { assertDatabaseBackfilled } from "./database-backfill-startup.js";
 import { startOauthCleanup } from "./mcp/oauth-cleanup.js";
 import { startMediaCleanup } from "./media/cleanup.js";
 import { startAffinityAuthorityMaintenance } from "./model-api/cache-affinity-maintenance.js";
@@ -130,7 +129,6 @@ async function waitForDependencies() {
 }
 
 await waitForDependencies();
-await assertDatabaseBackfilled();
 await syncPasswordPepper(prisma, passwordPepper);
 
 // ---------------------------------------------------------------------------

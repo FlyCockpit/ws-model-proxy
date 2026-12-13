@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
 /**
  * Container migration runner (the app image).
  *
@@ -25,16 +24,12 @@ import { randomBytes } from "node:crypto";
  *     (scripts/db/lib/contracts.mjs). That phase never fails the start: its
  *     errors are logged and the runner still exits 0.
  *
- *     A database with tables but no migration history (a released 0.4.3
- *     deployment, created by `prisma db push`) is adopted under the lock when
- *     its schema is exactly 0_init's: 0_init is recorded as applied and the
- *     one-time 0.4.3 → 1.0 migration follows. Any other schema is refused
- *     with the differences listed (scripts/db/lib/baseline.mjs).
+ *     A database with tables but no migration history is refused untouched.
+ *     A 0.4.x database must finish upgrading on v1.1.2 first.
  *
  *   node scripts/db/migrate-runtime.mjs wait
  *     Followers (MIGRATE_ON_START=false). Read-only except for registering
- *     this instance: waits up to a fixed 300 s for `up-to-date` (also while a
- *     database without history waits to be adopted); refuses a failed
+ *     this instance: waits up to a fixed 300 s for `up-to-date`; refuses a failed
  *     migration that no runner is working on.
  *
  *   --role server|worker names this instance in the registry (both modes).
@@ -84,21 +79,11 @@ import { randomBytes } from "node:crypto";
  *
  * Never prints DATABASE_URL.
  */
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { hostname } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import {
-  BASELINE_GUIDE,
-  BASELINE_MIGRATION,
-  BASELINE_RELEASE,
-  BASELINE_VARIANTS,
-  BASELINES_DIR,
-  compareBaseline,
-  describeDifferences,
-  upgradeAdmitted,
-} from "./lib/baseline.mjs";
 import {
   admit,
   applyContract,
@@ -118,12 +103,14 @@ import {
   validateContract,
 } from "./lib/contracts.mjs";
 import {
+  BASELINE_MIGRATION,
   MIGRATION_RUNNER_LOCK_KEY,
   pgConnectionString,
   prismaSchemaName,
   readMigrationState,
   readMigrationsFolder,
   safeError,
+  UPGRADE_MIGRATION,
 } from "./lib/migration-state.mjs";
 import { loadPg, MIGRATIONS_DIR, prisma, ROOT, SCHEMA_DIR } from "./lib/prisma.mjs";
 import {
@@ -165,12 +152,6 @@ export const PREDEPLOY_CATALOG_TIMEOUT_MS = 10_000;
  * running at the deadline (≤ CONTRACT_PREAMBLE_TIMEOUT_MS) runs past it.
  */
 export const CONTRACT_RUN_BUDGET_MS = 30_000;
-/**
- * The one-time adoption of a database without migration history
- * (adoptBaseline): 0_init applied and rolled back in a temporary schema, and
- * both catalogs read. Typically 1–3 s.
- */
-export const BASELINE_COMPARE_TIMEOUT_MS = 30_000;
 /** Child timeout of the image-schema diff (`prisma migrate diff --from-empty --to-schema`). */
 export const IMAGE_SCHEMA_TIMEOUT_MS = 20_000;
 /** The scheduled deletions phase's catalog read (readLiveCatalog with defaults), all queries together. */
@@ -189,7 +170,7 @@ export const RUNTIME_STEP_TIMEOUT_MS = 2_000;
  */
 // Read by scripts/check-docker-copy.ts to enforce the image startup budget.
 export const RUNTIME_STEPS = 5;
-/** 0.4.3 schema-sync lock: serialize old replicas with adoption and upgrade. */
+/** 0.4.x schema-sync lock, to keep a stale schema writer from racing migrations. */
 const LEGACY_SCHEMA_SYNC_LOCK_KEY = 1145389648;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const RUNBOOK = "docs/schema-migrations.md § Recovery runbook";
@@ -216,10 +197,7 @@ class Refusal extends Error {}
  * @param {{ mode?: "apply" | "wait", role?: string, env?: NodeJS.ProcessEnv, migrationsDir?: string,
  *   pg?: typeof import("pg"), runPrisma?: typeof prisma, backupHook?: string,
  *   waitTimeoutMs?: number, pollMs?: number, connectRetryMs?: number,
- *   contracts?: ContractOptions | false,
- *   compareBaseline?: (client: import("pg").Client, init: { name: string, sql: string }) =>
- *     Promise<{ equal: boolean, missing: string[], unexpected: string[], liveCount: number }> }} [options]
- *   compareBaseline: test seam for adoptBaseline's catalog comparison.
+ *   contracts?: ContractOptions | false }} [options]
  * @returns {Promise<number>} exit code
  */
 export async function run(options = {}) {
@@ -260,7 +238,6 @@ export async function run(options = {}) {
       instanceId,
       host: hostname(),
       contracts: options.contracts ?? {},
-      compareBaseline: options.compareBaseline,
       state: () => readMigrationState({ databaseUrl, migrationsDir, pg }),
     };
     if (mode === "wait") return await waitMode(ctx, options);
@@ -302,101 +279,10 @@ function refuseCommon(state) {
     throw new Refusal(
       "the database already has tables but no Prisma migration history (_prisma_migrations), so this " +
         "runner cannot tell what schema it holds. Check that DATABASE_URL names this app's database. " +
+        "To upgrade a 0.4.x database, deploy v1.1.2 first and let its migrations finish. " +
         `See ${NO_HISTORY}.`,
     );
   }
-}
-
-/**
- * BASELINE_VARIANTS with their SQL, read from the baselines directory next to
- * the migrations. A missing file only means that variant is never adopted.
- */
-export function readBaselineVariants(migrationsDir) {
-  return BASELINE_VARIANTS.flatMap(({ label, file }) => {
-    const full = path.join(migrationsDir, "..", BASELINES_DIR, file);
-    return existsSync(full) ? [{ label, file, sql: readFileSync(full, "utf8") }] : [];
-  });
-}
-
-/**
- * no-history-nonempty under the runner lock: adopt a released 0.4.3 database,
- * or one of a 0.4.x build after it (BASELINE_VARIANTS; lib/baseline.mjs).
- * Only when its schema is exactly 0_init's (or 0_init's plus a variant's) is
- * 0_init recorded as applied; anything else is refused with the differences,
- * and nothing is changed.
- */
-async function adoptBaseline(ctx, lock) {
-  const init = readMigrationsFolder(ctx.migrationsDir).find((m) => m.name === BASELINE_MIGRATION);
-  if (!init || !checkWrapper(init.sql).ok) refuseCommon({ state: "no-history-nonempty" });
-  const variants = readBaselineVariants(ctx.migrationsDir);
-  log(
-    `the database has tables but no migration history: comparing its schema with ${BASELINE_MIGRATION} (the ${BASELINE_RELEASE} schema)…`,
-  );
-  let client;
-  try {
-    client = await openClient(ctx, RUNNER_APP_NAME);
-  } catch (error) {
-    throw new Refusal(`cannot reach the database (${safeError(error)}). ${RUNBOOK}.`);
-  }
-  let result;
-  let timedOut = false;
-  // Ending the session aborts the comparison; its transaction never commits.
-  const timer = setTimeout(() => {
-    timedOut = true;
-    client.end().catch(() => {});
-  }, BASELINE_COMPARE_TIMEOUT_MS);
-  try {
-    result = ctx.compareBaseline
-      ? await ctx.compareBaseline(client, init, variants)
-      : await compareBaseline(client, {
-          schema: ctx.schema,
-          body: unwrapBody(init.sql),
-          scratchName: `_wmp_baseline_${randomBytes(8).toString("hex")}`,
-          timeoutMs: BASELINE_COMPARE_TIMEOUT_MS,
-          variants,
-        });
-  } catch (error) {
-    const why = timedOut
-      ? `it took longer than ${BASELINE_COMPARE_TIMEOUT_MS / 1000} s`
-      : safeError(error);
-    throw new Refusal(
-      `could not compare the database with ${BASELINE_MIGRATION} (${why}); nothing was changed. ` +
-        `The runner needs to create (and roll back) a temporary schema in this database for the comparison. See ${BASELINE_GUIDE}.`,
-    );
-  } finally {
-    clearTimeout(timer);
-    await client.end().catch(() => {});
-  }
-  if (!result.equal) {
-    loud([
-      `NOT ADOPTED: this database has tables but no migration history, and its schema is not the ${BASELINE_RELEASE} schema (${BASELINE_MIGRATION}).`,
-      ...describeDifferences(result),
-    ]);
-    throw new Refusal(
-      `the database's schema differs from ${BASELINE_MIGRATION} (${result.missing.length} missing, ${result.unexpected.length} unexpected; listed above), ` +
-        "so it was not adopted and nothing was changed. If DATABASE_URL names another app's database, fix DATABASE_URL. " +
-        `A ws-model-proxy database older than ${BASELINE_RELEASE}: start the ${BASELINE_RELEASE} image once with APPLY_SCHEMA=safe, then this image. ` +
-        `A ${BASELINE_RELEASE} database that was changed by hand: undo those changes (or restore a backup) and start again. ` +
-        (variants.length
-          ? `It is not the schema of ${variants.map((v) => `the ${v.label}`).join(" or ")} either. `
-          : "") +
-        `See ${BASELINE_GUIDE}.`,
-    );
-  }
-  lock.assertHeld(`recording ${BASELINE_MIGRATION} as applied`);
-  const resolved = await ctx.runPrisma(["migrate", "resolve", "--applied", BASELINE_MIGRATION], {
-    env: { DATABASE_URL: ctx.databaseUrl },
-  });
-  if (resolved.code !== 0)
-    throw new Refusal(
-      `prisma migrate resolve --applied ${BASELINE_MIGRATION} failed (exit ${resolved.code}). ${RUNBOOK}.`,
-    );
-  const variant = result.variant && variants.find((v) => v.label === result.variant);
-  log(
-    variant
-      ? `adopted a database of the ${variant.label}: its schema matches ${BASELINE_MIGRATION} plus ${BASELINES_DIR}/${variant.file} exactly (${result.liveCount} objects); ${BASELINE_MIGRATION} is now recorded as applied.`
-      : `adopted a ${BASELINE_RELEASE} database: its schema matches ${BASELINE_MIGRATION} exactly (${result.liveCount} objects), which is now recorded as applied.`,
-  );
 }
 
 /** db-ahead where admission does not apply (mid-run, or with pending/failed migrations). */
@@ -630,8 +516,7 @@ async function applyMode(ctx, options) {
   // Connection retries first (the database may still be starting), and the
   // states that need no lock are refused (or admitted) before taking it.
   const initial = await readyState(ctx, options, deadline);
-  // no-history-nonempty is decided under the lock (adoptBaseline).
-  refuseUnreachable(initial);
+  refuseCommon(initial);
   if (initial.state === "db-ahead" && !needsReconcile(initial, ctx.releases))
     return await admitOlderImage(ctx, initial);
   const lock = await acquireRunnerLock(ctx, deadline, pollMs, timeoutMs);
@@ -646,10 +531,6 @@ async function applyMode(ctx, options) {
 async function applyLocked(ctx, lock, deadline, pollMs) {
   // Re-read: another runner may have finished everything while we waited.
   let state = await ctx.state();
-  if (state.state === "no-history-nonempty") {
-    await adoptBaseline(ctx, lock);
-    state = await ctx.state();
-  }
   refuseCommon(state);
   /** @type {{ ran: boolean, label: string | null } | null} */
   let backup = null;
@@ -721,8 +602,7 @@ async function applyLocked(ctx, lock, deadline, pollMs) {
 
   // Pre-deploy gates, before anything mutates the history (§1.14 step 3).
   const toApply = [...recoverable.map((f) => f.name), ...state.pending];
-  // A failed manual 0_init attempt can leave history on a released schema.
-  // No successful history alone does not prove that the database is empty.
+  // A failed manual 0_init can leave migration history on a nonempty schema.
   let freshDatabase = false;
   if (state.applied.length === 0 && toApply[0] === BASELINE_MIGRATION) {
     const client = await openClient(ctx, RUNNER_APP_NAME);
@@ -964,10 +844,12 @@ async function preDeployGates(ctx, { toApply, freshDatabase, byName, appliedName
     for (const item of analysis.notAnalyzed)
       if (item.reviewed === null) why.push(`line ${item.line} not analyzed: ${item.reason}`);
     if (why.length) {
-      // The one-time 0.4.3 → 1.0 migration rewrites the released hardening in
-      // place; it runs only right after 0_init (lib/baseline.mjs).
-      if (upgradeAdmitted(name, appliedNames) || (freshDatabase && name === BASELINE_MIGRATION))
-        upgrade.push(name);
+      // Keep interrupted initial deployments resumable at either of the first two migrations.
+      const initialUpgrade =
+        name === UPGRADE_MIGRATION &&
+        (appliedNames.length === 0 ||
+          (appliedNames.length === 1 && appliedNames[0] === BASELINE_MIGRATION));
+      if (initialUpgrade || (freshDatabase && name === BASELINE_MIGRATION)) upgrade.push(name);
       else breaking.push(`${name} (${why.join("; ")})`);
     }
     catalog = catalogFromSql(sql, catalog);
@@ -997,7 +879,7 @@ async function preDeployGates(ctx, { toApply, freshDatabase, byName, appliedName
     );
   else if (upgrade.length)
     log(
-      `applying the one-time baseline / 0.4.3 → 1.0 upgrade migration(s) ${upgrade.join(", ")} in place (they carry the database hardening; see ${BASELINE_GUIDE}).`,
+      `applying the one-time baseline / 0.4.3 → 1.0 upgrade migration(s) ${upgrade.join(", ")} in place (they carry the database hardening).`,
     );
 
   const all = [...byName.values()];
@@ -1413,7 +1295,7 @@ async function waitMode(ctx, options) {
     // Replaced migrations: the leader reconciles them onto their release.
     if (state.state === "db-ahead" && !needsReconcile(state, ctx.releases))
       return await admitOlderImage(ctx, state);
-    // no-history-nonempty: the migrating service may be adopting it (adoptBaseline).
+    if (state.state === "no-history-nonempty") refuseCommon(state);
     // A runner holding its lock (or Prisma's) is still working on the
     // failure: between a failure and its one automatic retry, or waiting.
     if (state.state === "failed" && !state.inProgress && !state.runnerActive) {

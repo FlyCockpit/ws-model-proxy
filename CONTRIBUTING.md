@@ -56,13 +56,12 @@ pnpm --filter web build
 
 ### Docker test harnesses
 
-`pnpm test:pg`, `pnpm backup:test`, `pnpm db:test-migrations` and `pnpm db:test-adopt-released`
+`pnpm test:pg`, `pnpm backup:test` and `pnpm db:test-migrations`
 start throwaway Docker containers (the backup test also a network and a tools image). Each
 names them `<prefix>-…`: `test:pg` `<prefix>-test-pg-<run>` (default prefix `wsmp`),
 `backup:test` `<prefix>-backup-pg-…`, `-backup-net-…`, `-backup-tool-…` and the
 `<prefix>-backup-test-tools:pg17` image (default `wmp`), `db:test-migrations` `<prefix>-<hex>`
-(default `wmp-test-migrations`) and `db:test-adopt-released` `<prefix>-fx-release-<hex>`
-(default `wmp`). Set `TEST_CONTAINER_PREFIX=<name>` to keep a shared machine's
+(default `wmp-test-migrations`). Set `TEST_CONTAINER_PREFIX=<name>` to keep a shared machine's
 or a CI job's fixtures in their own namespace; `--container-prefix <name>` (after `--` with
 pnpm) overrides the variable. A prefix is lowercase letters and digits joined by `.`, `_`,
 `__` or `-`, at most 24 characters; an empty or invalid one is an error before anything is

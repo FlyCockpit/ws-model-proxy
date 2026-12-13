@@ -1,7 +1,6 @@
 //! Inference engine detection and live load parsing.
 //!
-//! Detection runs at probe time (connect, reconnect) and reads
-//! static facts: slot count, per-slot context, KV capacity. Load sampling runs
+//! Runtime discovery can read static facts such as slot count and context size. Load sampling runs
 //! on the telemetry thread (`crate::services::telemetry`) and reads running/waiting
 //! counts. Every parser here is pure so recorded fixtures can test it.
 //!
@@ -29,8 +28,6 @@ pub(crate) const METRICS_BODY_LIMIT: u64 = 2 * 1024 * 1024;
 const SLOTS_BODY_LIMIT: u64 = 4 * 1024 * 1024;
 /// Most samples read from one Prometheus exposition.
 const PROMETHEUS_SAMPLE_LIMIT: usize = 20_000;
-/// Detection requests at probe time.
-pub const DETECT_TIMEOUT: Duration = Duration::from_secs(3);
 /// Load scrapes on the telemetry thread; shorter than the sampling interval.
 pub const LOAD_TIMEOUT: Duration = Duration::from_secs(2);
 const SERVED_ALIAS_LIMIT: usize = 64;
@@ -151,27 +148,6 @@ pub(crate) fn read_decoded_body(body: &mut ureq::Body, limit: u64) -> Result<Str
         anyhow::bail!("the decoded response body exceeds {limit} bytes");
     }
     String::from_utf8(decoded).context("the response body is not UTF-8")
-}
-
-/// Detect the engine and its static facts. `models` are the ids and
-/// `max_model_len` values from `/v1/models`. A declared engine probes only
-/// its own route; `generic` probes nothing.
-pub fn detect_engine(
-    endpoint: &EndpointConfig,
-    models: &[(String, Option<u64>)],
-) -> DetectedEngine {
-    let agent = match http_agent(DETECT_TIMEOUT) {
-        Ok(agent) => Some(agent),
-        Err(error) => {
-            tracing::warn!(error = %error, "engine detection skipped: TLS initialization failed");
-            None
-        }
-    };
-    let fetch = |route: &str, limit: u64| {
-        let agent = agent.as_ref()?;
-        fetch_route(agent, endpoint, route, limit).ok()
-    };
-    detect_with(endpoint.engine.declared_kind(), models, fetch)
 }
 
 /// Detection over an injected fetcher, so fixtures can drive it.
@@ -1128,7 +1104,7 @@ mod tests {
             base_url,
             ..EndpointConfig::default()
         };
-        let agent = http_agent(DETECT_TIMEOUT).expect("http agent");
+        let agent = http_agent(Duration::from_secs(3)).expect("http agent");
         let result = fetch_route(&agent, &endpoint, "props", limit);
         server.join().expect("test engine thread");
         Some(result)

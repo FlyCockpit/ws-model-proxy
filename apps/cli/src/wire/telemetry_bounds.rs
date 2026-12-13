@@ -393,7 +393,6 @@ mod tests {
             ]),
             execution_mechanism: None,
             version: Some("v".repeat(100)),
-            declared: None,
         };
         conform_node_info(&mut info);
         let os = info.os.as_ref().expect("os");

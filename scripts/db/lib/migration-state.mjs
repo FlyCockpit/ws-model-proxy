@@ -39,6 +39,11 @@ export const PRISMA_ADVISORY_LOCK = 72707369;
  */
 export const MIGRATION_RUNNER_LOCK_KEY = 72707370;
 
+/** The immutable first two migrations, applied when initializing a new database. */
+export const BASELINE_MIGRATION = "0_init";
+export const UPGRADE_MIGRATION = "20261112000000_upgrade_to_1_0_0";
+export const ONE_TIME_MIGRATIONS = new Set([BASELINE_MIGRATION, UPGRADE_MIGRATION]);
+
 /**
  * Is a single-key (bigint) session advisory lock granted to any session in the
  * current database? For keys below 2^32: classid 0, objid = key, objsubid 1.
@@ -142,22 +147,27 @@ export async function readMigrationState({
   try {
     const runner = await client.query(ADVISORY_HELD_SQL, [MIGRATION_RUNNER_LOCK_KEY]);
     base.runnerActive = Boolean(runner.rows[0].held);
-    const table = await client.query(
-      "SELECT to_regclass(format('%I._prisma_migrations', $1::text)) AS t",
+    // Read history presence and application tables in one catalog snapshot. A
+    // concurrent initializer can create both between two separate statements.
+    const {
+      rows: [catalog],
+    } = await client.query(
+      `SELECT count(*) FILTER (WHERE c.relname = '_prisma_migrations') > 0 AS has_history,
+              count(*) FILTER (
+                WHERE c.relkind IN ('r', 'p') AND c.relname <> '_prisma_migrations'
+                  AND NOT EXISTS (
+                    SELECT 1 FROM pg_catalog.pg_depend d
+                     WHERE d.classid = 'pg_catalog.pg_class'::regclass
+                       AND d.objid = c.oid AND d.deptype = 'e'
+                  )
+              ) > 0 AS has_app_tables
+         FROM pg_catalog.pg_class c
+         JOIN pg_catalog.pg_namespace ns ON ns.oid = c.relnamespace
+        WHERE ns.nspname = $1`,
       [schema],
     );
-    if (!table.rows[0].t) {
-      const tables = await client.query(
-        `SELECT count(*)::int AS n FROM pg_catalog.pg_tables WHERE schemaname = $1
-           AND NOT EXISTS (
-             SELECT 1 FROM pg_catalog.pg_depend d
-              WHERE d.classid = 'pg_catalog.pg_class'::regclass
-                AND d.objid = format('%I.%I', schemaname, tablename)::regclass
-                AND d.deptype = 'e'
-           )`,
-        [schema],
-      );
-      if (tables.rows[0].n > 0) return { ...base, state: "no-history-nonempty" };
+    if (!catalog.has_history) {
+      if (catalog.has_app_tables) return { ...base, state: "no-history-nonempty" };
       return {
         ...base,
         pending: base.local,

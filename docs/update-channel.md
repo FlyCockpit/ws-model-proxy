@@ -169,10 +169,10 @@ No systemd, login session, Docker daemon or root account is needed for the harne
 ```sh
 WSMP_E2E_DATABASE_URL='<isolated schema-ready database URL>' pnpm test:e2e:update-channel
 # One released CLI and server mode:
-WSMP_E2E_DATABASE_URL='<isolated schema-ready database URL>' pnpm test:e2e:update-channel --version 1.0.1 --mode bump
+WSMP_E2E_DATABASE_URL='<isolated schema-ready database URL>' pnpm test:e2e:update-channel --version 1.0.0 --mode bump
 ```
 
-The default matrix checks 1.0.0, 1.0.1, 1.1.0, 1.1.1, and 1.1.2 musl binaries against the current relay
+The default matrix checks pinned 1.0.0 and 1.1.2 musl binaries against the current relay
 and a server with a simulated next major relay protocol. Each pair checks successful
 update/confirmation,
 a correctly checksummed build that never confirms and must roll back, and a
@@ -270,20 +270,19 @@ nice -n 10 node --test scripts/e2e/update-channel/paths.test.mjs
 nice -n 10 node --test scripts/e2e/update-channel/cleanup.test.mjs
 ```
 
-After publishing each release, add its version to
-[`released-cli.json`](../apps/cli/tests/compat/released-cli.json). Copy the SHA-256
-values from the GitHub release's `.sha256` files, including at least Linux x86_64
-musl and Apple aarch64 Darwin (also GNU when published). Set `relayProtocol` to the
-released binary's relay version (`"4.0"` for 1.0.0, 1.0.1, 1.1.0, 1.1.1, and 1.1.2). Keep all previous releases.
-Use `wsmp-<target>.tar.xz` as the file name, run the list helper test, then run the
-full matrix. Both release preflight and the CI job `update-channel-compat` run
-`node scripts/e2e/update-channel/check-releases.mjs` from the repository root. It
-queries tags directly from the canonical repository,
-`https://github.com/FlyCockpit/ws-model-proxy.git`, and requires every published
-stable `vX.Y.Z` at or above `v1.0.0` in the list, including intermediate releases.
-Prereleases and older tags
-are excluded. A tag-query failure fails the check. `git ls-remote` works with a
-shallow checkout and does not rely on a fork's `origin` or local tags.
+After a stable release, update
+[`released-cli.json`](../apps/cli/tests/compat/released-cli.json) with the first and latest
+released CLIs for each distinct relay protocol. Keep one pin when both are the same
+release. Relay 4.0 currently uses 1.0.0 and 1.1.2. Copy the SHA-256 values from the
+GitHub release's `.sha256` files for at least Linux x86_64 musl and Apple aarch64 Darwin,
+plus GNU when published. Use `wsmp-<target>.tar.xz` as the archive name and set
+`relayProtocol` to the released binary's protocol.
+
+Release preflight and CLI CI run `node scripts/e2e/update-channel/check-releases.mjs`.
+The check queries tags from the canonical repository, verifies each pin is published, and
+requires the oldest and newest stable supported tags to be pinned. Manifest validation
+caps each protocol at two pins. Tag-query errors fail the check. Run the list helper
+tests and the full matrix after updating the pins.
 
 For forks or offline work only, `WSMP_COMPAT_SKIP_RELEASE_CHECK=1` is an escape
 hatch that skips this completeness check with a loud warning. Use it only when

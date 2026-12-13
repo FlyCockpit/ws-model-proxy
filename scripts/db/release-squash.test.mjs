@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { describe, test } from "node:test";
-import { BASELINE_MIGRATION, UPGRADE_MIGRATION } from "./lib/baseline.mjs";
+import { BASELINE_MIGRATION, UPGRADE_MIGRATION } from "./lib/migration-state.mjs";
 import { wrappedBody } from "./lib/replaces.mjs";
 import { checkWrapper, wrapTransactional } from "./lib/sql.mjs";
 import { buildRelease, releaseSlug } from "./release-squash.mjs";

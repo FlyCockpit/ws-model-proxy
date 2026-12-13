@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { checkPublishedReleases, checkReleases } from "./check-releases.mjs";
 
-test("every stable tag since v1.0.0 must be pinned, including intermediate releases", () => {
+test("accepts representative pins and requires the oldest and newest supported stable tags", () => {
   const tags = [
     "aaa\trefs/tags/v0.9.9",
     "abc\trefs/tags/v1.0.0",
@@ -13,10 +13,6 @@ test("every stable tag since v1.0.0 must be pinned, including intermediate relea
     "pqr\trefs/tags/other",
   ].join("\n");
   assert.throws(
-    () => checkPublishedReleases(tags, [{ version: "1.0.0" }, { version: "1.10.0" }]),
-    /v1\.0\.1 is missing/,
-  );
-  assert.throws(
     () => checkPublishedReleases(tags, [{ version: "1.0.1" }, { version: "1.10.0" }]),
     /v1\.0\.0 is missing/,
   );
@@ -24,10 +20,19 @@ test("every stable tag since v1.0.0 must be pinned, including intermediate relea
     () => checkPublishedReleases(tags, [{ version: "1.0.0" }, { version: "1.0.1" }]),
     /v1\.10\.0 is missing/,
   );
+  assert.throws(
+    () =>
+      checkPublishedReleases(tags, [
+        { version: "1.0.0" },
+        { version: "1.10.0" },
+        { version: "2.0.0" },
+      ]),
+    /v2\.0\.0 has no published stable tag/,
+  );
   assert.deepEqual(
     checkPublishedReleases(
       tags,
-      ["1.0.0", "1.0.1", "1.10.0"].map((version) => ({ version })),
+      ["1.0.0", "1.10.0"].map((version) => ({ version })),
     ),
     ["1.0.0", "1.0.1", "1.10.0"],
   );
@@ -68,7 +73,7 @@ test("release check queries canonical tags without relying on origin or checkout
     stderr: () => assert.fail("unexpected skip"),
   });
   assert.equal(calls, 1);
-  assert.match(output.join(""), /All 1 published stable releases/);
+  assert.match(output.join(""), /Verified 1 published CLI pins/);
 });
 
 test("only the explicit fork/offline escape hatch skips and prints a loud warning", async () => {
@@ -106,6 +111,6 @@ test("release check fails on missing pins and an empty canonical tag response", 
         load: async () => [{ version: "1.0.0" }],
         stdout: () => assert.fail("failed coverage must not report success"),
       }),
-      /missing|No published/,
+      /no published stable tag|No published/,
     );
 });

@@ -3,12 +3,11 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 
 use super::*;
-use crate::node::config::{ModelConfig, OpenAiCompatibleCapabilities};
+use crate::node::config::ModelConfig;
 
 mod vllm;
 use crate::wire::protocol::runtime_spec::{
     RealtimeAdapter as SpecAdapter, RealtimeProfile as RealtimeTranscriptionProfile,
-    TranscriptionProfile,
 };
 
 const SESSION: &str = "AAECAwQFBgcICQoLDA0ODw";
@@ -151,16 +150,12 @@ pub(crate) fn endpoint(
     base_url: &str,
     realtime: Option<RealtimeTranscriptionProfile>,
 ) -> EndpointConfig {
-    let profile = TranscriptionProfile {
-        realtime,
-        ..Default::default()
-    };
     EndpointConfig {
         slug: slug.to_string(),
         label: slug.to_string(),
         base_url: base_url.to_string(),
         enabled: true,
-        default_capabilities: OpenAiCompatibleCapabilities::transcription(Some(&profile)),
+        realtime,
         models: vec![ModelConfig {
             upstream_model_id: MODEL.to_string(),
             ..Default::default()

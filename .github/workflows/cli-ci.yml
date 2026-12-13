@@ -74,9 +74,9 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Prepare the isolated database through the migration runner
         run: node scripts/db/migrate-runtime.mjs apply
-      - name: Check every published CLI is in the compatibility list
+      - name: Verify the representative CLI release pins
         run: node scripts/e2e/update-channel/check-releases.mjs
-      - name: Check release list completeness helpers
+      - name: Check representative release pin helpers
         run: nice -n 10 node --test scripts/e2e/update-channel/check-releases.test.mjs
       - name: Check run-wide database secrets
         run: nice -n 10 node --test scripts/e2e/update-channel/env.test.mjs
@@ -92,7 +92,7 @@ jobs:
         run: nice -n 10 node --test scripts/e2e/update-channel/systemd.test.mjs
       - name: Check the transparent relay observer
         run: nice -n 10 node --test scripts/e2e/update-channel/observer.test.mjs
-      - name: Test every released CLI against current and bumped relay servers
+      - name: Test pinned released CLIs against current and bumped relay servers
         run: pnpm test:e2e:update-channel
 
   test:

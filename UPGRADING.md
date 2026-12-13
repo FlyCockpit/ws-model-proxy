@@ -1,10 +1,43 @@
-# Upgrading from 0.4.x to 1.0.0
+# Upgrading WS Model Proxy
 
-For the 0.4.x → 1.0.0 transition, upgrade the server and every `wsmp` together.
-For future upgrades from relay 4.0 or later, a newer server keeps already-enrolled
-older nodes updatable through **Nodes → Update** using the permanent
-[update channel](docs/update-channel.md). They show **Needs update** until updated;
-newer nodes still require a server upgrade.
+## Upgrading a 0.4.x deployment
+
+Upgrade the server and nodes to **v1.1.2** before installing a newer release. Reserve
+a maintenance window for this hop. The v1.1.2 server uses relay 4.0 and gives 0.4.x
+nodes an upgrade message at WebSocket connection time. Use the v1.1.2 server and
+CLI artifacts for the whole intermediate step.
+
+1. Back up Postgres and stop the 0.4.x server. From v0.4.2 or earlier, run v0.4.3
+   once with `APPLY_SCHEMA=safe` before starting v1.1.2. Start v1.1.2 with
+   migrations enabled and confirm the migration completes.
+2. Upgrade each node to wsmp v1.1.2 and verify the new executable with
+   `wsmp --version`. On a v0.4.3 binary installation that supports the updater,
+   run `wsmp update` locally against the v1.1.2 server and verify that
+   `wsmp update status` shows the update confirmed. For earlier releases, source
+   builds, and nodes where the updater refuses the installation, use the
+   v1.1.2 server's installer or install the verified archive for your platform
+   from [the v1.1.2 release](https://github.com/FlyCockpit/ws-model-proxy/releases/tag/v1.1.2).
+   Use a version-pinned build or archive for Homebrew-managed nodes too.
+3. On a node with a service, run `wsmp service install` using the v1.1.2 executable
+   if its path changed or if the node is on Windows. On Windows, wait for any
+   pending update to confirm first so the installer can replace the old user-name
+   task with the SID task. After reinstalling a binary in place on Linux or macOS,
+   restart the service with `wsmp service restart`. Stop and restart a foreground
+   relay after either update method. Confirm every node reconnects.
+4. Save each upgraded node's config using v1.1.2, even if the binary upgrade
+   happened earlier or `wsmp config show` already displays version 3. Use that
+   command to read the current `remoteUpdates` value, then run
+   `wsmp config set-remote-updates <current-value>` to rewrite the file with the
+   existing setting. Review the v1.1.2 diagnostics for any retired `agentCommands`
+   setting. If you relied on command isolation, lower the node's trust with
+   `wsmp trust relay`.
+5. After migration and node reconnection are verified, install the newer release.
+
+## Upgrading across relay protocol versions
+
+With relay 4.0 or later, a newer server keeps already-enrolled older nodes updatable
+through **Nodes → Update** using the permanent [update channel](docs/update-channel.md).
+They show **Needs update** until updated. Newer nodes require a server upgrade.
 
 Before upgrading the server across a relay protocol change, stop running instances
 on macOS nodes on their machines, or update those nodes first. After the server
@@ -12,63 +45,10 @@ upgrade, a forced remote update is refused for an update-only node whose instanc
 do not survive a restart. Stop its instances locally and retry **Nodes → Update**,
 or run `wsmp update` on that machine.
 
-Release 1.0 uses relay protocol 4.0
-(`ws-model-proxy.relay.v4`) only. A 1.0 server refuses a 0.4.x CLI with HTTP 426 and an
-upgrade message before its WebSocket connects, so the Nodes page cannot push the update to it.
-`wsmp update` run on the node still works, because it downloads the release over plain HTTPS
-from the server, not over the relay. A 1.0 wsmp against a 0.4.x server is refused with
-"upgrade the server".
-
-1. Schedule a maintenance window and upgrade the server to 1.0.0.
-2. Upgrade wsmp on every node. For a node installed with the server's `install.sh`, the
-   simplest way is to run this on the node:
-
-   ```sh
-   wsmp update
-   ```
-
-   It fetches the 1.0 release that the upgraded server offers, verifies it, swaps the binary,
-   restarts the installed service and confirms once the relay is healthy (`wsmp update status`
-   shows the result). You can also reinstall with the server's installer. Replace `<server>`
-   with your server's hostname:
-
-   ```sh
-   curl -fsSL https://<server>/install.sh | sh
-   ```
-
-   On Windows, run the server's PowerShell installer:
-
-   ```powershell
-   irm https://<server>/install.ps1 | iex
-   ```
-
-   For a Homebrew installation, use Homebrew instead of the script:
-
-   ```sh
-   brew update
-   brew upgrade wsmp
-   ```
-
-3. Restart each node's service with `wsmp service restart`. On Linux, the equivalent for the
-   default user service is `systemctl --user restart wsmp.service`. For a foreground relay,
-   stop it and start `wsmp run` again. Confirm every node reconnects on the Nodes page.
-
-See the [CLI README](apps/cli/README.md#run-the-relay) for service management and
-[release notes](docs/release-notes/1.0.0.md) for the changes. Building from source requires
-Rust 1.89 or newer. The default development branch is now `main`.
-
-Linux nodes stay on the glibc build they run, as in 0.4.x; `/install.sh` picks it for every
-machine with glibc 2.34 or newer, so mDNS `*.local` server and model URLs keep working. New
-in 1.0: on Alpine and on glibc older than 2.34, `/install.sh` installs a static musl build
-instead of building from source; that build cannot resolve `*.local` names (use an
-`/etc/hosts` entry or an IP address there).
-
-Windows nodes: the relay's scheduled task is now named after your account SID
-(`wsmp-relay-<SID>`), not your user name. `wsmp service install` with 1.0 (run it after
-the PowerShell installer), or a later `wsmp update` from 1.0, replaces your 0.4.x task
-`wsmp-relay-<username>`; until then the node keeps running from the old task and every
-`wsmp service` command finds it. To return to 0.4.x, run `wsmp service uninstall` with 1.0
-first.
+See the [CLI README](apps/cli/README.md#run-the-relay) for service management.
+On Linux, the installer selects glibc builds on systems with glibc 2.34 or newer.
+On Alpine and older glibc, it selects the static musl build. Use an IP address or
+an `/etc/hosts` entry where musl cannot resolve a `*.local` name.
 
 ## Linux nodes: lingering and the service PATH
 
@@ -96,7 +76,7 @@ BIOS VRAM carve-out; GPU memory uses the carve-out first, then system RAM throug
 Apple's RAM figure now shows physical memory, while its wired limit still caps GPU-side
 memory. GB10's detected totals already match.
 
-Existing hardware declarations still override node config and detection. On a unified node,
+Browser and agent hardware declarations still override detection. On a unified node,
 GPU-side memory is now capped by the effective `acceleratorMemoryGb`, not by a declared
 `memoryGb`: a `memoryGb` declared to raise or lower what models may use (on GB10, Apple or an
 AMD APU) no longer does that, so declare `acceleratorMemoryGb` instead; one declared earlier,
@@ -113,7 +93,7 @@ No protocol or database change is needed for this fix.
 require `BACKUP_ENABLED=true`. If you relied on backups being taken whenever a
 `/backups` volume was mounted or S3 was configured, set this flag on the server
 and on any one-shot `migrate` job. Storage alone no longer enables them. Without
-it migrations, including the 0.4.3 adoption and 1.0 upgrade, proceed without a
+it migrations proceed without a
 backup; startup logs one notice. With `BACKUP_ENABLED=true` but no writable `/backups`
 mount and no `BACKUP_S3_BUCKET`, the migration refuses to run (`no backup destination`)
 instead of warning and migrating: configure a destination or set `BACKUP_ENABLED=false`. Daily backups remain separately opt-in through
@@ -142,71 +122,16 @@ If it stops with "… has N app containers; this helper needs exactly one" (or "
 containers"), nothing was changed: remove the extra containers it lists
 (`docker rm -f <name>`; never the database's volume), then re-run.
 
-1.0 applies the schema with committed migrations instead of `prisma db push`. Before you
-upgrade:
+The server migrates on startup by default (`MIGRATE_ON_START=true`). On a platform
+that runs a separate migration job, use the image's `migrate` command for that job
+and set `MIGRATE_ON_START=false` on the app. The app then waits up to 300 seconds
+for the job. The old `APPLY_SCHEMA` setting is a deprecated alias during 1.x.
+`safe` enables migration, `off` waits, and `dangerous` is refused. Conflicting
+settings fail startup.
 
-1. **Take a backup** of the database (your provider's snapshot, or `pg_dump -Fc`). Or mount
-   a writable volume at `/backups` in the 1.0 container and/or set `BACKUP_S3_*`,
-   and set `BACKUP_ENABLED=true`: the
-   migration runner then takes a verified `pg_dump` there before it changes anything
-   ([backup-and-restore](docs/backup-and-restore.md)).
-2. **Be on 0.4.3.** The automatic adoption below recognizes the 0.4.3 schema only. From
-   0.4.2 or earlier, deploy the 0.4.3 image once with `APPLY_SCHEMA=safe`, then continue.
-3. **Replace `APPLY_SCHEMA` with `MIGRATE_ON_START`.** Remove `APPLY_SCHEMA` from the server's
-   environment; the server migrates on start by default (`MIGRATE_ON_START=true`). During 1.x
-   the old variable still works, with a warning at every start:
-
-   | `APPLY_SCHEMA` | Means | Note |
-   | --- | --- | --- |
-   | `safe` | `MIGRATE_ON_START=true` | Same as leaving both unset. |
-   | `off` | `MIGRATE_ON_START=false` | This container does **not** migrate. It waits up to 300 s for another runner (the `migrate` command), then refuses to start. Remove it. |
-   | `dangerous` | refused | Migrations never drop data implicitly. Remove it. |
-
-   Setting both to conflicting values is refused. On a container platform that runs a
-   one-shot job before rollout, run the image with the command `migrate` there and set
-   `MIGRATE_ON_START=false` on the app.
-
-On the first 1.0 start the runner finds tables but no migration history. Under its advisory
-lock it builds the released 0.4.3 schema (migration `0_init`) in a temporary schema inside a
-transaction that is always rolled back, and compares it with your database: tables, columns,
-constraints (including the hardening's checks), indexes, triggers, functions, enums and
-sequences.
-
-- **They match:** it records `0_init` as applied (`prisma migrate resolve --applied 0_init`),
-  takes the pre-migration backup if `BACKUP_ENABLED=true` (refusing to continue when no storage is configured), and applies
-  `20261112000000_upgrade_to_1_0_0`. The log says `adopted a v0.4.3 database`. After that,
-  every start applies only what is new.
-- **They differ:** the server does not start, prints `NOT ADOPTED` with up to 25 differences
-  per side, and changes nothing. Check that `DATABASE_URL` names this app's database. If the
-  database predates 0.4.3, run the 0.4.3 image once with `APPLY_SCHEMA=safe`. If someone
-  changed the schema by hand, undo those changes (or restore your backup) and start again.
-  Do not create `_prisma_migrations` by hand.
-
-The comparison needs the database role to be allowed to create a schema in the database
-(`CREATE` on the database; the owner has it), only inside the rolled-back transaction.
-
-The upgrade migration runs these idempotent data steps, which find nothing to do on a new
-database:
-
-- **Runtime runs.** Instances created by 0.4.1 or 0.4.2 that were never restarted can
-  still have `runGeneration = 0`. 0.4.x worked out their run number from their steps at read
-  time, and 1.0 no longer does. The backfill writes that same number into the column, then
-  sets the default to 1 and adds a `CHECK ("runGeneration" >= 1)` constraint.
-- **Model capabilities.** The retired `completions` and `surfaces.openaiCompletions` keys
-  are stripped from stored provider-model capability JSON. 0.4.x ignored them; 1.0 rejects
-  them.
-- **Pool sidecars.** A sidecar whose owner can no longer use its target pool (the share that
-  allowed it lost `canUse`) is deleted.
-- The 0.4.x hardening's bookkeeping function `wmp_schema_hardening_state()` is dropped.
-
-Stop the 0.4.x server before the 1.0 server migrates if you can; 0.4.x nodes cannot connect
-to 1.0 anyway. If the old server keeps serving during the upgrade, the migration waits for a
-moment when no table it changes is in use (it retries for about 30 s, and the runner retries a
-failed attempt once; a restart tries again). PostgreSQL 17 is still the supported version.
-Details: [schema-migrations](docs/schema-migrations.md#upgrading-a-04x-database).
-
-Nodes that are refused because they still run a 0.4.x `wsmp` are shown on the Nodes page
-as needing a newer wsmp. Reinstall wsmp on them as described above.
+For a 0.4.x database, complete the v1.1.2 hop before starting the newer image.
+Let the v1.1.2 migration runner adopt the database and apply its committed migrations.
+Postgres 17 is still supported. See [schema migrations](docs/schema-migrations.md#upgrading-a-04x-database).
 
 ## Agent access
 

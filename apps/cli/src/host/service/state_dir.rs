@@ -247,8 +247,7 @@ pub(crate) fn installed() -> Result<Option<PathBuf>> {
     let resolve = || -> Result<Option<PathBuf>> {
         use super::task_names::Tasks;
         let tasks = super::task_scheduler::SystemTasks;
-        let (names, account) = super::task_scheduler::relay_task_names()?;
-        let name = super::task_names::uninstall_name(&tasks, &names, &account)?;
+        let name = super::task_scheduler::windows_task_name()?;
         let dir = windows_dir(
             &name,
             tasks.exists(&name),

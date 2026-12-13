@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 use crate::node::config::{
     EndpointAuthConfig, EndpointAuthMode, EndpointConfig, EndpointEngine, EndpointKind,
-    HeaderEnvRef, ModelConfig, OpenAiCompatibleCapabilities,
+    HeaderEnvRef, ModelConfig,
 };
 use crate::node::runtime_store::{HeldVersion, Store};
 use crate::wire::protocol::frames::{
@@ -98,23 +98,15 @@ fn engine_of(engine: Option<Engine>) -> EndpointEngine {
 /// The relay endpoint for a spec at `base_url` (an always-on address, or an
 /// instance's own port).
 pub fn endpoint_for(handle: &str, spec: &RuntimeSpec, base_url: String) -> EndpointConfig {
-    let mut capabilities = match spec.model_type {
-        Some(ModelType::Embeddings) => OpenAiCompatibleCapabilities::embedding_defaults(),
-        Some(ModelType::Transcription) => OpenAiCompatibleCapabilities::transcription(
-            spec.models
-                .iter()
-                .flatten()
-                .find_map(|model| model.transcription.as_ref()),
-        ),
-        _ => OpenAiCompatibleCapabilities::openai_defaults(),
-    };
-    if let Some(embeddings) = capabilities.embeddings.as_mut() {
-        embeddings.contract = spec
+    let realtime = match spec.model_type {
+        Some(ModelType::Transcription) => spec
             .models
             .iter()
             .flatten()
-            .find_map(|model| model.embedding_contract.clone());
-    }
+            .find_map(|model| model.transcription.as_ref())
+            .and_then(|profile| profile.realtime.clone()),
+        _ => None,
+    };
     let mut headers = Vec::new();
     let mut auth = None;
     if let Some(address) = &spec.address {
@@ -151,7 +143,7 @@ pub fn endpoint_for(handle: &str, spec: &RuntimeSpec, base_url: String) -> Endpo
         enabled: true,
         expand_media: spec.expand_media.unwrap_or(false),
         engine: engine_of(spec.engine),
-        default_capabilities: capabilities.clone(),
+        realtime,
         headers,
         auth,
         models: spec
@@ -160,7 +152,6 @@ pub fn endpoint_for(handle: &str, spec: &RuntimeSpec, base_url: String) -> Endpo
             .flatten()
             .map(|model| ModelConfig {
                 upstream_model_id: model.id.clone(),
-                pinned: true,
                 ..Default::default()
             })
             .collect(),

@@ -120,15 +120,3 @@ impl CountContextFact {
         }
     }
 }
-
-impl From<CountContextMethod> for CountContextFact {
-    fn from(method: CountContextMethod) -> Self {
-        match method {
-            CountContextMethod::VllmTokenize => Self::VllmTokenize,
-            CountContextMethod::TgiChatTokenize => Self::TgiChatTokenize,
-            CountContextMethod::LlamaApplyTemplate => Self::LlamaApplyTemplate,
-            CountContextMethod::LlamaInputTokens => Self::LlamaInputTokens,
-            CountContextMethod::AdapterCount => Self::AdapterCount,
-        }
-    }
-}

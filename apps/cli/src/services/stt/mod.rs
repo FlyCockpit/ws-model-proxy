@@ -29,12 +29,11 @@ use tokio::sync::watch;
 
 use anyhow::{Context, Result};
 
-use crate::node::config::{
-    AudioOperationCapabilities, EndpointAuthMode, EndpointConfig, RealtimeAdapter,
-};
+use crate::node::config::{EndpointAuthMode, EndpointConfig};
 use crate::services::relay_bus::FromWorker;
 use crate::services::stt_wire::SttServerMessage;
 use crate::wire::protocol::frames::{SttConfig, SttEvent};
+use crate::wire::protocol::runtime_spec::RealtimeAdapter;
 use crate::wire::protocol::stt::is_session_id;
 use crate::wire::protocol::{NodeFrame, RelayFailure};
 
@@ -496,16 +495,7 @@ impl SttRegistry {
                 "the endpoint is not a running recipe deployment on this node",
             );
         };
-        let realtime = match endpoint
-            .default_capabilities
-            .audio
-            .as_ref()
-            .and_then(|audio| audio.transcriptions.as_ref())
-        {
-            Some(AudioOperationCapabilities::Detailed(caps)) => caps.realtime.clone(),
-            _ => None,
-        };
-        let Some(realtime) = realtime.filter(|realtime| realtime.supported == Some(true)) else {
+        let Some(realtime) = endpoint.realtime.as_ref() else {
             return refuse(
                 RelayFailure::UnsupportedCapability,
                 "the endpoint does not take live sessions",

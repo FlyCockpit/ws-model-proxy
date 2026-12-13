@@ -248,7 +248,7 @@ pub fn run(args: &Args) -> Result<()> {
         if let Some(line) = skipped {
             output::diagnostic(line)?;
         }
-        human_terminal_changed = config.has_server_url()
+        human_terminal_changed = config.server_url.is_some()
             && human_terminal.is_some_and(|allow| allow != config.allow_human_terminal);
         // The one decision: the frozen copy and the saved trust as they are
         // now, under the lock.
@@ -313,7 +313,7 @@ pub fn run(args: &Args) -> Result<()> {
         output::diagnostic(line)?;
     }
     let config = Config::load_required()?;
-    let trust = config.configured_trust();
+    let trust = config.trust.unwrap_or(TrustValue::Relay);
     let allow_human_terminal = config.allow_human_terminal;
     if human_terminal.is_none() && !terminal_skipped && trust == TrustValue::Full {
         output::diagnostic(format!(

@@ -33,7 +33,7 @@ function fakePg(checksum, held) {
           }
           if (/pg_advisory_unlock/.test(sql)) return { rows: [{}] };
           if (/pg_locks/.test(sql)) return { rows: [{ held: held.has(params[0]) }] };
-          if (/to_regclass/.test(sql)) return { rows: [{ t: "_prisma_migrations" }] };
+          if (/AS has_history/.test(sql)) return { rows: [{ has_history: true }] };
           return {
             rows: [
               {

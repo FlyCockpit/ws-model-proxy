@@ -210,7 +210,7 @@ pub(super) fn run_relay_session(
     let hello = NodeFrame::Hello {
         id: next_id("hello"),
         protocol_version: RELAY_PROTOCOL_VERSION.to_string(),
-        node: startup.hello_node(node_slug, identity_signature),
+        node: Box::new(startup.hello_node(node_slug, identity_signature)),
         trust: startup.trust(),
         features: node_features(startup),
         definitions: session.runtimes.held_definitions(),

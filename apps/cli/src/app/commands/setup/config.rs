@@ -490,54 +490,24 @@ mod tests {
     }
 
     #[test]
-    fn show_warns_about_retired_command_policy_on_stderr_only() {
-        const CHILD_ROOT: &str = "WSMP_CONFIG_SHOW_RETIRED_TEST_ROOT";
-        let Some(root) = std::env::var_os(CHILD_ROOT) else {
-            // Run the unit-test executable, never the wsmp binary. Capture
-            // stderr independently of stdout, including for JSON output.
-            for mode in ["standard", "isolated"] {
-                let root = tempfile::tempdir().expect("tempdir");
-                std::fs::write(
-                    root.path().join("config.json"),
-                    serde_json::json!({ "agentCommands": mode }).to_string(),
-                )
-                .expect("prerelease config");
-                let result = std::process::Command::new(
-                    std::env::current_exe().expect("test executable"),
-                )
-                .args([
-                    "--exact",
-                    "app::commands::setup::config::tests::show_warns_about_retired_command_policy_on_stderr_only",
-                    "--nocapture",
-                ])
-                .env(CHILD_ROOT, root.path())
-                .output()
-                .expect("isolated unit test");
-                let stderr = String::from_utf8(result.stderr).expect("stderr");
-                let stdout = String::from_utf8(result.stdout).expect("stdout");
-                assert!(result.status.success(), "{stderr}\n{stdout}");
-                assert_eq!(stderr.lines().count(), 2, "{stderr}");
-                assert_eq!(
-                    stderr.matches("warning: The agentCommands setting was removed in wsmp 1.0 and is ignored.").count(),
-                    2,
-                    "{stderr}"
-                );
-                assert_eq!(stderr.contains("wsmp trust relay"), mode == "isolated");
-                assert!(!stdout.contains("agentCommands"), "{stdout}");
-                assert!(!stdout.contains("retiredCommandPolicyWarning"), "{stdout}");
-            }
-            return;
-        };
-        let root = PathBuf::from(root);
-        crate::paths::pin(Some(root.join("config.json")), Some(root.join("state")))
-            .expect("isolated paths");
-        for json in [false, true] {
-            run(&Args {
-                json,
-                command: Sub::Show,
-            })
-            .expect("config show");
-        }
+    fn show_refuses_the_retired_command_policy() {
+        isolated_paths(
+            "app::commands::setup::config::tests::show_refuses_the_retired_command_policy",
+            || {
+                let path = crate::paths::config_file().expect("config path");
+                std::fs::create_dir_all(path.parent().expect("config directory"))
+                    .expect("directory");
+                std::fs::write(path, r#"{ "agentCommands": "isolated" }"#).expect("config");
+                for json in [false, true] {
+                    let error = run(&Args {
+                        json,
+                        command: Sub::Show,
+                    })
+                    .expect_err("retired key");
+                    assert!(format!("{error:#}").contains("unknown field `agentCommands`"));
+                }
+            },
+        );
     }
 
     #[test]

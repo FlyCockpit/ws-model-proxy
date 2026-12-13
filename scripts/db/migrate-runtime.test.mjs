@@ -7,10 +7,13 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, beforeEach, describe, test } from "node:test";
-import { BASELINE_VARIANTS, UPGRADE_MIGRATION } from "./lib/baseline.mjs";
-import { MIGRATION_RUNNER_LOCK_KEY, PRISMA_ADVISORY_LOCK } from "./lib/migration-state.mjs";
+import {
+  MIGRATION_RUNNER_LOCK_KEY,
+  PRISMA_ADVISORY_LOCK,
+  UPGRADE_MIGRATION,
+} from "./lib/migration-state.mjs";
 import { RETIRED_MAINTENANCE_MARKER, wrapTransactional } from "./lib/sql.mjs";
-import { HOLD_MAX_DAYS, readBaselineVariants, run, runHold } from "./migrate-runtime.mjs";
+import { HOLD_MAX_DAYS, run, runHold } from "./migrate-runtime.mjs";
 
 const URL = "postgresql://u:p@127.0.0.1:5432/app";
 const dir = mkdtempSync(path.join(tmpdir(), "migrate-runtime-test-"));
@@ -157,8 +160,9 @@ function fakeDb(init) {
               : params[0] === PRISMA_ADVISORY_LOCK && db.prismaHeld;
           return { rows: [{ held }] };
         }
-        if (/to_regclass/.test(sql))
-          return { rows: [{ t: db.history === false ? null : "_prisma_migrations" }] };
+        if (/AS has_history/.test(sql)) {
+          return { rows: [{ has_history: db.history !== false, has_app_tables: db.tables > 0 }] };
+        }
         if (/FROM pg_catalog\.pg_tables/.test(sql)) {
           if (db.extensionTables) {
             assert.match(sql, /NOT EXISTS/);
@@ -193,14 +197,9 @@ async function runtime(db, { deploy, ...options } = {}) {
         calls.push(args.join(" "));
         if (args[1] === "deploy") return { code: deploy ? await deploy(db) : 0 };
         if (args[1] === "resolve" && args[2] === "--applied") {
-          if (db.history === false) {
-            db.history = true;
-            db.rows.push(applied(args[3]));
-          } else {
-            db.rows = db.rows.map((row) =>
-              row.migration_name === args[3] ? { ...row, finished_at: new Date() } : row,
-            );
-          }
+          db.rows = db.rows.map((row) =>
+            row.migration_name === args[3] ? { ...row, finished_at: new Date() } : row,
+          );
         }
         return { code: 0 };
       },
@@ -494,15 +493,12 @@ describe("breaking gate: statements old code cannot run against (incompatible)",
     );
   });
 
-  test("an extension-only database deploys as fresh without adopting a baseline", async () => {
+  test("an extension-only database deploys as fresh", async () => {
     const db = fakeDb({ rows: [] });
     db.history = false;
     db.extensionTables = ["spatial_ref_sys"];
     const r = await runtime(db, {
       migrationsDir: idir,
-      compareBaseline: async () => {
-        assert.fail("extension tables do not require adoption");
-      },
       deploy: (d) => {
         d.history = true;
         d.rows.push(done("0_init"), done(NEXT));
@@ -914,142 +910,19 @@ describe("wait mode", () => {
   });
 });
 
-describe("a database with tables but no migration history (0.4.3 adoption)", () => {
-  /** A 0.4.3 database: tables, no _prisma_migrations. */
-  const legacy = () => {
+test("a nonempty database without migration history is refused by apply and wait", async () => {
+  for (const mode of ["apply", "wait"]) {
     const db = fakeDb({ rows: [] });
     db.history = false;
     db.tables = 60;
-    return db;
-  };
-
-  test("adopts it at 0_init under the runner lock when the schema matches, then migrates", async () => {
-    const db = legacy();
-    let lockHeld = null;
-    const r = await runtime(db, {
-      compareBaseline: async (_client, init) => {
-        lockHeld = db.runnerHolder !== null;
-        assert.equal(db.legacyHolder, db.runnerHolder, "adoption also holds the released lock");
-        assert.equal(init.name, "0_init");
-        return { equal: true, missing: [], unexpected: [], liveCount: 3 };
-      },
-      deploy: (d) => {
-        d.rows.push(applied(NEXT));
-        return 0;
-      },
-    });
-    assert.equal(r.code, 0, r.out);
-    assert.equal(lockHeld, true, "the comparison runs under the runner lock");
-    assert.deepEqual(r.calls, ["migrate resolve --applied 0_init", "migrate deploy"]);
-    assert.match(r.out, /adopted a v0\.4\.3 database/);
-    assert.match(r.out, /database is up to date \(2 migration/);
-    assert.equal(db.runnerHolder, null, "lock released");
-  });
-
-  test("refuses with the differences and changes nothing when the schema differs", async () => {
-    const db = legacy();
-    const r = await runtime(db, {
-      compareBaseline: async () => ({
-        equal: false,
-        missing: ["column node.extra text"],
-        unexpected: ["column node.mine text"],
-        liveCount: 3,
-      }),
-    });
-    assert.equal(r.code, 1, r.out);
-    assert.deepEqual(r.calls, []);
-    assert.match(r.out, /NOT ADOPTED/);
-    assert.match(r.out, /column node\.mine text/);
-    assert.match(r.out, /column node\.extra text/);
-    assert.match(r.out, /1 missing, 1 unexpected/);
-    assert.match(r.out, /docs\/schema-migrations\.md § Upgrading a 0\.4\.x database/);
+    const result = await runtime(db, { mode });
+    assert.equal(result.code, 1, result.out);
+    assert.match(result.out, /already has tables but no Prisma migration history/);
+    assert.match(result.out, /deploy v1\.1\.2 first/);
+    assert.deepEqual(result.calls, []);
+    assert.equal(db.runnerHolder, null);
     assert.equal(db.history, false);
-  });
-
-  // A migrations directory with the baselines directory beside it, as in the image.
-  const vroot = mkdtempSync(path.join(tmpdir(), "migrate-runtime-variant-"));
-  after(() => rmSync(vroot, { recursive: true, force: true }));
-  const vdir = path.join(vroot, "migrations");
-  for (const name of ["0_init", NEXT]) {
-    mkdirSync(path.join(vdir, name), { recursive: true });
-    writeFileSync(
-      path.join(vdir, name, "migration.sql"),
-      readFileSync(path.join(dir, name, "migration.sql")),
-    );
   }
-  const [fa1c] = BASELINE_VARIANTS;
-  mkdirSync(path.join(vroot, "baselines"));
-  writeFileSync(path.join(vroot, "baselines", fa1c.file), "SELECT 'variant';\n");
-
-  test("readBaselineVariants reads each variant file beside the migrations; a missing one is skipped", () => {
-    assert.deepEqual(readBaselineVariants(vdir), [
-      { label: fa1c.label, file: fa1c.file, sql: "SELECT 'variant';\n" },
-    ]);
-    assert.deepEqual(readBaselineVariants(path.join(vroot, "nowhere", "migrations")), []);
-  });
-
-  test("adopts a database of a 0.4.x build variant at 0_init and names it, then migrates", async () => {
-    const db = legacy();
-    const r = await runtime(db, {
-      migrationsDir: vdir,
-      compareBaseline: async (_client, init, variants) => {
-        assert.equal(init.name, "0_init");
-        assert.deepEqual(
-          variants.map((v) => [v.label, v.sql]),
-          [[fa1c.label, "SELECT 'variant';\n"]],
-        );
-        return { equal: true, missing: [], unexpected: [], liveCount: 4, variant: fa1c.label };
-      },
-      deploy: (d) => {
-        d.rows.push(applied(NEXT));
-        return 0;
-      },
-    });
-    assert.equal(r.code, 0, r.out);
-    assert.deepEqual(r.calls, ["migrate resolve --applied 0_init", "migrate deploy"]);
-    assert.ok(
-      r.out.includes(
-        `adopted a database of the ${fa1c.label}: its schema matches 0_init plus baselines/${fa1c.file} exactly (4 objects); 0_init is now recorded as applied.`,
-      ),
-      r.out,
-    );
-    assert.doesNotMatch(r.out, /adopted a v0\.4\.3 database/);
-  });
-
-  test("a refusal also says the schema is not a variant's", async () => {
-    const db = legacy();
-    const r = await runtime(db, {
-      migrationsDir: vdir,
-      compareBaseline: async () => ({
-        equal: false,
-        missing: ["column node.extra text"],
-        unexpected: [],
-        liveCount: 3,
-        variant: null,
-      }),
-    });
-    assert.equal(r.code, 1, r.out);
-    assert.deepEqual(r.calls, []);
-    assert.ok(r.out.includes(`It is not the schema of the ${fa1c.label} either.`), r.out);
-  });
-
-  test("a comparison that cannot run is refused without changing anything", async () => {
-    const db = legacy();
-    const r = await runtime(db, {
-      compareBaseline: async () => {
-        throw Object.assign(new Error("permission denied for database app"), { code: "42501" });
-      },
-    });
-    assert.equal(r.code, 1, r.out);
-    assert.deepEqual(r.calls, []);
-    assert.match(r.out, /could not compare the database with 0_init \(42501: permission denied/);
-  });
-
-  test("followers keep waiting while it waits to be adopted", async () => {
-    const r = await runtime(legacy(), { mode: "wait" });
-    assert.equal(r.code, 1, r.out);
-    assert.match(r.out, /timed out after .* \(state: no-history-nonempty\)/);
-  });
 });
 
 describe("the one-time 0.4.3 → 1.0 upgrade migration", () => {
@@ -1152,21 +1025,11 @@ describe("failed attempt checksum", () => {
   });
 });
 
-test("a legacy schema-sync lock blocks adoption and releases the runner lock on timeout", async () => {
-  const db = fakeDb({ rows: [], legacyHolder: "old-replica" });
-  db.history = false;
-  db.tables = 1;
-  let compared = false;
-  const r = await runtime(db, {
-    waitTimeoutMs: 30,
-    compareBaseline: async () => {
-      compared = true;
-      return { equal: true };
-    },
-  });
-  assert.equal(r.code, 1, r.out);
-  assert.match(r.out, /1145389648/);
-  assert.equal(compared, false);
-  assert.deepEqual(r.calls, []);
-  assert.equal(db.runnerHolder, null, "runner lock released on legacy lock timeout");
+test("a legacy schema writer blocks migration and the runner releases its lock on timeout", async () => {
+  const db = fakeDb({ rows: [applied("0_init")], legacyHolder: "old-replica" });
+  const result = await runtime(db, { waitTimeoutMs: 30 });
+  assert.equal(result.code, 1, result.out);
+  assert.match(result.out, /1145389648/);
+  assert.deepEqual(result.calls, []);
+  assert.equal(db.runnerHolder, null);
 });
