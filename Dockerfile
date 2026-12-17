@@ -10,7 +10,7 @@ ARG APT_CACHE_DATE=static
 #     server major; a client older than the server cannot dump it, so a newer
 #     Postgres server needs a newer client here.
 # `apt-get upgrade` pulls the latest Debian 13 security patches for packages
-# already in node:26.13.1-trixie-slim (glibc, libcap2, systemd libs, etc.) — the base image
+# already in the node:26 trixie-slim base (glibc, libcap2, systemd libs, etc.) — the base image
 # lags the Debian point release, so Trivy fails on fixable HIGH CVEs without it.
 RUN echo "APT cache date: ${APT_CACHE_DATE}" && apt-get update -y && apt-get upgrade -y && apt-get install -y \
   openssl \
@@ -18,6 +18,36 @@ RUN echo "APT cache date: ${APT_CACHE_DATE}" && apt-get update -y && apt-get upg
   util-linux \
   tini \
   && rm -rf /var/lib/apt/lists/*
+
+# Node.js 26.15.1 security release (CVE-2026-143945). Until the
+# node:26.15.1-trixie-slim image is published, overlay the official
+# SHA-256-verified v26.15.1 linux tarball onto the 26.13.1 base so every stage
+# built FROM this one runs 26.15.1. The download tools are installed only for
+# this step and purged again, so the image still ships no curl or wget.
+# Drop this block once the FROM line moves to a node:26.15.1 (or later) image.
+ENV NODE_VERSION=26.15.1
+RUN set -eux; \
+  savedAptMark="$(apt-mark showmanual)"; \
+  apt-get update -y; \
+  apt-get install -y --no-install-recommends ca-certificates curl xz-utils; \
+  arch="$(dpkg --print-architecture)"; \
+  case "$arch" in \
+    amd64) NODE_ARCH=x64; NODE_SHA256=382e7f8a496c242fcfa2063d23d7904cb5b0629a6cb059e26548f047511e41ae ;; \
+    arm64) NODE_ARCH=arm64; NODE_SHA256=47740c479c839dec174bfffccda8207540211c4d33031759fa168472f2fa6420 ;; \
+    *) echo "unsupported architecture for the Node.js overlay: $arch" >&2; exit 1 ;; \
+  esac; \
+  tarball="node-v${NODE_VERSION}-linux-${NODE_ARCH}.tar.xz"; \
+  curl -fsSLo "/tmp/${tarball}" "https://nodejs.org/dist/v${NODE_VERSION}/${tarball}"; \
+  echo "${NODE_SHA256}  /tmp/${tarball}" | sha256sum -c -; \
+  rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack /usr/local/include/node; \
+  tar -xJf "/tmp/${tarball}" -C /usr/local --strip-components=1 --no-same-owner; \
+  rm -f "/tmp/${tarball}" /usr/local/CHANGELOG.md /usr/local/LICENSE /usr/local/README.md; \
+  apt-mark auto '.*' > /dev/null; \
+  [ -z "$savedAptMark" ] || apt-mark manual $savedAptMark > /dev/null; \
+  apt-get purge -y --auto-remove -o APT::AutoRemove::RecommendsImportant=false; \
+  rm -rf /var/lib/apt/lists/*; \
+  test "$(node -v)" = "v${NODE_VERSION}"; \
+  npm --version
 
 # --- Build-time base ---
 # Adds git + pnpm. Not inherited by the final runtime image.
@@ -263,7 +293,7 @@ RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 # (docs/backup-and-restore.md), and MEDIA_STORAGE defaults to `off`.
 RUN mkdir -p /backups /var/lib/wmp/media && chown node:node /backups /var/lib/wmp /var/lib/wmp/media
 
-# Drop privileges. The `node` user (uid 1000) ships in node:26.13.1-trixie-slim. The
+# Drop privileges. The `node` user (uid 1000) ships in the node:26 trixie-slim base. The
 # server only reads /app at runtime; runtime writes go to /tmp (mktemp), to
 # /backups or /var/lib/wmp/media (above, when configured), and to Postgres over
 # the network, so no chown of /app is needed.

@@ -85,7 +85,7 @@
       "ignoreDependencies": ["@orpc/openapi"]
     },
     "packages/db": {
-      "ignoreDependencies": ["@prisma/client", "zod"]
+      "ignoreDependencies": ["zod"]
     }
   }
 }
