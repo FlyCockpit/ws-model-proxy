@@ -5,148 +5,21 @@ SET LOCAL statement_timeout = '60s';
 -- wmp:history-capture (records the history table for the commit marker; keep it here)
 DO $wmp$ BEGIN PERFORM set_config('wmp.history', coalesce(to_regclass('_prisma_migrations')::oid::text, ''), true); END $wmp$;
 
+-- Release migration: 1 migration(s) added since v1.1.2, concatenated in order by `pnpm db:release-squash` Never edit; replaces.json lists what it replaces (docs/schema-migrations.md § Releases).
+
+-- wmp:from 20261209190000_relay_request_adapter_error
 -- AlterTable
-ALTER TABLE "media_asset" ADD COLUMN     "state" TEXT NOT NULL DEFAULT 'LIVE',
-ADD COLUMN     "stateChangedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP;
+ALTER TABLE "relay_request" ADD COLUMN     "adapterError" TEXT;
 
--- AlterTable
-ALTER TABLE "node_agent_update_batch" ADD COLUMN     "revision" INTEGER NOT NULL DEFAULT 0;
-
--- AlterTable
-ALTER TABLE "node_command" ADD COLUMN     "cancelRequestedAt" TIMESTAMP(3);
-
--- CreateIndex
-CREATE INDEX "media_asset_state_stateChangedAt_idx" ON "media_asset"("state", "stateChangedAt");
-
--- CreateIndex
-CREATE INDEX "node_command_nodeId_cancelRequestedAt_idx" ON "node_command"("nodeId", "cancelRequestedAt");
-
--- Additive backfill and CHECK constraints for media lifecycle and provider LLM limits.
-SELECT set_config('wsmp.fences', ',*,', true);
-UPDATE provider_model
-SET enabled = FALSE
-WHERE type = 'LLM' AND enabled = TRUE AND ("contextWindow" IS NULL OR "maxOutputTokens" IS NULL);
-
-ALTER TABLE media_asset DROP CONSTRAINT IF EXISTS media_asset_shape;
-ALTER TABLE media_asset ADD CONSTRAINT media_asset_shape CHECK (
-  "sizeBytes" >= 0
-  AND sha256 ~ '^[0-9a-f]{64}$'
-  AND "expiresAt" > "createdAt"
-  AND state IN ('PUBLISHING', 'LIVE', 'DELETING')
+ALTER TABLE relay_request ADD CONSTRAINT relay_request_adapter_error_check CHECK (
+  "adapterError" IS NULL OR (
+    char_length("adapterError") <= 192 AND "adapterError" ~ '^[a-z0-9_]{1,64}(:[ -~]{1,127})?$'
+  )
 );
-
-ALTER TABLE provider_model DROP CONSTRAINT IF EXISTS provider_model_shape_check;
-ALTER TABLE provider_model ADD CONSTRAINT provider_model_shape_check CHECK (
-  btrim("upstreamModelId") <> ''
-  AND ("contextWindow" IS NULL OR "contextWindow" > 0)
-  AND ("maxOutputTokens" IS NULL OR "maxOutputTokens" > 0)
-  AND (enabled = FALSE OR type <> 'LLM' OR ("contextWindow" IS NOT NULL AND "maxOutputTokens" IS NOT NULL))
-  AND "healthFencingWatermark" >= 0
-  AND "healthFencingWatermark" >= COALESCE("healthHalfOpenFencingToken", 0)
-  AND (("healthHalfOpenAt" IS NULL AND "healthHalfOpenAttemptId" IS NULL AND "healthHalfOpenFencingToken" IS NULL)
-    OR ("healthHalfOpenAt" IS NOT NULL AND btrim("healthHalfOpenAttemptId") <> '' AND "healthHalfOpenFencingToken" > 0))
-);
-
--- wmp:reviewed update session trigger function to also block impersonation of actively banned users
-CREATE OR REPLACE FUNCTION refuse_session_for_deleting_user()
-RETURNS trigger LANGUAGE plpgsql AS $session_refuse_deleting_user$
-DECLARE
-  pending boolean;
-  banned_now boolean;
-BEGIN
-  SELECT u."deletionRequestedAt" IS NOT NULL,
-         u.banned IS TRUE AND (u."banExpires" IS NULL OR u."banExpires" > now())
-    INTO pending, banned_now
-    FROM "user" u WHERE u.id = NEW."userId" FOR SHARE;
-  IF FOUND AND pending THEN
-    RAISE EXCEPTION 'user deletion pending' USING ERRCODE = 'WMPD1';
-  END IF;
-  IF FOUND AND banned_now THEN
-    RAISE EXCEPTION 'user banned' USING ERRCODE = 'WMPD1';
-  END IF;
-  IF NEW."impersonatedBy" IS NOT NULL THEN
-    SELECT u."deletionRequestedAt" IS NOT NULL INTO pending
-      FROM "user" u WHERE u.id = NEW."impersonatedBy" FOR SHARE;
-    IF NOT FOUND OR pending THEN
-      RAISE EXCEPTION 'user deletion pending' USING ERRCODE = 'WMPD1';
-    END IF;
-  END IF;
-  RETURN NEW;
-END;
-$session_refuse_deleting_user$;
-
--- wmp:reviewed allow monotonic cancelRequestedAt updates while node_command is RUNNING
-CREATE OR REPLACE FUNCTION enforce_node_command_transition()
-RETURNS trigger LANGUAGE plpgsql AS $node_command_transition$
-BEGIN
-  IF (to_jsonb(NEW) - ARRAY['state', 'exitCode', 'signal', 'finishedAt', 'updatedAt', 'ranMode', 'ranShell', 'cancelRequestedAt']::text[])
-      IS DISTINCT FROM (to_jsonb(OLD) - ARRAY['state', 'exitCode', 'signal', 'finishedAt', 'updatedAt', 'ranMode', 'ranShell', 'cancelRequestedAt']::text[]) THEN
-    RAISE EXCEPTION 'a node command keeps its identity' USING ERRCODE = '55000';
-  END IF;
-  -- How it ran is recorded once, when the node started it.
-  IF OLD."ranMode" IS NOT NULL AND (NEW."ranMode", NEW."ranShell")
-      IS DISTINCT FROM (OLD."ranMode", OLD."ranShell") THEN
-    RAISE EXCEPTION 'a node command keeps how it ran' USING ERRCODE = '55000';
-  END IF;
-  -- Cancellation intent is monotonic: once recorded, it cannot be cleared or changed.
-  IF OLD."cancelRequestedAt" IS NOT NULL AND NEW."cancelRequestedAt" IS DISTINCT FROM OLD."cancelRequestedAt" THEN
-    RAISE EXCEPTION 'a node command keeps its cancellation timestamp' USING ERRCODE = '55000';
-  END IF;
-  IF OLD.state <> 'RUNNING' AND (NEW.state, NEW."exitCode", NEW.signal, NEW."finishedAt", NEW."cancelRequestedAt")
-      IS DISTINCT FROM (OLD.state, OLD."exitCode", OLD.signal, OLD."finishedAt", OLD."cancelRequestedAt") THEN
-    RAISE EXCEPTION 'a finished node command stays finished' USING ERRCODE = '55000';
-  END IF;
-  RETURN NEW;
-END;
-$node_command_transition$;
-
--- wmp:reviewed require non-retired, non-pending, unexpired observer in wsmp_affinity_generation_ready
-CREATE OR REPLACE FUNCTION wsmp_affinity_generation_ready(target_id text)
-RETURNS boolean LANGUAGE sql STABLE AS $affinity_ready$
-  SELECT NOT EXISTS (
-    SELECT 1 FROM cache_affinity_observer o
-     WHERE o."capacityId" = t."instanceId" AND NOT o.retired
-       AND (o.pending OR o."validUntil" <= statement_timestamp())
-  ) AND NOT EXISTS (
-    SELECT 1 FROM runtime_instance i JOIN node n ON n.id = wsmp_affinity_head_node(i.id)
-     WHERE i.id = t."instanceId" AND n."connectionGeneration" > 0
-       AND NOT EXISTS (
-         SELECT 1 FROM cache_affinity_observer o
-          WHERE o."capacityId" = i.id AND o."nodeId" = n.id AND o."instanceHandle" = i.handle
-            AND o."connectionGeneration" = n."connectionGeneration"
-            AND NOT o.retired AND NOT o.pending AND o."validUntil" > statement_timestamp())
-  ) FROM execution_target t WHERE t.id = target_id
-$affinity_ready$;
-
--- wmp:reviewed exclude contributed members when pool_routing.ownHardwareOnly is enabled
-CREATE OR REPLACE FUNCTION enforce_cache_affinity_owner()
-RETURNS trigger LANGUAGE plpgsql AS $cache_affinity_owner$
-DECLARE
-  parent_owner TEXT;
-  target_model TEXT;
-BEGIN
-  SELECT "userId" INTO parent_owner FROM pool WHERE id = NEW."poolId";
-  IF FOUND AND parent_owner IS DISTINCT FROM NEW."userId" THEN
-    RAISE EXCEPTION 'cache affinity pool must belong to its owner' USING ERRCODE = '23514';
-  END IF;
-  SELECT "userId", "runtimeModelId" INTO parent_owner, target_model
-    FROM execution_target WHERE id = NEW."executionTargetId";
-  IF FOUND AND parent_owner IS DISTINCT FROM NEW."userId" AND NOT EXISTS (
-    SELECT 1 FROM pool_member m JOIN share s ON s.id = m."shareId"
-     WHERE m."poolId" = NEW."poolId" AND m."runtimeModelId" = target_model
-       AND s."canContribute" AND s."granteeUserId" = parent_owner AND s."ownerUserId" = NEW."userId"
-       AND NOT EXISTS (SELECT 1 FROM pool_routing pr WHERE pr."poolId" = m."poolId" AND pr."ownHardwareOnly")
-  ) THEN
-    RAISE EXCEPTION 'cache affinity target requires its owner or a contributed member' USING ERRCODE = '23514';
-  END IF;
-  RETURN NEW;
-END;
-$cache_affinity_owner$;
 
 /*
 Canonical hardening snapshot for verification, not executed at deploy.
-All other functions and triggers are unchanged. The additive columns,
-constraints, and function updates above are the only hardening delta.
+The new column and constraint above are the only deploy delta.
 db:validate compares the deployed catalog with this full snapshot before
 exercising/reapplying it.
 -- section hardening
@@ -2661,6 +2534,15 @@ ALTER TABLE relay_request ADD CONSTRAINT relay_request_execution_telemetry_check
   AND (status <> 'PENDING' OR "completedAt" IS NULL)
   AND ("upstreamErrorExcerpt" IS NULL OR char_length("upstreamErrorExcerpt") BETWEEN 1 AND 300)
 );
+
+-- I6. Store a bounded adapter code and optional printable parameter path only.
+ALTER TABLE relay_request DROP CONSTRAINT IF EXISTS relay_request_adapter_error_check;
+ALTER TABLE relay_request ADD CONSTRAINT relay_request_adapter_error_check CHECK (
+  "adapterError" IS NULL OR (
+    char_length("adapterError") <= 192 AND "adapterError" ~ '^[a-z0-9_]{1,64}(:[ -~]{1,127})?$'
+  )
+);
+
 -- Usage attribution, derived and pinned: the requested pool's owner, else the served model's
 -- owner (direct tests), else the requester. Never trusted from the writer.
 CREATE OR REPLACE FUNCTION derive_relay_request_resource_owner()

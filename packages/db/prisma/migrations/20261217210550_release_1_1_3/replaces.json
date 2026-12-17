@@ -1,0 +1,12 @@
+{
+  "format": 1,
+  "release": "20261217210550_release_1_1_3",
+  "tag": "v1.1.2",
+  "replaces": [
+    {
+      "name": "20261209190000_relay_request_adapter_error",
+      "checksum": "3fe201b07618c896a06a5dbf2084a385ba332ebce08b1411060cde9a8a468158",
+      "contractChecksum": null
+    }
+  ]
+}

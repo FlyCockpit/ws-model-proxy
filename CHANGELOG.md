@@ -3,7 +3,7 @@
 Notable changes are recorded here in [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 style. See [release notes](docs/release-notes/) for the 0.4.x history.
 
-## [Unreleased]
+## [1.1.3] - 2026-12-17
 
 ### Changed
 
@@ -11,6 +11,16 @@ style. See [release notes](docs/release-notes/) for the 0.4.x history.
 - Upgrades from 0.4.x now require an intermediate upgrade to v1.1.2 for the server and nodes.
   See [Upgrading](UPGRADING.md#upgrading-a-04x-deployment).
 - Update-channel CI tests the first and latest released CLI for each relay protocol.
+
+### Fixed
+
+- Accept real engine Chat streams and store adapter rejection details.
+- Fix `wsmp` agent rollback for hyphen-leading update IDs.
+- `wsmp` uses the non-yanked `ecdsa` patch release.
+
+### Security
+
+- Updated Node.js to 26.15.1 (pinned official multi-arch image) to address CVE-2026-143945 and refreshed workspace dependencies.
 
 ## [1.1.2] - 2026-12-08
 
