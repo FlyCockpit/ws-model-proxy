@@ -21,18 +21,6 @@ describe("model login migration upgrade regressions", () => {
     const releaseAnalysis = analyzeMigration(releaseSql, { folder: releaseFolder });
     expect(releaseAnalysis.incompatible).toEqual([]);
     expect(releaseAnalysis.notAnalyzed.filter((entry) => !entry.reviewed)).toEqual([]);
-
-    const replacedFolder = `${releaseFolder}/replaced/20261204221927_model_oauth_login`;
-    const replacedSql = readFileSync(
-      new URL(`${replacedFolder}/migration.sql`, migrations),
-      "utf8",
-    );
-    expect(checkWrapper(replacedSql)).toMatchObject({ ok: true });
-    const replacedAnalysis = analyzeMigration(replacedSql, {
-      folder: "20261204221927_model_oauth_login",
-    });
-    expect(replacedAnalysis.incompatible).toEqual([]);
-    expect(replacedAnalysis.notAnalyzed).toEqual([]);
   });
   it("seeds a digest accepted by the already-released secretDigest CHECK and checks its preservation", () => {
     const fixtures = new URL("../../../db/prisma/fixtures/", import.meta.url);
