@@ -363,7 +363,7 @@ export function MetricCommandsCard({ node }: { node: NodeDetail }) {
                       aria-label={t("dashboard:nodes.definition.metricCommandBody", {
                         name: command.name,
                       })}
-                      className="max-h-48 min-w-0 overflow-x-auto overflow-y-auto overscroll-contain whitespace-pre-wrap break-all rounded-md border bg-muted/40 p-2 font-mono text-xs"
+                      className="max-h-48 min-w-0 overflow-x-auto overflow-y-auto overscroll-x-contain whitespace-pre-wrap break-all rounded-md border bg-muted/40 p-2 font-mono text-xs"
                     >
                       {displayCommand(command.command)}
                     </pre>

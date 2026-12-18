@@ -80,7 +80,7 @@ export function CatalogSearch({ onPick }: { onPick: (model: CatalogModel) => voi
       ) : (
         <ul
           aria-label={t("dashboard:providers.catalog.results")}
-          className="flex max-h-72 min-w-0 flex-col divide-y overflow-x-hidden overflow-y-auto overscroll-contain rounded-md border"
+          className="flex max-h-72 min-w-0 flex-col divide-y overflow-x-hidden overflow-y-auto rounded-md border"
         >
           {results.data.models.map((model) => (
             <li key={model.id} className="flex min-w-0 flex-wrap items-center gap-2 px-2 py-1.5">

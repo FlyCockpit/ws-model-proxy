@@ -60,10 +60,7 @@ export function CodeSnippet({
     >
       <div className="flex min-w-0 flex-1 flex-col">
         <WideContent
-          className={cn(
-            "py-2.5 pl-3",
-            reviewLabel && "max-h-64 overflow-y-auto overscroll-contain",
-          )}
+          className={cn("py-2.5 pl-3", reviewLabel && "max-h-64 overflow-y-auto")}
           {...(reviewLabel ? { role: "region", "aria-label": reviewLabel, tabIndex: 0 } : {})}
         >
           <pre

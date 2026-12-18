@@ -65,9 +65,9 @@ Five more rules, from the apps' passes (the template's § Edge lines has the ful
 ## Shell rules
 
 Set 11-25 by the theme audit, from the template's `patterns/design-system.md` § Shell rules, adapted
-to this app's single root shell. Four rules every page meets, in both themes and at every width.
-`pnpm policy:web-conventions` (in `pnpm check:ci`) enforces what a static check can (G8 and G9 in
-`scripts/check-web-conventions.ts`; its G10 is § Viewport scale); `apps/web/src/routes/-__root.dom.test.tsx` and
+to this app's single root shell. Five rules every page meets, in both themes and at every width.
+`pnpm policy:web-conventions` (in `pnpm check:ci`) enforces what a static check can (G8, G9 and G12 in
+`scripts/check-web-conventions.ts`; its G10 is § Viewport scale, G11 is § Query cache follows identity); `apps/web/src/routes/-__root.dom.test.tsx` and
 `apps/web/src/lib/theme-contrast.test.ts` pin the markup and the tokens; `pnpm check:layout`
 measures the geometry in a browser (§ Layout check).
 
@@ -128,6 +128,21 @@ measures the geometry in a browser (§ Layout check).
    when MCP is off) show the header with its language and theme controls; an unknown locale is
    redirected to the default one first (`$lang.tsx`). Do not add a route-level
    `notFoundComponent` that draws its own frame.
+5. **The page scrolls, the box inside it does not trap it.** A nested scroll box never blocks
+   vertical scroll chaining: `overscroll-contain`, `overscroll-y-contain`, `overscroll-none`,
+   `overscroll-y-none` and CSS `overscroll-behavior` / `overscroll-behavior-y` of `contain` or
+   `none` stop the wheel and touch scroll dead at the box's end, so the reader has to move the
+   pointer off the box before the page or dialog behind it moves. A two-axis box keeps
+   `overscroll-x-contain` only. Vertical containment stays on the page shell (`html`/`body` in
+   `globals.css`, shell `<main>`) and on the overlay primitives that are the whole modal surface
+   (`packages/ui/src/components/`: `dialog`, `sheet`, `drawer`, `alert-dialog`, `responsive-dialog`;
+   `apps/web/src/components/access/confirm-action.tsx`). Everything else sits inside the shell
+   `<main>` scroller and chains: the sticky sidebar (`components/app-frame.tsx`), the terminal
+   panes and command note (`components/terminal-pane.tsx`) and the terminal notice bars
+   (`routes/$lang/_auth/_app/terminals.tsx` — restored, the terminals page scrolls below the
+   terminal). `data-overscroll-pane` is the opt-in marker for a full-height viewport pane that
+   really is not inside a scrolling page, and it keeps its vertical containment; no surface
+   qualifies today. G12 in `scripts/check-web-conventions.ts` flags the rest.
 
 ## Viewport scale
 

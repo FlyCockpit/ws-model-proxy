@@ -140,6 +140,8 @@ export function TerminalPane(props: TerminalPaneProps) {
         ref={containerRef}
         // Select text: the live terminal takes no focus, keys, or mouse until it ends.
         inert={selectionText !== null}
+        // The pane sits inside the page scroller, so it chains vertical scroll into it like any
+        // other nested box: restoring the layout puts the sections below on the same page.
         className={cn(
           // theme-exempt: the terminal is dark in both site themes (lib/terminal-theme.ts)
           "h-full min-h-0 w-full min-w-0 [&_.xterm-viewport]:[scrollbar-color:#3a414b_transparent]",
@@ -147,10 +149,11 @@ export function TerminalPane(props: TerminalPaneProps) {
           // scroll box, and the area it does not cover is shaded. This box cannot be split into
           // a vertical scroller around WideContent: xterm opens directly in it and FitAddon
           // measures it as the pane's size, so it must stay the pane-sized box itself.
+          // Sideways scroll stays contained; vertical scroll reaches the page.
           // A two-finger pinch sets the text size (useTerminalPane), so the browser never
           // pinch-zooms the page here.
           props.follow
-            ? "touch-pan-x touch-pan-y overflow-x-auto overflow-y-auto overscroll-contain bg-(--term-shade) [&>.xterm]:w-fit"
+            ? "touch-pan-x touch-pan-y overflow-x-auto overflow-y-auto overscroll-x-contain bg-(--term-shade) [&>.xterm]:w-fit"
             : // Writing: a one-finger swipe scrolls the terminal like the wheel (useXterm), so
               // the browser keeps no touch gesture. Following, the box pans natively.
               "touch-none overflow-x-hidden overflow-y-hidden [&_*]:touch-none",
@@ -273,7 +276,7 @@ function SelectTextOverlay({
         tabIndex={0}
         role="region"
         aria-label={t("selectText.label")}
-        className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain"
+        className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto"
       >
         {/* Its own tab stop: the sideways scroller is a separate box from the vertical one. */}
         <WideContent tabIndex={0} role="region" aria-label={t("selectText.wideLabel")}>
@@ -317,7 +320,7 @@ function CommandNote({
     <div
       ref={restoreFocus}
       hidden={hidden}
-      className="absolute inset-x-3 top-2 z-20 flex max-h-[calc(100%-1rem)] min-w-0 flex-col gap-2 overflow-x-hidden overflow-y-auto overscroll-contain rounded-md border bg-popover p-3 text-popover-foreground"
+      className="absolute inset-x-3 top-2 z-20 flex max-h-[calc(100%-1rem)] min-w-0 flex-col gap-2 overflow-x-hidden overflow-y-auto rounded-md border bg-popover p-3 text-popover-foreground"
     >
       <p role="status" className="text-sm">
         {t(`typedCommandReason.${note.reason}`)}

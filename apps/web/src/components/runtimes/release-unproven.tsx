@@ -268,7 +268,7 @@ function FindingsBody({ request }: { request: ReleaseRequest }) {
             })
           : t("dashboard:runtime.releaseUnproven.request.untrusted")}
       </p>
-      <pre className="max-h-48 min-w-0 overflow-x-auto overflow-y-auto overscroll-contain whitespace-pre-wrap break-words rounded bg-muted p-2 text-xs">
+      <pre className="max-h-48 min-w-0 overflow-x-auto overflow-y-auto overscroll-x-contain whitespace-pre-wrap break-words rounded bg-muted p-2 text-xs">
         {request.findings}
       </pre>
       {keyedEvidence(request.evidence).map(({ key, entry }) => (
@@ -280,7 +280,7 @@ function FindingsBody({ request }: { request: ReleaseRequest }) {
             {entry.command}
           </pre>
           {entry.output ? (
-            <pre className="max-h-40 min-w-0 overflow-x-auto overflow-y-auto overscroll-contain whitespace-pre rounded bg-muted p-2 text-xs">
+            <pre className="max-h-40 min-w-0 overflow-x-auto overflow-y-auto overscroll-x-contain whitespace-pre rounded bg-muted p-2 text-xs">
               {entry.output}
             </pre>
           ) : null}

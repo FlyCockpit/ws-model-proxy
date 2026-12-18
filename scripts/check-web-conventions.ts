@@ -14,6 +14,12 @@
  *        which checks the document's identity: no reference to getRouteSession or to the
  *        server/auth-session module (an import under any name, a namespace or dynamic import, a
  *        re-export). docs/ui.md § Query cache follows identity
+ *   G12: no nested scroll box blocks vertical scroll chaining: `overscroll-contain`, `overscroll-y-*`
+ *        `contain`/`none`, `overscroll-none`, `[overscroll-behavior(-y):…]` and CSS
+ *        `overscroll-behavior(-y): contain|none` anywhere but the page shell, the overlay
+ *        primitives (packages/ui dialog/sheet/drawer/alert-dialog/responsive-dialog,
+ *        access/confirm-action) and a standalone viewport pane marked `data-overscroll-pane`.
+ *        Horizontal containment (`overscroll-x-contain`) stays allowed. docs/ui.md § Shell rules
  */
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
@@ -383,6 +389,90 @@ function targetsMain(selectorList: string, depth = 0): boolean {
     );
   });
 }
+/**
+ * G12 asks where a vertical overscroll barrier belongs. `overscroll-behavior-y: contain` stops CSS
+ * scroll chaining, so a box with it inside a scrolling page or dialog traps the wheel/touch scroll
+ * at the box's end: the reader has to move the pointer off the box to carry on. Only three kinds of
+ * surface may keep one:
+ *   - the page shell (`html`/`body` in globals.css, `<main>` in the root shell and shell skeleton),
+ *   - the overlay primitives that are themselves the whole modal surface (a dialog's own content
+ *     box, a sheet, a drawer, an alert dialog),
+ *   - a standalone full-height viewport pane that is not inside a scrolling page — marked
+ *     `data-overscroll-pane` so the exception is visible and auditable at the element.
+ * The shell `<main>` scroller wraps the whole app frame, so the sticky sidebar
+ * (`app-frame.tsx`), the terminal panes (`terminal-pane.tsx`) and the terminal notice bars
+ * (`routes/$lang/_auth/_app/terminals.tsx`) are nested boxes and chain: restored, the terminals
+ * page scrolls below the terminal. No surface qualifies for the marker today.
+ */
+const OVERSCROLL_SHELL_FILES = new Set([
+  "packages/ui/src/styles/globals.css",
+  "apps/web/src/routes/__root.tsx",
+  "apps/web/src/components/shell-skeleton.tsx",
+]);
+const OVERSCROLL_OVERLAY_FILES = new Set([
+  "packages/ui/src/components/dialog.tsx",
+  "packages/ui/src/components/sheet.tsx",
+  "packages/ui/src/components/drawer.tsx",
+  "packages/ui/src/components/alert-dialog.tsx",
+  "packages/ui/src/components/responsive-dialog.tsx",
+  "apps/web/src/components/access/confirm-action.tsx",
+]);
+/** The opt-in attribute on a standalone viewport pane, written `data-overscroll-pane=""`. */
+const OVERSCROLL_PANE_ATTR = "data-overscroll-pane";
+/** Tailwind utilities that stop vertical scroll chaining. `overscroll-x-contain` is not one. */
+const OVERSCROLL_VERTICAL_UTILITY = /^overscroll-(?:y-)?(?:contain|none)$/;
+/**
+ * A CSS `overscroll-behavior` / `overscroll-behavior-y` declaration whose vertical component is
+ * `contain` or `none`. The shorthand is `<x> <y>`: one value sets both axes, so a lone
+ * `overscroll-behavior: contain` traps the vertical axis too, while `overscroll-behavior: contain
+ * auto` leaves y chaining (`auto` is the default) and passes.
+ */
+function verticalOverscrollCss(declaration: string): boolean {
+  const match = /^\s*(?:-\w+-)?overscroll-behavior(-y)?\s*:\s*([^;]*)$/i.exec(declaration);
+  if (!match) return false;
+  const values = (match[2] ?? "")
+    .replace(/!\s*important/gi, "")
+    .split(/\s+/)
+    .filter(Boolean);
+  const y = match[1] ? values[0] : (values[1] ?? values[0]);
+  return /^(?:contain|none)$/i.test(y ?? "");
+}
+/** A Tailwind class token (already stripped of variants) that blocks vertical scroll chaining. */
+function verticalOverscrollUtility(base: string): boolean {
+  const arbitrary = /^\[(.+)\]$/.exec(base);
+  if (arbitrary) {
+    // `[overscroll-behavior:contain_auto]`: underscores are the spaces of the value.
+    const declaration = (arbitrary[1] ?? "").replaceAll("_", " ").replace(/:(?!:)/, ": ");
+    return verticalOverscrollCss(declaration);
+  }
+  return OVERSCROLL_VERTICAL_UTILITY.test(base);
+}
+const OVERSCROLL_MESSAGE =
+  "A nested scroll box that blocks vertical scroll chaining traps the wheel/touch scroll at its end, so the reader must move the pointer off the box before the page or dialog behind it scrolls. Fix: drop the vertical barrier (`overscroll-contain`, `overscroll-y-contain`, `overscroll-none`, `overscroll-y-none`, `overscroll-behavior(-y): contain|none`); a two-axis box keeps `overscroll-x-contain` only. Keep vertical containment on the page shell and the overlay primitives, and mark a standalone viewport pane `data-overscroll-pane` (docs/ui.md § Shell rules).";
+/** G12 scans web source and CSS outside the shell and the overlay primitives (tests are excluded). */
+function isOverscrollScanned(file: string): boolean {
+  return (
+    /^(apps\/web|packages\/ui)\/src\//.test(file) &&
+    !OVERSCROLL_SHELL_FILES.has(file) &&
+    !OVERSCROLL_OVERLAY_FILES.has(file) &&
+    !/\.test\.[cm]?[jt]sx?$/.test(file)
+  );
+}
+/** Whether one of the element's JSX attributes marks it as a standalone viewport pane. */
+function hasOverscrollPaneAttr(attrs: Node[]): boolean {
+  return attrs.some(
+    (attr) => attr.type === "JSXAttribute" && name(attr.name) === OVERSCROLL_PANE_ATTR,
+  );
+}
+/** Whether the innermost JSX element around a node carries the standalone-pane marker. */
+function inOverscrollPane(ancestors: Node[]): boolean {
+  const element = ancestors.findLast((a) => a.type === "JSXOpeningElement");
+  return element ? hasOverscrollPaneAttr(children(element.attributes)) : false;
+}
+/** `overscrollBehaviorY` → `overscroll-behavior-y`, for an inline style's declaration text. */
+function cssProperty(key: string): string {
+  return key.replace(/[A-Z]/g, (char) => `-${char.toLowerCase()}`);
+}
 /** The theme's token file: the one place literal colours and color-scheme queries belong. */
 const THEME_TOKENS = "packages/ui/src/styles/globals.css";
 const LITERAL_COLOR = /#[0-9a-f]{3,8}(?![\w-])|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\(/i;
@@ -595,6 +685,8 @@ export function scanWebSource(file: string, source: string): Finding[] {
     if (n.type === "JSXOpeningElement") {
       const attrs = children(n.attributes);
       const tag = name(n.name);
+      // G12: an inline style on the element, unless it is a marked standalone pane.
+      const scansOverscroll = isOverscrollScanned(file) && !hasOverscrollPaneAttr(attrs);
       for (const attr of attrs) {
         if (name(attr.name) !== "className") continue;
         let sets: ClassSet[];
@@ -629,6 +721,12 @@ export function scanWebSource(file: string, source: string): Finding[] {
       const styleValue = node(style?.value);
       if (style && styleValue?.type === "JSXExpressionContainer") {
         for (const entry of styleEntries(node(styleValue.expression), ancestors, context)) {
+          if (scansOverscroll && verticalOverscrollCss(`${cssProperty(entry.key)}: ${entry.text}`))
+            add(
+              entry.at,
+              "G12",
+              `Vertical scroll chaining is blocked (${cssProperty(entry.key)}: ${entry.text}): ${OVERSCROLL_MESSAGE}`,
+            );
           if (isThemeScanned(file) && hasLiteralColor(entry.text, entry.key))
             add(
               entry.at,
@@ -692,6 +790,34 @@ export function scanWebSource(file: string, source: string): Finding[] {
         .filter(fixedOrTinyText);
       if (fixed.length)
         add(n, "G10", `Fixed or sub-12px text size (${fixed.join(", ")}): ${FIXED_TEXT_MESSAGE}`);
+    }
+    // G12 asks where a vertical overscroll barrier belongs, and a barrier is in the class list, the
+    // inline style or the stylesheet wherever that list is written: className, cva() variants,
+    // shared constants, other *ClassName props. A class list inside an element marked
+    // `data-overscroll-pane` is an accepted standalone viewport pane.
+    if (
+      isOverscrollScanned(file) &&
+      !inOverscrollPane(ancestors) &&
+      (n.type === "StringLiteral" || n.type === "TemplateElement")
+    ) {
+      const text =
+        n.type === "StringLiteral" ? String(n.value) : String((n.value as { raw?: string })?.raw);
+      const blocked = [
+        ...new Set(
+          text
+            .split(/\s+/)
+            .filter(Boolean)
+            .map(utility)
+            .filter((u) => verticalOverscrollUtility(u.base))
+            .map((u) => u.prefix + u.base),
+        ),
+      ];
+      if (blocked.length)
+        add(
+          n,
+          "G12",
+          `Vertical scroll chaining is blocked (${blocked.join(", ")}): ${OVERSCROLL_MESSAGE}`,
+        );
     }
     if (
       isThemeScanned(file) &&
@@ -784,6 +910,13 @@ export function scanWebCss(file: string, source: string): Finding[] {
               rule: "G9",
               message: `A literal colour ${THEME_MESSAGE}`,
             });
+          if (isOverscrollScanned(file) && verticalOverscrollCss(d.text))
+            findings.push({
+              file,
+              line: at(),
+              rule: "G12",
+              message: `Vertical scroll chaining is blocked (${d.text}): ${OVERSCROLL_MESSAGE}`,
+            });
           if (
             /^scrollbar-gutter\s*:/i.test(d.text) &&
             !/^scrollbar-gutter\s*:\s*auto\s*(?:!\s*important\s*)?$/i.test(d.text) &&
@@ -861,6 +994,6 @@ if (import.meta.filename === process.argv[1]) {
   for (const failure of failures) console.error(`POLICY VIOLATION: ${failure}`);
   if (failures.length > 0) process.exit(1);
   console.log(
-    "web conventions passed: no page-scroller gutter, no route footer, no literal colours, no px or sub-12px text, route guards check the document identity (G8, G9, G10, G11).",
+    "web conventions passed: no page-scroller gutter, no route footer, no literal colours, no px or sub-12px text, route guards check the document identity, no nested scroll box blocks vertical scroll chaining (G8, G9, G10, G11, G12).",
   );
 }

@@ -59,7 +59,9 @@ export function AppFrame({ lang, children }: { lang: string; children?: ReactNod
           data-app-nav="sidebar"
           data-collapsed={sidebarCollapsed ? "true" : "false"}
           className={cn(
-            "hidden overflow-x-hidden overflow-y-auto overscroll-contain border-sidebar-border bg-sidebar md:sticky md:top-0 md:h-[100cqh] md:max-h-[100cqh] md:shrink-0 md:flex-col md:self-start md:border-e",
+            // A nested scroll box inside the page scroller: no vertical overscroll barrier here, so
+            // the wheel keeps scrolling the page when the nav runs out of room.
+            "hidden overflow-x-hidden overflow-y-auto border-sidebar-border bg-sidebar md:sticky md:top-0 md:h-[100cqh] md:max-h-[100cqh] md:shrink-0 md:flex-col md:self-start md:border-e",
             !chromeHidden && "md:flex",
             sidebarCollapsed ? "w-16" : "w-60",
           )}

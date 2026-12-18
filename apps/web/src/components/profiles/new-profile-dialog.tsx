@@ -141,7 +141,7 @@ function NewProfileForm({
                 // Many nodes scroll in their own bounded box; the dialog never grows past the screen.
                 <div
                   data-scroll-region=""
-                  className="max-h-56 min-w-0 overflow-x-hidden overflow-y-auto overscroll-contain rounded-md border px-2"
+                  className="max-h-56 min-w-0 overflow-x-hidden overflow-y-auto rounded-md border px-2"
                 >
                   {nodes.map((node) => (
                     <label key={node.id} className="flex min-h-[44px] items-center gap-3">

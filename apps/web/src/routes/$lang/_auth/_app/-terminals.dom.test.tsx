@@ -286,6 +286,11 @@ describe("Terminals page header", () => {
     const notice = message.closest("[data-terminal-notice]") as HTMLElement;
     expect(notice.dataset.terminalNotice).toBe("bottom");
     expect(notice.className).toContain("bottom-0");
+    // The notice sits over the terminal, inside the page scroller: restored, the sections below
+    // scroll the page, so the notice must not hold the wheel at its end.
+    expect(notice.className).toContain("overflow-y-auto");
+    expect(notice.className).not.toContain("overscroll-contain");
+    expect(notice.hasAttribute("data-overscroll-pane")).toBe(false);
     setSession({ tabs: [{ ...tab("a", "node-1", LIVE), ending: "failed" }] });
     act(() => rerenderPage());
     const top = screen.getByText(enTerminals.endFailed).closest("[data-terminal-notice]");

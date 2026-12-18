@@ -163,8 +163,22 @@ runner; `prisma migrate resolve` only in the documented recovery steps, run by t
   Exception: the browser terminal's follow-mode box in `terminal-pane.tsx` scrolls on both axes
   itself, because xterm opens directly in it and FitAddon measures it as the pane's size.
 - Prefer axis-specific overscroll: horizontal scrollers use
-  `overflow-x-auto overscroll-x-contain`; bounded vertical panes/dialogs can
-  use `overscroll-contain`.
+  `overflow-x-auto overscroll-x-contain`. Never block vertical scroll chaining
+  on a nested scroll box: a box with `overscroll-contain`, `overscroll-y-contain`,
+  `overscroll-none`, `overscroll-y-none` or `overscroll-behavior(-y): contain|none`
+  inside a scrolling page or dialog traps the wheel/touch scroll at its end, so the
+  reader has to move the pointer off it before the page behind scrolls. A box that
+  scrolls on both axes keeps `overscroll-x-contain` only. Vertical containment stays
+  on the page shell (`html`/`body`, shell `<main>`) and the overlay primitives
+  (dialog, sheet, drawer, alert dialog, `confirm-action`); everywhere else the shell
+  `<main>` is the scroller, so the box chains — the sticky sidebar
+  (`app-frame.tsx`), the terminal panes and command note
+  (`components/terminal-pane.tsx`) and the terminal notice bars
+  (`routes/$lang/_auth/_app/terminals.tsx`: restored, the terminals page scrolls
+  below the terminal) included. `data-overscroll-pane` is the opt-in marker for a
+  full-height viewport pane that really is not inside a scrolling page; no surface
+  qualifies today, so do not add it to a box that sits in the shell `<main>`.
+  `pnpm policy:web-conventions` G12 enforces this.
 - Use the existing `BottomNav`; do not add a second mobile nav.
 - Do not use `transition: all` or Tailwind `transition-all`.
 - Use lucide icons where an existing icon fits.

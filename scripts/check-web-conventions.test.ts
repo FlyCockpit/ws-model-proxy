@@ -216,6 +216,80 @@ describe("scanWebSource G9: surfaces follow the app theme", () => {
   });
 });
 
+describe("scanWebSource G12: nested scroll boxes never trap vertical scrolling", () => {
+  it("rejects a vertical overscroll barrier on a nested scroll box in any class list", () => {
+    for (const token of [
+      "overscroll-contain",
+      "overscroll-y-contain",
+      "overscroll-none",
+      "overscroll-y-none",
+      "md:overscroll-contain",
+      "[&_div]:overscroll-y-none",
+      "[overscroll-behavior:contain]",
+      "[overscroll-behavior:auto_contain]",
+      "[overscroll-behavior-y:none]",
+    ])
+      rejects("G12", `<div className="max-h-64 overflow-y-auto ${token}" />`);
+    rejects("G12", '<div className={cn("overflow-y-auto", compact && "overscroll-contain")} />');
+    // Class lists outside a className attribute: cva() variants, constants, other props.
+    rejects(
+      "G12",
+      'const box = cva("overflow-y-auto", { variants: { size: { sm: "overscroll-contain" } } });',
+    );
+    rejects("G12", "const BOX = `max-h-48 overflow-y-auto overscroll-y-contain`;");
+    rejects("G12", '<Code preClassName="overscroll-contain" />');
+    rejects("G12", '<div style={{ overscrollBehavior: "contain" }} />');
+    rejects("G12", '<div style={{ overscrollBehaviorY: "none" }} />');
+    rejects("G12", 'const style = { overscrollBehaviorY: "contain" }; <div style={style} />');
+  });
+  it("accepts horizontal containment, the shell and overlay primitives, and marked panes", () => {
+    accepts('<div className="max-h-64 overflow-y-auto overscroll-x-contain" />');
+    accepts('<div className="overflow-x-auto overflow-y-hidden overscroll-x-contain" />');
+    accepts('<div className="md:overscroll-auto" />');
+    accepts('<div className="overscroll-auto" />');
+    accepts('<div data-overscroll-pane="" className="overflow-y-auto overscroll-contain" />');
+    accepts(
+      '<div data-overscroll-pane="" className={cn("h-full", follow && "overscroll-contain")} />',
+    );
+    // The shell and the overlay primitives keep their vertical containment.
+    for (const file of [
+      "apps/web/src/routes/__root.tsx",
+      "apps/web/src/components/shell-skeleton.tsx",
+      "apps/web/src/components/access/confirm-action.tsx",
+      "packages/ui/src/components/dialog.tsx",
+      "packages/ui/src/components/sheet.tsx",
+      "packages/ui/src/components/drawer.tsx",
+      "packages/ui/src/components/alert-dialog.tsx",
+      "packages/ui/src/components/responsive-dialog.tsx",
+    ])
+      assert.ok(
+        !rules('<div className="overflow-y-auto overscroll-contain" />', file).includes("G12"),
+        file,
+      );
+    accepts('<div className="overflow-y-auto overscroll-contain" />', "apps/web/src/x.test.tsx");
+    // The sticky sidebar lives inside the shell <main> scroller, so it is not an exempt pane.
+    rejects(
+      "G12",
+      '<aside className="overflow-y-auto overscroll-contain md:sticky md:h-[100cqh]" />',
+      "apps/web/src/components/app-frame.tsx",
+    );
+    // The terminal panes and the terminal notice bars also sit inside the shell <main> scroller
+    // (restored, the terminals page scrolls below the terminal), so they are scanned too.
+    for (const file of [
+      "apps/web/src/components/terminal-pane.tsx",
+      "apps/web/src/routes/$lang/_auth/_app/terminals.tsx",
+    ]) {
+      rejects("G12", '<div className="max-h-[50%] overflow-y-auto overscroll-contain" />', file);
+      rejects("G12", '<div className="overflow-y-auto overscroll-contain" />', file);
+    }
+    // A comment is not a class list.
+    accepts("// `overscroll-contain` blocks scroll chaining\nconst x = 1;");
+    // `auto` is the default behaviour and chains.
+    accepts('<div className="max-h-48 overflow-y-auto [overscroll-behavior:auto]" />');
+    accepts('<div style={{ overscrollBehavior: "auto" }} />');
+  });
+});
+
 describe("scanWebSource G11: route guards check the document identity", () => {
   const ROUTE = "apps/web/src/routes/$lang/_auth.tsx";
   it("rejects every way a route file reaches getRouteSession or its module", () => {
@@ -372,6 +446,32 @@ describe("scanWebCss", () => {
       "main { & > .list { scrollbar-gutter: stable; } }",
     ])
       assert.equal(scanWebCss("apps/web/src/index.css", css).length, 0, css);
+  });
+  it("rejects a nested scroller's vertical overscroll barrier in CSS (G12)", () => {
+    const app = "apps/web/src/index.css";
+    for (const css of [
+      ".pane { overscroll-behavior: contain; }",
+      ".pane { overscroll-behavior: none; }",
+      // `overscroll-behavior: <x> <y>`: the second value is the vertical axis.
+      ".pane { overscroll-behavior: auto contain; }",
+      ".pane { overscroll-behavior-y: contain; }",
+      ".pane { overscroll-behavior-y: none !important; }",
+    ])
+      assert.equal(scanWebCss(app, css)[0]?.rule, "G12", css);
+    for (const css of [
+      ".pane { overscroll-behavior: auto; }",
+      // `overscroll-behavior: <x> <y>` leaves the vertical axis chaining when y is `auto`.
+      ".pane { overscroll-behavior: contain auto; }",
+      ".pane { overscroll-behavior-x: contain; }",
+      ".pane { overscroll-behavior-y: auto; }",
+    ])
+      assert.equal(scanWebCss(app, css).length, 0, css);
+    // The page shell owns the document's overscroll behaviour.
+    assert.equal(
+      scanWebCss("packages/ui/src/styles/globals.css", "html { overscroll-behavior: none; }")
+        .length,
+      0,
+    );
   });
   it("fails malformed source closed", () => {
     assert.equal(
