@@ -99,6 +99,18 @@ describe("TwoFactor 1.7.3 reconciliation", () => {
   });
 });
 
+describe("Verification cleanup lookups", () => {
+  const verification = modelBlock("Verification");
+
+  it("indexes value with a hash index so cleanup sweeps stay index-backed without B-tree size limits", () => {
+    // Sweeps (deleteUser / expired-verifications) look rows up by exact
+    // `value`, not by identifier — a repo-added index, pinned so it cannot
+    // silently disappear. Hash avoids PostgreSQL's ~2704-byte B-tree entry
+    // limit on large OAuth authorization-code JSON payloads in `value`.
+    expect(verification).toContain("@@index([value], type: Hash)");
+  });
+});
+
 describe("OAuth/JWKS model set (dormant until WMP_MCP_ENABLED)", () => {
   it.each(oauthModels)("declares %s with its adapter model key", (name) => {
     const block = modelBlock(name);

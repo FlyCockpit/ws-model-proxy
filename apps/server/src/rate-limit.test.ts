@@ -41,6 +41,7 @@ vi.mock("rate-limiter-flexible", async (importOriginal) => {
 const {
   authLimiter,
   clientNetworkKey,
+  consumeVerifyEmailTransport,
   passwordResetRequestLimiter,
   relayUpgradeIpLimiter,
   relayUpgradeNodeLimiter,
@@ -51,6 +52,7 @@ const {
   enrollmentExchangeIpLimiter,
   rpcLimiter,
   scaledPoints,
+  verifyEmailTransportLimiter,
 } = await import("./rate-limit.js");
 
 // ---------------------------------------------------------------------------
@@ -324,6 +326,26 @@ describe("consumeEnrollmentExchange (node enrollment, lane A1)", () => {
   });
 });
 
+describe("consumeVerifyEmailTransport (public email-delivery checks)", () => {
+  it("allows the budget per address and blocks the next ask", async () => {
+    const ip = "198.51.100.30";
+    for (let i = 0; i < DEFAULTS.verifyEmailTransport.points; i++) {
+      await expect(consumeVerifyEmailTransport(ip)).resolves.toBe(true);
+    }
+    await expect(consumeVerifyEmailTransport(ip)).resolves.toBe(false);
+  });
+
+  it("keys per address: one caller's exhausted budget never blocks another", async () => {
+    const first = "198.51.100.31";
+    const second = "198.51.100.32";
+    for (let i = 0; i < DEFAULTS.verifyEmailTransport.points; i++) {
+      await consumeVerifyEmailTransport(first);
+    }
+    await expect(consumeVerifyEmailTransport(first)).resolves.toBe(false);
+    await expect(consumeVerifyEmailTransport(second)).resolves.toBe(true);
+  });
+});
+
 function createHashKey(key: string): string {
   return createHash("sha256").update(key).digest("base64url");
 }
@@ -347,6 +369,7 @@ describe("built-in limits and WMP_RATE_LIMIT_SCALE", () => {
       enrollmentExchangeIp: { points: 10, duration: 900 },
       enrollmentExchangeUser: { points: 20, duration: 3600 },
       inviteInfo: { points: 10, duration: 60, blockDuration: 900 },
+      verifyEmailTransport: { points: 10, duration: 60, blockDuration: 900 },
       relayUpgradeIp: { points: 30, duration: 60, blockDuration: 300 },
       relayUpgradeNode: { points: 10, duration: 60, blockDuration: 300 },
       nodeEventsIp: { points: 60, duration: 60 },
@@ -368,6 +391,11 @@ describe("built-in limits and WMP_RATE_LIMIT_SCALE", () => {
     expect(relayUpgradeNodeLimiter.keyPrefix).not.toBe(authLimiter.keyPrefix);
     expect(passwordResetRequestLimiter.points).toBe(DEFAULTS.passwordResetRequest.points);
     expect(passwordResetRequestLimiter.duration).toBe(DEFAULTS.passwordResetRequest.duration);
+    expect(verifyEmailTransportLimiter.points).toBe(DEFAULTS.verifyEmailTransport.points);
+    expect(verifyEmailTransportLimiter.blockDuration).toBe(
+      DEFAULTS.verifyEmailTransport.blockDuration,
+    );
+    expect(verifyEmailTransportLimiter.keyPrefix).not.toBe(rpcLimiter.keyPrefix);
   });
 
   it.each([

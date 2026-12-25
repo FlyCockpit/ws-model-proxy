@@ -130,6 +130,11 @@ model Verification {
   expiresAt  DateTime
 
   @@index([identifier])
+  // Cleanup sweeps (deleteUser / expired-verifications) look rows up by exact
+  // `value`, not by identifier — without this every sweep is a seq scan. Hash
+  // index because OAuth authorization codes in `verification.value` can exceed
+  // PostgreSQL's ~2704-byte B-tree entry limit.
+  @@index([value], type: Hash)
   @@index([expiresAt])
   @@map("verification")
 }

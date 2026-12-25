@@ -48,6 +48,12 @@ export const DEFAULTS = {
   /** Public invite lookups (`auth.inviteInfo`), per client IP: like sign-in. */
   inviteInfo: { points: 10, duration: 60, blockDuration: 15 * 60 },
   /**
+   * Public email-delivery checks (`auth.verifyEmailTransport`), per client IP: like the
+   * invite lookup. The verdict is served from a shared 60s cache; this bounds how often
+   * anyone can ask (each refusal is also charged, so a caller cannot probe the limiter).
+   */
+  verifyEmailTransport: { points: 10, duration: 60, blockDuration: 15 * 60 },
+  /**
    * Relay websocket upgrades (`/api/cli/ws`) that fail before a node is known (no or bad
    * credential, unsupported subprotocol), per client IP. Only failures spend it, so honest
    * nodes behind one NAT never share this budget, however many connect at once.
@@ -233,10 +239,37 @@ export const inviteInfoLimiter = new RateLimiterMemory({
   blockDuration: DEFAULTS.inviteInfo.blockDuration,
 });
 
+/**
+ * Public email-delivery checks (`auth.verifyEmailTransport`), per client IP. Mirrors the
+ * invite-lookup budget: the SMTP handshake behind it is shared through the api package's
+ * 60s single-flight cache, so this bounds how often anyone can ask, not how often the mail
+ * server is contacted. In-memory, per server process, like every limiter here.
+ */
+export const verifyEmailTransportLimiter = new RateLimiterMemory({
+  keyPrefix: "rl:verify-email-transport",
+  points: scaledPoints(DEFAULTS.verifyEmailTransport.points),
+  duration: DEFAULTS.verifyEmailTransport.duration,
+  blockDuration: DEFAULTS.verifyEmailTransport.blockDuration,
+});
+
 /** Charges one invite lookup to this client address; false when it is over its budget. */
 export async function consumeInviteLookup(clientIp: string): Promise<boolean> {
   try {
     await inviteInfoLimiter.consume(clientIp);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Charges one email-delivery check to this client address; false when it is over its
+ * budget. Every call is charged (the answer may be a cached verdict, but asking is what
+ * costs), so a blocked address recovers only after its block expires.
+ */
+export async function consumeVerifyEmailTransport(clientIp: string): Promise<boolean> {
+  try {
+    await verifyEmailTransportLimiter.consume(clientIp);
     return true;
   } catch {
     return false;

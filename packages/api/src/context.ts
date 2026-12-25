@@ -73,6 +73,12 @@ export type ContextServices = {
   /** Check the wrong-code budget, or charge a failed device lookup (IP, user, code). */
   limitDeviceLogin?: (userId: string, userCode: string, failed: boolean) => Promise<boolean>;
   limitInviteLookup?: () => Promise<boolean>;
+  /**
+   * Charges one public email-delivery check (`auth.verifyEmailTransport`) to the caller's
+   * address; false: over its budget. The verdict itself is shared from the 60s health cache;
+   * this bounds how often anyone can ask at all. Absent: the procedure refuses (fail-closed).
+   */
+  limitVerifyEmailTransport?: () => Promise<boolean>;
   /** Charges one signed-in invite acceptance (`auth.acceptInvite`) to the user; false: over. */
   limitInviteAccept?: (userId: string) => Promise<boolean>;
   /** Terminals and node commands: the relay surfaces these procedures need. */

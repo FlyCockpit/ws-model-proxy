@@ -34,6 +34,7 @@
     "disable": "Deshabilitar 2FA",
     "disabling": "Deshabilitando…",
     "couldNotDisable": "No se pudo deshabilitar 2FA. Intenta de nuevo.",
+    "disableInvalidPasswordMsg": "Esa contraseña no coincide. Revísala e intenta de nuevo.",
     "disabledSuccess": "Autenticación de dos factores deshabilitada",
     "scanQrPrompt": "Escanea esto con tu aplicación de autenticación",
     "changePasswordTitle": "Contraseña",

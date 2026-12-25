@@ -159,7 +159,8 @@ export default defineConfig(({ mode }) => {
     envDir,
     plugins: [
       tailwindcss(),
-      tanstackStart(),
+      // colocated `.test.tsx` files are unit tests, not routes — never pages.
+      tanstackStart({ router: { routeFileIgnorePattern: "\\.test\\." } }),
       react(),
       ...pwaPlugins,
       tanstackPwaBuildPlugin(pwaApi),
