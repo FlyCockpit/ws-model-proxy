@@ -163,7 +163,12 @@ vi.mock("@ws-model-proxy/db", () => ({
   default: { ...db.tx, $transaction: db.transaction },
 }));
 
-import { passwordChangeRevocationTarget, revokeUserCredentials } from "./credential-revocation";
+import {
+  passwordChangeRevocationTarget,
+  revokeResetLinksOnPasswordChange,
+  revokeUserCredentials,
+  successfulPasswordChangeTarget,
+} from "./credential-revocation";
 import { issueMcpGrantClaims } from "./mcp-grant";
 import { passwordResetOptions } from "./password-reset";
 import { secureAccountBeforePasswordReset } from "./password-reset-before";
@@ -885,5 +890,170 @@ describe("password change revocation target", () => {
     { path: "/sign-in/email", body: { revokeOtherSessions: true }, returned: success },
   ])("ignores an unrelated, failed or non-revoking request: %j", (ctx) => {
     expect(passwordChangeRevocationTarget(ctx)).toBeNull();
+  });
+});
+
+describe("successful password change target", () => {
+  const success = { user: { id: "u1" }, token: "new-token" };
+  it("selects a successful change in BOTH modes (sign-out or not)", () => {
+    expect(successfulPasswordChangeTarget({ path: "/change-password", returned: success })).toEqual(
+      { userId: "u1" },
+    );
+    expect(
+      successfulPasswordChangeTarget({
+        path: "/change-password",
+        returned: { user: { id: "u2" } },
+      }),
+    ).toEqual({ userId: "u2" });
+  });
+  it.each([
+    {
+      path: "/change-password",
+      returned: new Error("refused"),
+    },
+    {
+      path: "/change-password",
+      returned: { user: { id: "" } },
+    },
+    { path: "/change-password", returned: { token: "no-user" } },
+    { path: "/sign-in/email", returned: success },
+    { returned: success },
+    { path: "/change-password", returned: "not-a-record" },
+  ])("ignores a failed or unrelated request: %j", (ctx) => {
+    expect(successfulPasswordChangeTarget(ctx)).toBeNull();
+  });
+});
+
+describe("reset-link revocation on password change", () => {
+  const link = (token: string, createdAt: Date) =>
+    db.memory.verification?.push({
+      id: `v-${token}`,
+      identifier: `reset-password:${token}`,
+      value: "u1",
+      expiresAt: new Date(Date.now() + 3_600_000),
+      createdAt,
+      updatedAt: createdAt,
+    });
+
+  it("deletes only exact snapshotted reset-link IDs (even with identical timestamps), inside the owner-fenced transaction", async () => {
+    const sameMs = new Date("2026-12-26T10:00:00.000Z");
+    link("old", sameMs);
+    link("new", sameMs);
+    await revokeUserCredentials("u1", {
+      resetLinkIds: ["v-old"],
+    });
+    expect(db.transaction).toHaveBeenCalledTimes(1);
+    expect(db.tx.$queryRaw.mock.calls[0]?.slice(1)).toEqual([["00:owner:u1"], true]);
+    const identifiers = (db.memory.verification ?? []).map((row) => row.identifier);
+    expect(identifiers).toContain("reset-password:new");
+    expect(identifiers).not.toContain("reset-password:old");
+  });
+
+  it("skips reset-link deletion when resetLinkIds is empty (even with same-ms rows present)", async () => {
+    const sameMs = new Date("2026-12-26T10:00:00.000Z");
+    link("minted-after", sameMs);
+    await revokeUserCredentials("u1", { resetLinkIds: [] });
+    expect((db.memory.verification ?? []).map((row) => row.identifier)).toEqual([
+      "reset-password:minted-after",
+    ]);
+    const resetDeletes = db.tx.verification.deleteMany.mock.calls.filter(([arg]) =>
+      JSON.stringify(arg).includes("reset-password:"),
+    );
+    expect(resetDeletes).toEqual([]);
+  });
+
+  it("leaves every reset link alone without a snapshot (recovery/pre-sweep semantics)", async () => {
+    link("keep-1", new Date(Date.now() - 60_000));
+    link("keep-2", new Date(Date.now() + 60_000));
+    await revokeUserCredentials("u1");
+    expect((db.memory.verification ?? []).map((row) => row.identifier)).toEqual([
+      "reset-password:keep-1",
+      "reset-password:keep-2",
+    ]);
+  });
+
+  it("keeps other users' links and the mailed rows even if their ids were supplied", async () => {
+    link("mine", new Date(Date.now() - 60_000));
+    db.memory.verification?.push({
+      id: "v-other",
+      identifier: "reset-password:theirs",
+      value: "u2",
+      expiresAt: new Date(Date.now() + 3_600_000),
+      createdAt: new Date(Date.now() - 120_000),
+      updatedAt: new Date(),
+    });
+    db.memory.verification?.push({
+      id: "v-mailed",
+      identifier: "reset-password-mailed:sha",
+      value: "u1",
+      expiresAt: new Date(Date.now() + 3_600_000),
+      createdAt: new Date(Date.now() - 120_000),
+      updatedAt: new Date(),
+    });
+    await revokeUserCredentials("u1", { resetLinkIds: ["v-mine", "v-other", "v-mailed"] });
+    const identifiers = (db.memory.verification ?? []).map((row) => row.identifier);
+    expect(identifiers).toContain("reset-password:theirs");
+    expect(identifiers).toContain("reset-password-mailed:sha");
+    expect(identifiers).not.toContain("reset-password:mine");
+  });
+
+  it("the narrow helper deletes only snapshotted reset links, skips empty snapshots, deletes all when unlocked, and logs only its class on failure", async () => {
+    const sameMs = new Date("2026-12-26T10:00:00.000Z");
+    link("old", sameMs);
+    link("after", sameMs);
+    db.memory.account?.push({
+      id: "acc-1",
+      userId: "u1",
+      accountId: "u1",
+      providerId: "credential",
+      password: "hash",
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    db.memory.session?.push({
+      id: "s1",
+      userId: "u1",
+      token: "t1",
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+    db.tx.apiKey.updateMany.mockResolvedValueOnce({ count: 1 });
+
+    // Empty snapshot: skips transaction and delete completely.
+    await revokeResetLinksOnPasswordChange("u1", { resetLinkIds: [] });
+    expect(db.transaction).not.toHaveBeenCalled();
+    expect(db.tx.verification.deleteMany).not.toHaveBeenCalled();
+
+    // Exact snapshot: deletes only v-old, keeping v-after even with identical timestamp.
+    await revokeResetLinksOnPasswordChange("u1", { resetLinkIds: ["v-old"] });
+    expect(db.transaction).toHaveBeenCalledTimes(1);
+    expect(db.tx.$queryRaw.mock.calls[0]?.slice(1)).toEqual([["00:owner:u1"], true]);
+    expect(db.tx.session.deleteMany).not.toHaveBeenCalled();
+    expect(db.tx.apiKey.updateMany).not.toHaveBeenCalled();
+    expect((db.memory.verification ?? []).map((row) => row.identifier)).toEqual([
+      "reset-password:after",
+    ]);
+    // The standing credentials are untouched.
+    expect(db.memory.account?.[0]?.password).toBe("hash");
+    expect(db.memory.session).toHaveLength(1);
+
+    // Direct/unlocked call (resetLinkIds omitted): deletes all remaining reset links for u1.
+    await revokeResetLinksOnPasswordChange("u1");
+    expect(db.memory.verification).toEqual([]);
+
+    // A failed sweep propagates and logs only the user and the error class.
+    const failure = new TypeError("secret database details");
+    failure.name = "must not log customized error names";
+    db.transaction.mockRejectedValueOnce(failure);
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    await expect(revokeResetLinksOnPasswordChange("u1", { resetLinkIds: ["v-old"] })).rejects.toBe(
+      failure,
+    );
+    expect(log).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("SECURITY"),
+      "user=u1",
+      "TypeError",
+    );
+    expect(JSON.stringify(log.mock.calls)).not.toContain(failure.message);
+    expect(JSON.stringify(log.mock.calls)).not.toContain(failure.name);
   });
 });

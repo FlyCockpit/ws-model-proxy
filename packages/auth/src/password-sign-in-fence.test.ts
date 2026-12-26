@@ -36,9 +36,16 @@ vi.mock("@ws-model-proxy/db", () => {
           ? value.getTime() === condition.getTime()
           : value === condition;
       }
-      const c = condition as { in?: unknown[]; startsWith?: string; not?: unknown; gt?: Date };
+      const c = condition as {
+        in?: unknown[];
+        startsWith?: string;
+        not?: unknown;
+        gt?: Date;
+        lte?: Date;
+      };
       if (c.in) return c.in.includes(value);
       if (c.gt) return value instanceof Date && value > c.gt;
+      if (c.lte) return value instanceof Date && value <= c.lte;
       if (c.startsWith !== undefined) return String(value).startsWith(c.startsWith);
       if ("not" in c) return value !== c.not;
       throw new Error(`unsupported condition on ${field}`);
@@ -158,9 +165,12 @@ const { memoryAdapter } = await import("better-auth/adapters/memory");
 const { hashPassword, verifyPassword } = await import("better-auth/crypto");
 const { twoFactor, admin } = await import("better-auth/plugins");
 const { createAuthMiddleware } = await import("better-auth/api");
-const { passwordChangeRevocationTarget, revokeUserCredentials } = await import(
-  "./credential-revocation"
-);
+const {
+  passwordChangeRevocationTarget,
+  revokeResetLinksOnPasswordChange,
+  revokeUserCredentials,
+  successfulPasswordChangeTarget,
+} = await import("./credential-revocation");
 const { secureAccountBeforePasswordReset } = await import("./password-reset-before");
 const fence = await import("./password-sign-in-fence");
 const writeLock = await import("./password-write-lock");
@@ -272,13 +282,26 @@ const auth = betterAuth({
       await secureAccountBeforePasswordReset(ctx);
     }),
     after: createAuthMiddleware(async (ctx) => {
+      // The wiring index.ts uses, including the reset-link fence.
       const target = passwordChangeRevocationTarget({
         path: ctx.path,
         body: ctx.body,
         returned: ctx.context.returned,
       });
       if (target)
-        await revokeUserCredentials(target.userId, { keepSessionToken: target.keepSessionToken });
+        await revokeUserCredentials(target.userId, {
+          keepSessionToken: target.keepSessionToken,
+          resetLinkIds: writeLock.passwordChangePreExistingResetLinkIds(),
+        });
+      const plainChange = successfulPasswordChangeTarget({
+        path: ctx.path,
+        returned: ctx.context.returned,
+      });
+      if (plainChange && !target) {
+        const resetLinkIds = writeLock.passwordChangePreExistingResetLinkIds();
+        if (resetLinkIds && resetLinkIds.length > 0)
+          await revokeResetLinksOnPasswordChange(plainChange.userId, { resetLinkIds });
+      }
     }),
   },
   databaseHooks: {
@@ -788,6 +811,127 @@ describe("password change vs password reset (real Better-Auth handler)", {
     expect(sessionsOf()).toHaveLength(2);
     expect(await passwordWorks(OLD_PASSWORD)).toBe(false);
     expect(await passwordWorks(ATTACKER_PASSWORD)).toBe(true);
+  });
+
+  it.each([false, undefined, true] as const)(
+    "a change (revokeOtherSessions: %s) deletes the reset link that predated it, in all modes",
+    async (revokeOtherSessions) => {
+      const cookie = await signedIn();
+      // A pending forgot-password link minted before the change starts.
+      resetSeq += 1;
+      const staleToken = `stale-token-${resetSeq}`;
+      tables.db.verification?.push({
+        id: `v-stale-${resetSeq}`,
+        identifier: `reset-password:${staleToken}`,
+        value: USER,
+        expiresAt: new Date(Date.now() + 3_600_000),
+        createdAt: new Date(Date.now() - 60_000),
+        updatedAt: new Date(Date.now() - 60_000),
+      });
+      const res = await send(
+        "/change-password",
+        { currentPassword: OLD_PASSWORD, newPassword: ATTACKER_PASSWORD, revokeOtherSessions },
+        cookie,
+      );
+      expect(res.status).toBe(200);
+      const identifiers = (tables.db.verification ?? []).map((row) => row.identifier);
+      expect(identifiers).not.toContain(`reset-password:${staleToken}`);
+      // The old password no longer signs in; the new one does.
+      expect(await passwordWorks(OLD_PASSWORD)).toBe(false);
+      expect(await passwordWorks(ATTACKER_PASSWORD)).toBe(true);
+    },
+  );
+
+  it("a link minted while the change waited for its lock dies with that change", async () => {
+    const cookie = await signedIn();
+    // Another password write of the same user holds the lock first.
+    tables.locks.add(writeLock.passwordWriteLockKey(USER));
+    // Forgot-password mints a link while the change polls for its lock: the
+    // change takes its snapshot right when the lock is granted, so this row is
+    // captured and deleted with the change.
+    let minted: string | undefined;
+    const mintDuringWait = (async () => {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      resetSeq += 1;
+      minted = `minted-during-wait-${resetSeq}`;
+      tables.db.verification?.push({
+        id: `v-minted-${resetSeq}`,
+        identifier: `reset-password:${minted}`,
+        value: USER,
+        expiresAt: new Date(Date.now() + 3_600_000),
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+    })();
+    const request = post(
+      "/change-password",
+      { currentPassword: OLD_PASSWORD, newPassword: ATTACKER_PASSWORD },
+      cookie,
+    );
+    const changing = writeLock.withPasswordWriteLock(
+      "/change-password",
+      request,
+      () => auth.handler(request),
+      { getSession: (headers) => auth.api.getSession({ headers }), waitMs: 1_000 },
+    );
+    await mintDuringWait;
+    tables.locks.delete(writeLock.passwordWriteLockKey(USER));
+    const res = await changing;
+    expect(res.status).toBe(200);
+    expect(minted).toBeDefined();
+    expect((tables.db.verification ?? []).map((row) => row.identifier)).not.toContain(
+      `reset-password:${minted}`,
+    );
+    expect(await passwordWorks(ATTACKER_PASSWORD)).toBe(true);
+  });
+
+  it("a link minted after the change's lock was granted survives that change even with an identical or skewed timestamp", async () => {
+    const cookie = await signedIn();
+    const sharedTs = new Date(Date.now() - 60_000);
+    resetSeq += 1;
+    const staleToken = `stale-before-${resetSeq}`;
+    tables.db.verification?.push({
+      id: `v-stale-${resetSeq}`,
+      identifier: `reset-password:${staleToken}`,
+      value: USER,
+      expiresAt: new Date(Date.now() + 3_600_000),
+      createdAt: sharedTs,
+      updatedAt: sharedTs,
+    });
+    let minted: string | undefined;
+    const request = post(
+      "/change-password",
+      { currentPassword: OLD_PASSWORD, newPassword: ATTACKER_PASSWORD },
+      cookie,
+    );
+    // Pause at the password write itself: the lock and snapshot are done by then.
+    // Even if the newly minted link carries an identical (or earlier, skewed)
+    // timestamp, exact-ID revocation spares it while deleting the stale row.
+    const writing = pausePoint();
+    stage.beforePasswordWrite = writing.wait;
+    const changing = writeLock.withPasswordWriteLock(
+      "/change-password",
+      request,
+      () => auth.handler(request),
+      { getSession: (headers) => auth.api.getSession({ headers }), waitMs: 1_000 },
+    );
+    await writing.reached;
+    resetSeq += 1;
+    minted = `minted-after-grant-${resetSeq}`;
+    tables.db.verification?.push({
+      id: `v-minted-${resetSeq}`,
+      identifier: `reset-password:${minted}`,
+      value: USER,
+      expiresAt: new Date(Date.now() + 3_600_000),
+      createdAt: sharedTs,
+      updatedAt: sharedTs,
+    });
+    writing.release();
+    const res = await changing;
+    expect(res.status).toBe(200);
+    const identifiers = (tables.db.verification ?? []).map((row) => row.identifier);
+    expect(identifiers).not.toContain(`reset-password:${staleToken}`);
+    expect(identifiers).toContain(`reset-password:${minted}`);
   });
 
   it("a reset that arrives while a change verifies the old password waits, then wins", async () => {

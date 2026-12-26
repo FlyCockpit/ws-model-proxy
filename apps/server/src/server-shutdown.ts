@@ -18,7 +18,10 @@
  * - drainHttp: the relay drain flag and `server.close` first, then the drain
  *   deadline, idle CLI relay sockets closed inside it, and every lingering
  *   connection forced closed when it runs out (F8);
- * - closeCapacityRuntimes: the production and diagnostics runtimes, once;
+ * - closeCapacityRuntimes: the production and diagnostics runtimes, and the
+ *   bounded auth-email queue (`drainAuthEmails`; queued verification and
+ *   reset mails still need the database for their locale read and mailed
+ *   record), once, together;
  * - closeMcpHandler: the admission gate (which arms the auth DB fence) and the
  *   module-lifetime MCP handler;
  * - disconnectPrisma: the sweep's bounded shutdown (join handed over from
@@ -90,6 +93,14 @@ export type ServerShutdownDeps = {
     close(): Promise<void>;
   } | null;
   closeDiagnosticsCapacityRuntime: () => Promise<void>;
+  /**
+   * Waits for the bounded auth-email queue (queued and in-flight verification
+   * and password-reset mails). Runs with the capacity runtimes' close, before
+   * the database fence arms, so a queued mail's locale read and mailed record
+   * still reach the database; it never rejects and shares the capacity-close
+   * deadline.
+   */
+  drainAuthEmails?: () => Promise<void>;
   mcpAdmissionGate: { close(): Promise<void> };
   mcpHandler?: { close(): Promise<void> } | null;
   /** The shared request client. */
@@ -194,11 +205,14 @@ export function installServerShutdown(deps: ServerShutdownDeps): ServerShutdown 
             nodeServer.closeIdleConnections?.();
           },
         }),
-      // After the HTTP drain, before the MCP gate arms the database fence.
+      // After the HTTP drain, before the MCP gate arms the database fence:
+      // queued auth mails still write (locale read, mailed record). All three
+      // awaited together under the shared CAPACITY_RUNTIME_CLOSE_TIMEOUT_MS.
       closeCapacityRuntimes: async () => {
         await Promise.all([
           deps.capacityLifecycle?.close(),
           deps.closeDiagnosticsCapacityRuntime(),
+          deps.drainAuthEmails?.(),
         ]);
       },
       // The gate's close arms the auth DB fence synchronously, aborts every

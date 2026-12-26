@@ -19,6 +19,7 @@ const stub = vi.hoisted(() => {
     user: { findUnique: op("user.findUnique"), updateMany: op("user.updateMany") },
     verification: {
       findFirst: op("verification.findFirst"),
+      findMany: op("verification.findMany"),
       create: op("verification.create"),
       deleteMany: op("verification.deleteMany"),
     },
@@ -37,15 +38,19 @@ const stub = vi.hoisted(() => {
 vi.mock("@ws-model-proxy/db", () => ({ default: stub.client }));
 
 const {
+  deleteResetLinks,
   isInvitePending,
   isResetLinkRedeemable,
   recordResetLinkMailed,
   resetTokenOf,
+  snapshotResetLinkIds,
   admitResetSpend,
 } = await import("./password-reset-links");
 
 const NOW = new Date("2026-11-27T12:00:00.000Z");
 const LATER = new Date("2026-11-27T13:00:00.000Z");
+/** What deleteResetLinks takes: any client with a verification delegate. */
+const txLike = { verification: stub.client.verification } as never;
 const mailedId = (token: string) =>
   `reset-password-mailed:${createHash("sha256").update(token).digest("base64url")}`;
 const LOCK = 'lock ["00:owner:u1"]';
@@ -67,6 +72,63 @@ function verificationRows(rows: Record<string, { value: string; expiresAt?: Date
     return rows[where.identifier] ?? null;
   };
 }
+
+describe("snapshotResetLinkIds", () => {
+  it("reads the user's reset-password verification ids in its own fenced transaction when no tx is supplied", async () => {
+    stub.answers["verification.findMany"] = () => [{ id: "v-1" }, { id: "v-2" }];
+    expect(await snapshotResetLinkIds("u1")).toEqual(["v-1", "v-2"]);
+    expect(stub.calls).toEqual([
+      "begin",
+      LOCK,
+      `verification.findMany ${JSON.stringify({
+        where: { value: "u1", identifier: { startsWith: "reset-password:" } },
+        select: { id: true },
+      })}`,
+      "commit",
+    ]);
+  });
+
+  it("uses the supplied transaction directly under the setup lock without nesting a transaction", async () => {
+    stub.answers["verification.findMany"] = () => [{ id: "v-existing" }];
+    expect(await snapshotResetLinkIds("u1", stub.client as never)).toEqual(["v-existing"]);
+    expect(stub.calls).toEqual([
+      LOCK,
+      `verification.findMany ${JSON.stringify({
+        where: { value: "u1", identifier: { startsWith: "reset-password:" } },
+        select: { id: true },
+      })}`,
+    ]);
+  });
+});
+
+describe("deleteResetLinks", () => {
+  it("deletes every link of the user when no id snapshot is given (existing callers unchanged)", async () => {
+    await deleteResetLinks(txLike, "u1");
+    expect(stub.calls).toEqual([
+      `verification.deleteMany ${JSON.stringify({
+        where: { value: "u1", identifier: { startsWith: "reset-password:" } },
+      })}`,
+    ]);
+  });
+
+  it("restricts deletion to the exact snapshotted ids when non-empty", async () => {
+    await deleteResetLinks(txLike, "u1", { ids: ["v-1", "v-2"] });
+    expect(stub.calls).toEqual([
+      `verification.deleteMany ${JSON.stringify({
+        where: {
+          value: "u1",
+          identifier: { startsWith: "reset-password:" },
+          id: { in: ["v-1", "v-2"] },
+        },
+      })}`,
+    ]);
+  });
+
+  it("skips the delete write completely when the id snapshot is empty", async () => {
+    expect(await deleteResetLinks(txLike, "u1", { ids: [] })).toEqual({ count: 0 });
+    expect(stub.calls).toEqual([]);
+  });
+});
 
 describe("recordResetLinkMailed", () => {
   it("records beside a live link, hashed, with the link's expiry, under the owner fence", async () => {

@@ -129,14 +129,35 @@ describe("passwordResetOptions", () => {
           releaseSend = resolve;
         }),
     );
-    const options = passwordResetOptions(true, "https://app.example.com");
+    // A fake queue observing the real dispatcher's contract: the delivery is
+    // not started synchronously nor on a microtask flush, but on a macrotask.
+    const enqueued: Array<() => Promise<void>> = [];
+    const dispatcher = {
+      enqueue: (task: () => Promise<void>) => {
+        enqueued.push(task);
+        setTimeout(task, 0);
+        return true;
+      },
+      drain: () => Promise.resolve(),
+    };
+    const options = passwordResetOptions(true, "https://app.example.com", dispatcher);
 
-    // Settles while the mail is still in flight: SMTP latency must not reach the response.
+    // Settles while nothing was started yet: SMTP latency must not reach the response, and the
+    // mail does not even begin synchronously nor on a microtask flush (macrotask queue).
     await options.sendResetPassword?.({
       user: { id: "u1", email: "person@example.com" },
       url: withCallback("/en-US/reset-password"),
       token: "TOKEN123",
     });
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(sendEmail).not.toHaveBeenCalled();
+    expect(recordResetLinkMailed).not.toHaveBeenCalled();
+    expect(enqueued).toHaveLength(1);
+
+    // The queued delivery runs on a macrotask.
+    await new Promise((resolve) => setTimeout(resolve, 0));
     await vi.waitFor(() => expect(sendEmail).toHaveBeenCalledTimes(1));
     releaseSend();
     // Recorded as mailed before the send: spending it verifies (and proves) the address.
@@ -158,6 +179,23 @@ describe("passwordResetOptions", () => {
       subject: "subject:es-MX",
       html: expect.stringContaining("/api/auth/reset-password/TOKEN123"),
     });
+  });
+
+  it("with the default dispatcher, the mail is queued on the singleton the shutdown drains", async () => {
+    findUnique.mockResolvedValue({ locale: "en-US" });
+    sendEmail.mockResolvedValue(undefined);
+    const options = passwordResetOptions(true, undefined);
+    await options.sendResetPassword?.({
+      user: { id: "u1", email: "person@example.com" },
+      url: withCallback("/en-US/reset-password"),
+      token: "TOKEN123",
+    });
+    // The delivery is not awaited and not started synchronously; the drain waits for it.
+    expect(sendEmail).not.toHaveBeenCalled();
+    const { drainAuthEmails } = await import("./auth-email-dispatcher");
+    await drainAuthEmails();
+    expect(sendEmail).toHaveBeenCalledTimes(1);
+    // The singleton is closed by this drain; keep singleton-draining tests last in this file.
   });
 
   it("a mail failure is logged by class only and never rejects", async () => {

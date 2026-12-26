@@ -4,6 +4,7 @@ import { fenceOwners, runCapacityOrderedTransaction } from "@ws-model-proxy/db/c
 import { NODE_REVOCATION_NOTIFY_CHANNEL } from "@ws-model-proxy/db/postgres-notifications";
 import { hashPassword } from "better-auth/crypto";
 import { notifyMachineCredentialsRevoked } from "./machine-credential-listeners";
+import { deleteResetLinks } from "./password-reset-links";
 import { notifyUserBanned } from "./user-ban-listeners";
 
 /**
@@ -23,11 +24,14 @@ export async function revokeUserCredentialsInTx(
     keepSessionId,
     preserveMachines = keepSessionToken !== undefined || keepSessionId !== undefined,
     now = new Date(),
+    resetLinkIds,
   }: {
     keepSessionToken?: string;
     keepSessionId?: string;
     preserveMachines?: boolean;
     now?: Date;
+    /** Exact pre-snapshot reset-link IDs to delete (from a password change's `00:owner` snapshot fence). */
+    resetLinkIds?: readonly string[];
   } = {},
 ): Promise<{ revokedCredentialIds: string[] }> {
   // Auth has no secondary session storage and cookieCache is disabled (index.ts).
@@ -117,6 +121,13 @@ export async function revokeUserCredentialsInTx(
       decidedAt: now,
     },
   });
+  // ONLY when the caller snapshotted them (a password change's `00:owner`
+  // snapshot fence). Revoking on recovery/quarantine/admin sweeps without a
+  // snapshot would kill the very reset link /reset-password is about to spend.
+  // An empty snapshot skips the write completely.
+  if (resetLinkIds !== undefined && resetLinkIds.length > 0) {
+    await deleteResetLinks(tx, userId, { ids: resetLinkIds });
+  }
   return { revokedCredentialIds };
 }
 
@@ -135,12 +146,15 @@ export async function revokeUserCredentialsInTx(
  */
 export async function revokeUserCredentials(
   userId: string,
-  { keepSessionToken }: { keepSessionToken?: string } = {},
+  {
+    keepSessionToken,
+    resetLinkIds,
+  }: { keepSessionToken?: string; resetLinkIds?: readonly string[] } = {},
 ): Promise<void> {
   try {
     const { revokedCredentialIds } = await runCapacityOrderedTransaction(prisma, async (tx) => {
       await fenceOwners(tx, [userId]);
-      return revokeUserCredentialsInTx(tx, userId, { keepSessionToken });
+      return revokeUserCredentialsInTx(tx, userId, { keepSessionToken, resetLinkIds });
     });
     // Reuse the ban announcement to end this user's open streams and relay work.
     // This announces lost access only; it does not ban the user.
@@ -165,6 +179,22 @@ export async function revokeUserCredentials(
   }
 }
 
+/**
+ * The target of EVERY successful password change (a `/change-password` that
+ * answered with the changed user), whatever it asked to revoke. The selective
+ * adapter commits the write's own revocation; this after-hook only repeats it
+ * as defense in depth, so a null here means an unrelated request.
+ */
+export function successfulPasswordChangeTarget(ctx: {
+  path?: string;
+  returned?: unknown;
+}): { userId: string } | null {
+  if (ctx.path !== "/change-password") return null;
+  if (!isRecord(ctx.returned) || !isRecord(ctx.returned.user)) return null;
+  const id = ctx.returned.user.id;
+  return typeof id === "string" && id.length > 0 ? { userId: id } : null;
+}
+
 /** Only a successful password change that requested sign-out may revoke credentials. */
 export function passwordChangeRevocationTarget(ctx: {
   path?: string;
@@ -179,6 +209,39 @@ export function passwordChangeRevocationTarget(ctx: {
   return typeof id === "string" && id.length > 0 && typeof token === "string" && token.length > 0
     ? { userId: id, keepSessionToken: token }
     : null;
+}
+
+/**
+ * The narrow password-change sweep: ONLY the user's pending reset links from
+ * the exact snapshot taken under the shared `00:owner:<userId>` setup fence
+ * before the change handler ran (or every reset link when `resetLinkIds` is
+ * omitted on a direct call), under the owner fence, in its own capacity-ordered
+ * transaction. A plain change (no "sign out other devices") runs this instead
+ * of the full revocation; an empty snapshot skips the write completely, and
+ * after a full one it repeats nothing (the links are already gone) and stays
+ * idempotent.
+ *
+ * Fails loudly: a link that survives its password change can still reset the
+ * account to an attacker-chosen password.
+ */
+export async function revokeResetLinksOnPasswordChange(
+  userId: string,
+  { resetLinkIds }: { resetLinkIds?: readonly string[] } = {},
+): Promise<void> {
+  if (resetLinkIds !== undefined && resetLinkIds.length === 0) return;
+  try {
+    await runCapacityOrderedTransaction(prisma, async (tx) => {
+      await fenceOwners(tx, [userId]);
+      await deleteResetLinks(tx, userId, resetLinkIds === undefined ? {} : { ids: resetLinkIds });
+    });
+  } catch (error) {
+    console.error(
+      "[auth] SECURITY: password-change reset-link revocation failed; a pending reset link may still be live",
+      `user=${userId}`,
+      error instanceof Error ? (error.constructor?.name ?? "Error") : typeof error,
+    );
+    throw error;
+  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

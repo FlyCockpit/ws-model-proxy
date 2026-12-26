@@ -83,6 +83,9 @@ function harness(overrides: Partial<ServerShutdownDeps> = {}): Harness {
     closeDiagnosticsCapacityRuntime: async () => {
       events.push("diagnostics:close");
     },
+    drainAuthEmails: async () => {
+      events.push("authEmails:drain");
+    },
     mcpAdmissionGate: {
       close: async () => {
         events.push("mcp:gate");
@@ -151,9 +154,10 @@ describe("installServerShutdown", () => {
       "relay:close",
       "realtime:flushMetering",
       "audit:flush",
-      // 5. both capacity runtimes, once each.
+      // 5. both capacity runtimes and the bounded auth-email queue, once each.
       "capacity:close",
       "diagnostics:close",
+      "authEmails:drain",
       // 6. MCP: gate (arms the DB fence) and handler.
       "mcp:gate",
       "sweep:joined",
@@ -250,6 +254,34 @@ describe("installServerShutdown", () => {
     expect(at("capacity:close")).toBeLessThan(at("mcp:gate"));
     expect(h.events.filter((event) => event === "capacity:close")).toHaveLength(1);
     expect(h.events.filter((event) => event === "diagnostics:close")).toHaveLength(1);
+  });
+
+  it("drains the auth emails with the capacity close, after the relay close and before the MCP gate arms the DB fence", async () => {
+    const h = harness();
+    installServerShutdown(h.deps);
+    h.signals.emit("SIGTERM");
+    await settled(h.events);
+    const at = (event: string) => h.events.indexOf(event);
+    // After the relay close (whose flushes are also pre-fence DB work).
+    expect(at("authEmails:drain")).toBeGreaterThan(at("audit:flush"));
+    // Concurrent with the capacity runtimes' close (one shared step).
+    expect(at("authEmails:drain")).toBeGreaterThan(at("capacity:stopMaintenance"));
+    // Crucially BEFORE the MCP gate arms the shared database fence: a queued
+    // mail's locale read and mailed record still reach the database.
+    expect(at("authEmails:drain")).toBeLessThan(at("mcp:gate"));
+    expect(at("authEmails:drain")).toBeLessThan(at("shared:disconnect"));
+    expect(h.events.filter((event) => event === "authEmails:drain")).toHaveLength(1);
+  });
+
+  it("a missing drainAuthEmails dep is tolerated (the step still closes the capacity runtimes)", async () => {
+    const h = harness({ drainAuthEmails: undefined });
+    installServerShutdown(h.deps);
+    h.signals.emit("SIGTERM");
+    await settled(h.events);
+    expect(h.exits).toEqual([0]);
+    expect(h.events).toContain("capacity:close");
+    expect(h.events).toContain("diagnostics:close");
+    expect(h.events).not.toContain("authEmails:drain");
   });
 
   it("waits for a periodic job stop's join before the drain starts", async () => {

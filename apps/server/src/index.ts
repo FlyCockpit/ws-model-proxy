@@ -4,6 +4,7 @@ import { seedModelClient } from "@ws-model-proxy/auth/model-client";
 
 import { serve } from "@hono/node-server";
 import { auth, passwordPepper } from "@ws-model-proxy/auth";
+import { drainAuthEmails } from "@ws-model-proxy/auth/auth-email-dispatcher";
 import { syncPasswordPepper } from "@ws-model-proxy/auth/password-pepper-store";
 import prisma from "@ws-model-proxy/db";
 import { env } from "@ws-model-proxy/env/server";
@@ -271,6 +272,7 @@ installServerShutdown({
   server,
   capacityLifecycle,
   closeDiagnosticsCapacityRuntime,
+  drainAuthEmails,
   mcpAdmissionGate,
   mcpHandler,
   shared: prisma,

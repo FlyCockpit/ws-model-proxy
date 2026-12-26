@@ -2,6 +2,7 @@ import { DEFAULT_LOCALE, isSupportedLocale } from "@ws-model-proxy/config/locale
 import prisma from "@ws-model-proxy/db";
 import { renderResetPassword, sendEmail } from "@ws-model-proxy/mailer";
 import type { BetterAuthOptions } from "better-auth";
+import { type AuthEmailDispatcher, authEmailDispatcher } from "./auth-email-dispatcher";
 import { revokeUserCredentials } from "./credential-revocation";
 import { lockCredentialSetup, RESET_PASSWORD_IDENTIFIER_PREFIX } from "./credential-setup-lock";
 import { recordResetLinkMailed } from "./password-reset-links";
@@ -185,6 +186,8 @@ export function takeCommittedPasswordReset(context: object) {
 export function passwordResetOptions(
   emailConfigured: boolean,
   appOrigin: string | undefined,
+  /** Mail queue; the singleton by default (tests inject their own). */
+  dispatcher: AuthEmailDispatcher = authEmailDispatcher,
 ): {
   revokeSessionsOnPasswordReset: true;
   resetPasswordTokenExpiresIn: number;
@@ -217,17 +220,20 @@ export function passwordResetOptions(
   if (!emailConfigured) return base;
   return {
     ...base,
-    // Not awaited (Better Auth's advice): SMTP latency stays out of the response. The
-    // delivery never rejects (it logs by error class); the extra catch guards a sync throw.
+    // Not awaited (Better Auth's advice): SMTP latency stays out of the response. The delivery
+    // runs through the bounded auth-email dispatcher (./auth-email-dispatcher), so shutdown can
+    // wait for it. It never rejects (it logs by error class); the extra catch guards a sync
+    // throw. A dropped mail (queue full or draining, logged by the dispatcher) means the person
+    // asks for the link again.
     sendResetPassword: async ({ user, url, token }) => {
-      void Promise.resolve()
-        .then(() => deliverResetPasswordEmail(user, url, token, appOrigin))
-        .catch((error: unknown) => {
+      void dispatcher.enqueue(() =>
+        deliverResetPasswordEmail(user, url, token, appOrigin).catch((error: unknown) => {
           console.error(
             "[auth] password reset mail failed:",
             error instanceof Error ? (error.constructor?.name ?? "Error") : typeof error,
           );
-        });
+        }),
+      );
     },
   };
 }

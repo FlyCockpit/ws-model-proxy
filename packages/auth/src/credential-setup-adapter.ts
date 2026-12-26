@@ -14,8 +14,8 @@ import { withLockSlot } from "./lock-slots.js";
 import { admitResetSpend, deleteResetLinks } from "./password-reset-links.js";
 import {
   assertPasswordWriteLocked,
-  changePasswordRevocationContext,
   isResetPasswordWrite,
+  passwordChangeWriteContext,
   passwordWriteLockKey,
 } from "./password-write-lock.js";
 
@@ -152,12 +152,38 @@ export function createCredentialSetupAdapter(database = prisma) {
           if (row) await admitResetRow(row);
           return inner.consumeOne(args);
         },
-        // An impersonation session is inserted in its own short transaction behind the actor
-        // fence (impersonation-actor-fence.ts). Every other insert is unchanged.
+        // Password-reset verification inserts are serialized behind the user's
+        // credential-setup fence (owner fence) so a concurrent password change's
+        // pre-acquisition snapshot drains any in-flight insert cleanly.
+        // An impersonation session is inserted behind the actor fence
+        // (impersonation-actor-fence.ts). Every other insert is unchanged.
         create: async (args) => {
+          const model = args.model.toLowerCase();
+          if (model === "verification") {
+            const { identifier, value } = args.data;
+            if (
+              typeof identifier === "string" &&
+              identifier.startsWith(RESET_PASSWORD_IDENTIFIER_PREFIX)
+            ) {
+              if (typeof value !== "string" || value.length === 0) {
+                throw new Error("Password reset verification requires a non-empty userId value");
+              }
+              if (tx) {
+                await lockCredentialSetup(tx, value);
+                return inner.create(args);
+              }
+              return withLockSlot(() =>
+                database.$transaction(async (client) => {
+                  await lockCredentialSetup(client, value);
+                  return make(client).create(args);
+                }),
+              );
+            }
+            return inner.create(args);
+          }
           const { userId, impersonatedBy } = args.data;
           if (
-            args.model.toLowerCase() !== "session" ||
+            model !== "session" ||
             typeof impersonatedBy !== "string" ||
             typeof userId !== "string"
           )
@@ -179,26 +205,45 @@ export function createCredentialSetupAdapter(database = prisma) {
             "password" in args.update &&
             args.update.password !== undefined
           ) {
-            const changeRevoke = changePasswordRevocationContext();
-            if (changeRevoke) {
+            const change = passwordChangeWriteContext();
+            if (change) {
+              // A change that asked to sign other devices out also revokes the
+              // standing credentials; a plain one only kills its pre-acquisition
+              // reset links (skipping the write and fence when the snapshot is
+              // empty). Both commit with the password write, under the fence.
+              const revoke = change.revokeOtherSessions;
+              const resetLinkIds = change.preExistingResetLinkIds;
+              if (!revoke && resetLinkIds.length === 0) {
+                return inner.update<T>(args);
+              }
               if (tx) {
-                await fenceOwners(tx, [changeRevoke.userId]);
+                await fenceOwners(tx, [change.userId]);
                 const updated = await inner.update<T>(args);
-                await revokeUserCredentialsInTx(tx, changeRevoke.userId, {
-                  keepSessionId: changeRevoke.keepSessionId,
-                  preserveMachines: true,
-                });
+                if (revoke) {
+                  await revokeUserCredentialsInTx(tx, change.userId, {
+                    keepSessionId: change.sessionId,
+                    preserveMachines: true,
+                    resetLinkIds,
+                  });
+                } else {
+                  await deleteResetLinks(tx, change.userId, { ids: resetLinkIds });
+                }
                 return updated;
               }
               // runCapacityOrderedTransaction acquires the nested lock slot reserved
               // by withPasswordWriteLock; never double-acquire a slot here.
               return runCapacityOrderedTransaction(database, async (client) => {
-                await fenceOwners(client, [changeRevoke.userId]);
+                await fenceOwners(client, [change.userId]);
                 const updated = await make(client).update<T>(args);
-                await revokeUserCredentialsInTx(client, changeRevoke.userId, {
-                  keepSessionId: changeRevoke.keepSessionId,
-                  preserveMachines: true,
-                });
+                if (revoke) {
+                  await revokeUserCredentialsInTx(client, change.userId, {
+                    keepSessionId: change.sessionId,
+                    preserveMachines: true,
+                    resetLinkIds,
+                  });
+                } else {
+                  await deleteResetLinks(client, change.userId, { ids: resetLinkIds });
+                }
                 return updated;
               });
             }
