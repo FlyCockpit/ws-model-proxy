@@ -5,6 +5,7 @@ import {
   lockCredentialSetup,
   RESET_PASSWORD_IDENTIFIER_PREFIX,
 } from "./credential-setup-lock";
+import { withLockSlot } from "./lock-slots";
 import { provedEmailKey } from "./proved-email";
 
 /**
@@ -133,22 +134,59 @@ export async function readInviteState(
 }
 
 /**
- * Every reset link of the user, spent or not — optionally only those created up
- * to `createdAtLte` (a password change fences on its lock's grant time, so a
- * link minted before the grant — including while it waited for the lock — goes,
- * and one minted after it stays live). Run under
+ * Snapshots the IDs of every currently committed `reset-password:*`
+ * verification row for `userId` under the user's credential-setup lock
+ * ({@link lockCredentialSetup}).
+ *
+ * When called without an existing transaction (`tx`), opens its own short
+ * transaction (using a lock slot so a password-write holder borrows its
+ * reserved nested slot) and releases the setup lock as soon as the read
+ * commits. That drains any in-flight pre-acquisition reset-link inserts
+ * without holding the owner fence across the password-change handler.
+ */
+export async function snapshotResetLinkIds(
+  userId: string,
+  tx?: Prisma.TransactionClient,
+): Promise<readonly string[]> {
+  const read = async (client: Prisma.TransactionClient): Promise<readonly string[]> => {
+    await lockCredentialSetup(client, userId);
+    const rows = await client.verification.findMany({
+      where: {
+        value: userId,
+        identifier: { startsWith: RESET_PASSWORD_IDENTIFIER_PREFIX },
+      },
+      select: { id: true },
+    });
+    return rows.map((row) => row.id);
+  };
+  if (tx) return read(tx);
+  return withLockSlot(() => prisma.$transaction(read));
+}
+
+/**
+ * Every reset link of the user, spent or not — optionally restricted to an
+ * exact snapshot of verification row `ids` (a password change snapshots the
+ * pre-existing link IDs under the setup fence right when its password-write
+ * lock is granted, so every link minted before acquisition goes and any link
+ * minted after acquisition survives, even in the same millisecond).
+ *
+ * When `ids` is provided and empty, skips the delete write completely so a
+ * link minted after acquisition cannot be touched. Run under
  * {@link lockCredentialSetup}.
  */
-export function deleteResetLinks(
+export async function deleteResetLinks(
   db: Pick<Prisma.TransactionClient, "verification">,
   userId: string,
-  { createdAtLte }: { createdAtLte?: Date } = {},
-) {
+  { ids }: { ids?: readonly string[] } = {},
+): Promise<{ count: number }> {
+  if (ids !== undefined && ids.length === 0) {
+    return { count: 0 };
+  }
   return db.verification.deleteMany({
     where: {
       value: userId,
       identifier: { startsWith: RESET_PASSWORD_IDENTIFIER_PREFIX },
-      ...(createdAtLte === undefined ? {} : { createdAt: { lte: createdAtLte } }),
+      ...(ids === undefined ? {} : { id: { in: [...ids] } }),
     },
   });
 }

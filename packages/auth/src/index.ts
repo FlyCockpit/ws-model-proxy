@@ -59,7 +59,7 @@ import {
   guardPasswordAccountCreate,
   guardPasswordAccountUpdate,
   markChangePasswordRevokeOtherSessions,
-  passwordWriteLockAcquiredAt,
+  passwordChangePreExistingResetLinkIds,
 } from "./password-write-lock";
 import { hasProvedEmail, recordProvedEmail } from "./proved-email";
 import { notifySessionEnded, sessionEndCause } from "./session-ended-listeners";
@@ -573,19 +573,20 @@ export const auth = betterAuth({
       if (change)
         await revokeUserCredentials(change.userId, {
           keepSessionToken: change.keepSessionToken,
-          resetLinksCreatedAtLte: passwordWriteLockAcquiredAt(),
+          resetLinkIds: passwordChangePreExistingResetLinkIds(),
         });
       // A plain change (no sign-out) revokes no standing credentials, but its
-      // pending reset links go too (defense in depth: the adapter already
-      // deleted them atomically with the password write; this is idempotent).
+      // pre-acquisition reset links go too (defense in depth: the adapter
+      // already deleted them atomically with the password write; this is
+      // idempotent, and skipped completely when the snapshot was empty).
       const plainChange = successfulPasswordChangeTarget({
         path: ctx.path,
         returned: ctx.context.returned,
       });
       if (plainChange && !change) {
-        const acquiredAt = passwordWriteLockAcquiredAt();
-        if (acquiredAt)
-          await revokeResetLinksOnPasswordChange(plainChange.userId, { createdAtLte: acquiredAt });
+        const resetLinkIds = passwordChangePreExistingResetLinkIds();
+        if (resetLinkIds && resetLinkIds.length > 0)
+          await revokeResetLinksOnPasswordChange(plainChange.userId, { resetLinkIds });
       }
       await releaseClaimOfFailedSignUp(ctx);
       const totpResponse = rewriteTwoFactorTotpUriResponse(ctx, {

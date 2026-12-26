@@ -24,14 +24,14 @@ export async function revokeUserCredentialsInTx(
     keepSessionId,
     preserveMachines = keepSessionToken !== undefined || keepSessionId !== undefined,
     now = new Date(),
-    resetLinksCreatedAtLte,
+    resetLinkIds,
   }: {
     keepSessionToken?: string;
     keepSessionId?: string;
     preserveMachines?: boolean;
     now?: Date;
-    /** Delete the user's pending reset links minted up to this moment (a password change's lock grant). */
-    resetLinksCreatedAtLte?: Date;
+    /** Exact pre-acquisition reset-link IDs to delete (from a password change's lock snapshot). */
+    resetLinkIds?: readonly string[];
   } = {},
 ): Promise<{ revokedCredentialIds: string[] }> {
   // Auth has no secondary session storage and cookieCache is disabled (index.ts).
@@ -121,11 +121,12 @@ export async function revokeUserCredentialsInTx(
       decidedAt: now,
     },
   });
-  // ONLY when the caller fenced it (a password change: its lock's grant time).
-  // Revoking on recovery/quarantine/admin sweeps without the fence would kill
-  // the very reset link /reset-password is about to spend.
-  if (resetLinksCreatedAtLte !== undefined) {
-    await deleteResetLinks(tx, userId, { createdAtLte: resetLinksCreatedAtLte });
+  // ONLY when the caller snapshotted them (a password change: the exact
+  // pre-acquisition reset-link IDs). Revoking on recovery/quarantine/admin
+  // sweeps without a snapshot would kill the very reset link /reset-password is
+  // about to spend. An empty snapshot skips the write completely.
+  if (resetLinkIds !== undefined && resetLinkIds.length > 0) {
+    await deleteResetLinks(tx, userId, { ids: resetLinkIds });
   }
   return { revokedCredentialIds };
 }
@@ -147,13 +148,13 @@ export async function revokeUserCredentials(
   userId: string,
   {
     keepSessionToken,
-    resetLinksCreatedAtLte,
-  }: { keepSessionToken?: string; resetLinksCreatedAtLte?: Date } = {},
+    resetLinkIds,
+  }: { keepSessionToken?: string; resetLinkIds?: readonly string[] } = {},
 ): Promise<void> {
   try {
     const { revokedCredentialIds } = await runCapacityOrderedTransaction(prisma, async (tx) => {
       await fenceOwners(tx, [userId]);
-      return revokeUserCredentialsInTx(tx, userId, { keepSessionToken, resetLinksCreatedAtLte });
+      return revokeUserCredentialsInTx(tx, userId, { keepSessionToken, resetLinkIds });
     });
     // Reuse the ban announcement to end this user's open streams and relay work.
     // This announces lost access only; it does not ban the user.
@@ -211,23 +212,26 @@ export function passwordChangeRevocationTarget(ctx: {
 }
 
 /**
- * The narrow password-change sweep: ONLY the user's pending reset links that
- * existed when the change's password-write lock was granted, under the owner
- * fence, in its own capacity-ordered transaction. A plain change (no "sign out
- * other devices") runs this instead of the full revocation; after a full one
- * it repeats nothing (the links are already gone) and stays idempotent.
+ * The narrow password-change sweep: ONLY the user's pending reset links from
+ * the exact snapshot taken when the change's password-write lock was granted
+ * (or every reset link when `resetLinkIds` is omitted on a direct call), under
+ * the owner fence, in its own capacity-ordered transaction. A plain change (no
+ * "sign out other devices") runs this instead of the full revocation; an empty
+ * snapshot skips the write completely, and after a full one it repeats nothing
+ * (the links are already gone) and stays idempotent.
  *
  * Fails loudly: a link that survives its password change can still reset the
  * account to an attacker-chosen password.
  */
 export async function revokeResetLinksOnPasswordChange(
   userId: string,
-  { createdAtLte }: { createdAtLte?: Date } = {},
+  { resetLinkIds }: { resetLinkIds?: readonly string[] } = {},
 ): Promise<void> {
+  if (resetLinkIds !== undefined && resetLinkIds.length === 0) return;
   try {
     await runCapacityOrderedTransaction(prisma, async (tx) => {
       await fenceOwners(tx, [userId]);
-      await deleteResetLinks(tx, userId, createdAtLte === undefined ? {} : { createdAtLte });
+      await deleteResetLinks(tx, userId, resetLinkIds === undefined ? {} : { ids: resetLinkIds });
     });
   } catch (error) {
     console.error(

@@ -5,6 +5,7 @@ import { getAdminInviteLocale } from "./admin-invite-locale";
 import { quarantineUntrustedPasswordWrite } from "./credential-revocation";
 import { RESET_PASSWORD_IDENTIFIER_PREFIX } from "./credential-setup-lock";
 import { LockSlotTimeoutError, withLockSlot } from "./lock-slots";
+import { snapshotResetLinkIds } from "./password-reset-links";
 import { readBodyFields } from "./request-body-field";
 
 /**
@@ -80,12 +81,13 @@ type HeldLock = {
   revokeOtherSessions: boolean;
   held: boolean;
   /**
-   * Set once, when the advisory lock is granted: reset-link revocation
-   * fences on it (credential-revocation.ts), so a link minted while the
-   * request waited for the lock dies with the change. Never cleared by the
-   * lapse timer or the finally: a late write keeps its fence.
+   * Set once on `/change-password`, immediately after the advisory lock is
+   * granted (and BEFORE the awaited session recheck): the exact IDs of
+   * `reset-password:*` verification rows that existed for `userId` under the
+   * credential-setup fence at acquisition time. Never cleared by the lapse
+   * timer or the finally: a late write keeps its exact snapshot.
    */
-  acquiredAt?: Date;
+  preExistingResetLinkIds?: readonly string[];
   expiresAt: number;
   /** Answers true only while the lock transaction is still open (and so still holds the lock). */
   probe: () => Promise<boolean>;
@@ -189,6 +191,14 @@ export async function withPasswordWriteLock(
               if (performance.now() >= deadline) return busy();
               await new Promise((resolve) => setTimeout(resolve, POLL_MS));
             }
+            // Snapshot pre-existing reset-link IDs immediately after the
+            // password-write lock is granted (BEFORE the awaited session
+            // recheck), in a short inner transaction under the setup fence.
+            // This drains any in-flight pre-acquisition inserts and releases
+            // the setup fence right away so links minted afterward survive.
+            if (path === CHANGE_PASSWORD_PATH) {
+              lock.preExistingResetLinkIds = await snapshotResetLinkIds(target.userId);
+            }
             if (target.sessionId) {
               const live = await tx.session.findFirst({
                 where: {
@@ -209,9 +219,6 @@ export async function withPasswordWriteLock(
                 SELECT pg_try_advisory_xact_lock(hashtext(${key})) AS locked`;
               return again?.locked === true;
             };
-            // Granted now: fence reset-link revocation on this moment, so a
-            // link minted during the poll wait (pre-grant) is revoked too.
-            lock.acquiredAt = new Date();
             lock.held = true;
             lapse = setTimeout(() => {
               lock.held = false;
@@ -325,15 +332,17 @@ export async function confirmPasswordWriteLocked({
 }
 
 /**
- * The time the current request's password-write lock was granted, when the
- * request is one. Unlike {@link passwordWriteLockHeld} it stays answered after
- * the lock lapsed (its handler is still running): a pending-reset sweep for a
- * `/change-password` fences on this timestamp, so every link minted before the
- * grant (including one minted during the wait) is revoked and a link minted
- * after it, while the change's write runs, stays live.
+ * The exact IDs of `reset-password:*` verification rows that existed for the
+ * user when the current `/change-password` request's password-write lock was
+ * granted, or `undefined` outside a locked password change. Unlike
+ * {@link passwordWriteLockHeld} it stays answered after the lock lapsed (its
+ * handler is still running): a pending-reset sweep deletes only these exact
+ * IDs, so every link minted before acquisition (including during the wait) is
+ * revoked and any link minted after acquisition stays live, without relying on
+ * wall-clock timestamps.
  */
-export function passwordWriteLockAcquiredAt(): Date | undefined {
-  return heldFor.getStore()?.acquiredAt;
+export function passwordChangePreExistingResetLinkIds(): readonly string[] | undefined {
+  return heldFor.getStore()?.preExistingResetLinkIds;
 }
 
 /** Whether this request is a reset, even if its password lock has lapsed. */
@@ -357,22 +366,23 @@ export function markChangePasswordRevokeOtherSessions(): void {
  * The revocation inputs of a `/change-password`, when the current request is
  * one that (still or once) held its password-write lock: both "sign out other
  * devices" (full standing-credential revocation) and a plain change (only its
- * pending reset links go). `resetLinksCreatedAtLte` is the moment the lock was
- * granted, so every link minted before the grant — including one minted while
- * the request waited for the lock — is revoked, and a link minted after it, as
- * the change's write runs, stays spendable.
+ * pre-acquisition pending reset links go). `preExistingResetLinkIds` is the
+ * exact snapshot taken under the setup fence right when the lock was granted,
+ * so every link minted before acquisition — including one minted while the
+ * request waited for the lock — is revoked, and any link minted after it stays
+ * spendable.
  */
 export function passwordChangeWriteContext(): {
   userId: string;
   sessionId?: string;
   revokeOtherSessions: boolean;
-  resetLinksCreatedAtLte: Date;
+  preExistingResetLinkIds: readonly string[];
 } | null {
   const lock = heldFor.getStore();
   if (
     !lock ||
     lock.path !== CHANGE_PASSWORD_PATH ||
-    lock.acquiredAt === undefined ||
+    lock.preExistingResetLinkIds === undefined ||
     typeof lock.userId !== "string" ||
     lock.userId.length === 0
   ) {
@@ -383,6 +393,6 @@ export function passwordChangeWriteContext(): {
     sessionId:
       typeof lock.sessionId === "string" && lock.sessionId.length > 0 ? lock.sessionId : undefined,
     revokeOtherSessions: lock.revokeOtherSessions,
-    resetLinksCreatedAtLte: lock.acquiredAt,
+    preExistingResetLinkIds: lock.preExistingResetLinkIds,
   };
 }

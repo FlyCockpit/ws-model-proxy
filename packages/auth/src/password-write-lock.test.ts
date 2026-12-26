@@ -2,7 +2,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const db = vi.hoisted(() => ({
   locks: new Set<string>(),
-  verification: { findFirst: vi.fn() },
+  fences: new Set<string>(),
+  fenceWaiters: [] as Array<() => void>,
+  verification: { findFirst: vi.fn(), findMany: vi.fn() },
   sessionFindFirst: vi.fn(),
   $transaction: vi.fn(),
 }));
@@ -36,11 +38,31 @@ const post = (path: string, body: unknown, query = "") =>
 beforeEach(() => {
   vi.clearAllMocks();
   db.locks.clear();
+  db.fences.clear();
+  db.fenceWaiters.length = 0;
+  db.verification.findMany.mockResolvedValue([]);
   db.$transaction.mockImplementation(async (work: (tx: unknown) => Promise<unknown>) => {
     const held: string[] = [];
+    const heldFences: string[] = [];
     try {
       return await work({
-        $queryRaw: async (_strings: TemplateStringsArray, key: string) => {
+        $queryRaw: async (strings: TemplateStringsArray, ...values: unknown[]) => {
+          const sql = strings.join("?");
+          if (sql.includes("wsmp_acquire_fences")) {
+            const requested = values[0] as string[];
+            for (const fence of requested) {
+              if (heldFences.includes(fence)) continue;
+              while (db.fences.has(fence)) {
+                await new Promise<void>((resolve) => {
+                  db.fenceWaiters.push(resolve);
+                });
+              }
+              db.fences.add(fence);
+              heldFences.push(fence);
+            }
+            return [{ acquired: true }];
+          }
+          const key = String(values[0]);
           if (held.includes(key)) return [{ locked: true }]; // re-entrant
           if (db.locks.has(key)) return [{ locked: false }];
           db.locks.add(key);
@@ -48,9 +70,14 @@ beforeEach(() => {
           return [{ locked: true }];
         },
         session: { findFirst: db.sessionFindFirst },
+        verification: { findMany: db.verification.findMany },
       });
     } finally {
       for (const key of held) db.locks.delete(key);
+      if (heldFences.length > 0) {
+        for (const fence of heldFences) db.fences.delete(fence);
+        for (const wake of db.fenceWaiters.splice(0)) wake();
+      }
     }
   });
 });
@@ -354,42 +381,102 @@ describe("withPasswordWriteLock", () => {
   });
 });
 
-describe("password-write lock grant time", () => {
+describe("password-write lock pre-acquisition reset-link snapshot", () => {
   beforeEach(() => {
     // The change's session re-check inside the lock must pass.
     db.sessionFindFirst.mockResolvedValue({ id: "s1" });
   });
 
-  it("sets acquiredAt once when the lock is granted, before the handler runs", async () => {
-    const { passwordWriteLockAcquiredAt } = await import("./password-write-lock");
-    const before = new Date();
-    const seen: { acquiredAt?: Date; held: boolean }[] = [];
+  it("snapshots pre-existing reset-link IDs once when the lock is granted, before the handler runs", async () => {
+    const { passwordChangePreExistingResetLinkIds } = await import("./password-write-lock");
+    db.verification.findMany.mockResolvedValueOnce([{ id: "v-pre-1" }, { id: "v-pre-2" }]);
+    const seen: { ids?: readonly string[]; held: boolean }[] = [];
     await withPasswordWriteLock(
       "/change-password",
       post("/change-password", {}),
       async () => {
-        seen.push({ acquiredAt: passwordWriteLockAcquiredAt(), held: passwordWriteLockHeld() });
+        seen.push({
+          ids: passwordChangePreExistingResetLinkIds(),
+          held: passwordWriteLockHeld(),
+        });
         return ok();
       },
       { getSession: async () => ({ user: { id: "u1" }, session: { id: "s1" } }) },
     );
-    const at = seen[0]?.acquiredAt;
-    expect(at).toBeInstanceOf(Date);
-    expect(at!.getTime()).toBeGreaterThanOrEqual(before.getTime());
-    expect(at!.getTime()).toBeLessThanOrEqual(Date.now());
-    expect(seen[0]?.held).toBe(true);
-    // Outside the request there is no grant time at all.
-    expect(passwordWriteLockAcquiredAt()).toBeUndefined();
+    expect(seen).toEqual([{ ids: ["v-pre-1", "v-pre-2"], held: true }]);
+    // The setup fence was released before the handler ran (and stays clear after).
+    expect(db.fences.size).toBe(0);
+    // Outside the request there is no snapshot at all.
+    expect(passwordChangePreExistingResetLinkIds()).toBeUndefined();
   });
 
-  it("retains acquiredAt after the lock lapsed, so a retrying write keeps its fence", async () => {
-    const { passwordWriteLockAcquiredAt, passwordWriteLockHeld } = await import(
+  it("snapshots BEFORE the awaited session recheck, so a link minted during a delayed recheck is NOT captured", async () => {
+    const { passwordChangePreExistingResetLinkIds } = await import("./password-write-lock");
+    const rows = [{ id: "v-before-acquire" }];
+    db.verification.findMany.mockImplementation(async () => rows.map((row) => ({ id: row.id })));
+    const order: string[] = [];
+    db.verification.findMany.mockImplementation(async () => {
+      order.push("snapshot");
+      return rows.map((row) => ({ id: row.id }));
+    });
+    db.sessionFindFirst.mockImplementation(async () => {
+      order.push("session-recheck-start");
+      // The setup fence MUST already be released while session recheck runs,
+      // and a link minted during this delay must NOT enter the snapshot.
+      expect(db.fences.has("00:owner:u1")).toBe(false);
+      rows.push({ id: "v-minted-during-recheck" });
+      order.push("session-recheck-end");
+      return { id: "s1" };
+    });
+    let captured: readonly string[] | undefined;
+    await withPasswordWriteLock(
+      "/change-password",
+      post("/change-password", {}),
+      async () => {
+        captured = passwordChangePreExistingResetLinkIds();
+        return ok();
+      },
+      { getSession: async () => ({ user: { id: "u1" }, session: { id: "s1" } }) },
+    );
+    expect(order).toEqual(["snapshot", "session-recheck-start", "session-recheck-end"]);
+    expect(captured).toEqual(["v-before-acquire"]);
+  });
+
+  it("drains an in-flight pre-acquisition insert holding the setup fence before snapshotting", async () => {
+    const { passwordChangePreExistingResetLinkIds } = await import("./password-write-lock");
+    const rows: Array<{ id: string }> = [];
+    db.verification.findMany.mockImplementation(async () => rows.map((row) => ({ id: row.id })));
+    // Simulate an in-flight forgot-password insert already holding 00:owner:u1.
+    db.fences.add("00:owner:u1");
+    let captured: readonly string[] | undefined;
+    const changing = withPasswordWriteLock(
+      "/change-password",
+      post("/change-password", {}),
+      async () => {
+        captured = passwordChangePreExistingResetLinkIds();
+        return ok();
+      },
+      { getSession: async () => ({ user: { id: "u1" }, session: { id: "s1" } }) },
+    );
+    // Let the change acquire password-write:u1 and block waiting on 00:owner:u1.
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(db.locks.has(passwordWriteLockKey("u1"))).toBe(true);
+    rows.push({ id: "v-in-flight" });
+    db.fences.delete("00:owner:u1");
+    for (const wake of db.fenceWaiters.splice(0)) wake();
+    await changing;
+    expect(captured).toEqual(["v-in-flight"]);
+  });
+
+  it("retains preExistingResetLinkIds after the lock lapsed, so a retrying write keeps its exact snapshot", async () => {
+    const { passwordChangePreExistingResetLinkIds, passwordWriteLockHeld } = await import(
       "./password-write-lock"
     );
+    db.verification.findMany.mockResolvedValueOnce([{ id: "v-stale" }]);
     // The lapse timer (25 s hold) must actually fire while the handler runs.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
     try {
-      const seen: { acquiredAt?: Date; held: boolean }[] = [];
+      const seen: { ids?: readonly string[]; held: boolean }[] = [];
       await withPasswordWriteLock(
         "/change-password",
         post("/change-password", {}),
@@ -397,27 +484,29 @@ describe("password-write lock grant time", () => {
           // The real path: a write still running after its hold expired.
           vi.advanceTimersByTime(30_000);
           seen.push({
-            acquiredAt: passwordWriteLockAcquiredAt(),
+            ids: passwordChangePreExistingResetLinkIds(),
             held: passwordWriteLockHeld(),
           });
           return ok();
         },
         { getSession: async () => ({ user: { id: "u1" }, session: { id: "s1" } }) },
       );
-      // The held flag lapsed; the grant time did not.
-      expect(seen[0]?.held).toBe(false);
-      expect(seen[0]?.acquiredAt).toBeInstanceOf(Date);
-      // And once the request is over, there is no grant time at all.
-      expect(passwordWriteLockAcquiredAt()).toBeUndefined();
+      // The held flag lapsed; the snapshot did not.
+      expect(seen).toEqual([{ ids: ["v-stale"], held: false }]);
+      // And once the request is over, there is no snapshot at all.
+      expect(passwordChangePreExistingResetLinkIds()).toBeUndefined();
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it("exposes the grant time to the change context with and without revokeOtherSessions", async () => {
+  it("exposes the snapshot to the change context with and without revokeOtherSessions", async () => {
     const { passwordChangeWriteContext, markChangePasswordRevokeOtherSessions } = await import(
       "./password-write-lock"
     );
+    db.verification.findMany
+      .mockResolvedValueOnce([{ id: "v-1" }])
+      .mockResolvedValueOnce([{ id: "v-2" }]);
     const seen: unknown[] = [];
     await withPasswordWriteLock(
       "/change-password",
@@ -433,7 +522,7 @@ describe("password-write lock grant time", () => {
       userId: "u1",
       sessionId: "s1",
       revokeOtherSessions: true,
-      resetLinksCreatedAtLte: expect.any(Date),
+      preExistingResetLinkIds: ["v-1"],
     });
     // Same shape without the sign-out mark (the plain change still revokes its links).
     await withPasswordWriteLock(
@@ -449,7 +538,7 @@ describe("password-write lock grant time", () => {
       userId: "u1",
       sessionId: "s1",
       revokeOtherSessions: false,
-      resetLinksCreatedAtLte: expect.any(Date),
+      preExistingResetLinkIds: ["v-2"],
     });
     // Not a change: no context (a reset must never delete links this way).
     await withPasswordWriteLock(

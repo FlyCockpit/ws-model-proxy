@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const db = vi.hoisted(() => ({
   user: { findFirst: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
   account: { update: vi.fn() },
-  verification: { findMany: vi.fn(), deleteMany: vi.fn() },
+  verification: { create: vi.fn(), findMany: vi.fn(), deleteMany: vi.fn() },
   session: { create: vi.fn(), findFirst: vi.fn(), deleteMany: vi.fn() },
   apiKey: { updateMany: vi.fn() },
   agentToken: { updateMany: vi.fn() },
@@ -19,16 +19,20 @@ const db = vi.hoisted(() => ({
   $queryRaw: vi.fn(),
   $transaction: vi.fn(),
 }));
+const fenceOwnersMock = vi.hoisted(() =>
+  vi.fn(async (_tx: unknown, _owners: Iterable<string>) => {}),
+);
+const runCapacityOrderedTransactionMock = vi.hoisted(() =>
+  vi.fn(async (_db: unknown, run: (tx: typeof db) => Promise<unknown>) => {
+    const { withLockSlot } = await import("./lock-slots");
+    return withLockSlot(() => db.$transaction(run));
+  }),
+);
 vi.mock("@ws-model-proxy/db", () => ({ default: db }));
 vi.mock("@ws-model-proxy/db/capacity-lock-order", () => ({
-  fenceOwners: vi.fn(async () => {}),
+  fenceOwners: fenceOwnersMock,
   requireOwnerFences: vi.fn(async () => {}),
-  runCapacityOrderedTransaction: vi.fn(
-    async (_db: unknown, run: (tx: typeof db) => Promise<unknown>) => {
-      const { withLockSlot } = await import("./lock-slots");
-      return withLockSlot(() => db.$transaction(run));
-    },
-  ),
+  runCapacityOrderedTransaction: runCapacityOrderedTransactionMock,
 }));
 const { configureLockSlots } = await import("@ws-model-proxy/db/lock-slots");
 configureLockSlots(3);
@@ -63,8 +67,19 @@ beforeEach(() => {
   db.user.findFirst.mockResolvedValue(user);
   db.user.update.mockResolvedValue(user);
   db.user.updateMany.mockResolvedValue({ count: 1 });
+  db.verification.create.mockImplementation(async ({ data }: { data: Row }) => ({
+    id: "v-created",
+    ...data,
+  }));
   db.verification.findMany.mockResolvedValue([]);
   db.verification.deleteMany.mockResolvedValue({ count: 0 });
+  fenceOwnersMock.mockImplementation(async () => {});
+  runCapacityOrderedTransactionMock.mockImplementation(
+    async (_db: unknown, run: (tx: typeof db) => Promise<unknown>) => {
+      const { withLockSlot } = await import("./lock-slots");
+      return withLockSlot(() => db.$transaction(run));
+    },
+  );
   db.$executeRaw.mockResolvedValue(1);
   actorRow({ role: "admin" });
   db.session.create.mockImplementation(async ({ data }: { data: object }) => ({
@@ -187,11 +202,186 @@ describe("impersonation session insertion", () => {
   });
 });
 
+describe("reset-password verification insertion fence", () => {
+  it("serializes reset-password:* inserts behind the user's owner fence inside a short transaction", async () => {
+    const order: string[] = [];
+    db.$transaction.mockImplementation(async (run: (tx: typeof db) => Promise<unknown>) => {
+      order.push("begin");
+      const result = await run(db);
+      order.push("commit");
+      return result;
+    });
+    fenceOwnersMock.mockImplementation(async (_tx: unknown, owners: Iterable<string>) => {
+      order.push(`fence:${[...owners].join(",")}`);
+    });
+    db.verification.create.mockImplementation(async ({ data }: { data: Row }) => {
+      order.push(`insert:${String(data.identifier)}`);
+      return { id: "v-reset-1", ...data };
+    });
+    await adapter.create({
+      model: "verification",
+      data: {
+        identifier: `${RESET_PASSWORD_IDENTIFIER_PREFIX}tok-1`,
+        value: "u1",
+        expiresAt: new Date(0),
+      },
+    });
+    expect(order).toEqual(["begin", "fence:u1", "insert:reset-password:tok-1", "commit"]);
+    expect(tryAcquireSlots(2)).toBe(true);
+    releaseSlots(2);
+  });
+
+  it.each<unknown>(["", null, undefined, 42])(
+    "rejects reset-password:* insert with invalid value %j before opening a transaction",
+    async (value) => {
+      await expect(
+        adapter.create({
+          model: "verification",
+          data: {
+            identifier: `${RESET_PASSWORD_IDENTIFIER_PREFIX}tok-bad`,
+            value,
+            expiresAt: new Date(0),
+          },
+        }),
+      ).rejects.toThrow("Password reset verification requires a non-empty userId value");
+      expect(db.$transaction).not.toHaveBeenCalled();
+      expect(fenceOwnersMock).not.toHaveBeenCalled();
+      expect(db.verification.create).not.toHaveBeenCalled();
+      expect(tryAcquireSlots(2)).toBe(true);
+      releaseSlots(2);
+    },
+  );
+
+  it.each(["email-verification:tok", "2fa-challenge", "reset-password-mailed:sha"])(
+    "leaves non-reset verification insert (%s) untouched outside any transaction",
+    async (identifier) => {
+      await adapter.create({
+        model: "verification",
+        data: { identifier, value: "u1", expiresAt: new Date(0) },
+      });
+      expect(db.$transaction).not.toHaveBeenCalled();
+      expect(fenceOwnersMock).not.toHaveBeenCalled();
+      expect(db.verification.create).toHaveBeenCalledOnce();
+    },
+  );
+});
+
 describe("atomic change-password credential revocation", () => {
-  it("writes the password and revokes standing credentials in the same transaction when revokeOtherSessions is armed", async () => {
+  type VerificationRow = {
+    id: string;
+    identifier: string;
+    value: string;
+    expiresAt: Date;
+    createdAt: Date;
+    updatedAt: Date;
+  };
+
+  /**
+   * Wire `db.verification` to a real stateful in-memory store with a real
+   * async per-user owner fence so tests exercise snapshot + delete + insert
+   * interleaving through the actual adapter.
+   */
+  function wireStatefulVerificationStore(initial: VerificationRow[] = []) {
+    const rows: VerificationRow[] = [...initial];
+    let seq = 0;
+    const heldFences = new Set<string>();
+    const waiters: Array<() => void> = [];
+    const acquire = async (owner: string) => {
+      while (heldFences.has(owner)) {
+        await new Promise<void>((resolve) => {
+          waiters.push(resolve);
+        });
+      }
+      heldFences.add(owner);
+    };
+    const release = (owner: string) => {
+      heldFences.delete(owner);
+      for (const wake of waiters.splice(0)) wake();
+    };
+    const matches = (row: VerificationRow, where: Row): boolean =>
+      Object.entries(where).every(([field, cond]) => {
+        if (field === "OR" && Array.isArray(cond)) {
+          return cond.some((clause) => matches(row, clause as Row));
+        }
+        const val = row[field as keyof VerificationRow];
+        if (typeof cond === "object" && cond !== null && !(cond instanceof Date)) {
+          const filter = cond as { startsWith?: string; in?: unknown[] };
+          if (filter.startsWith !== undefined && !String(val).startsWith(filter.startsWith)) {
+            return false;
+          }
+          if (filter.in !== undefined && !filter.in.includes(val)) {
+            return false;
+          }
+          return true;
+        }
+        return val === cond;
+      });
+
+    const txFences = new WeakMap<object, string[]>();
+    db.$transaction.mockImplementation(async (run: (tx: typeof db) => Promise<unknown>) => {
+      const tx = { ...db };
+      const owned: string[] = [];
+      txFences.set(tx, owned);
+      try {
+        return await run(tx);
+      } finally {
+        for (const owner of owned) release(owner);
+      }
+    });
+    fenceOwnersMock.mockImplementation(async (tx: unknown, owners: Iterable<string>) => {
+      const owned = txFences.get(tx as object);
+      for (const owner of owners) {
+        if (owned?.includes(owner)) continue;
+        await acquire(owner);
+        owned?.push(owner);
+      }
+    });
+    db.verification.create.mockImplementation(async ({ data }: { data: Row }) => {
+      seq += 1;
+      const now = data.createdAt instanceof Date ? data.createdAt : new Date();
+      const created: VerificationRow = {
+        id: typeof data.id === "string" ? data.id : `v-created-${seq}`,
+        identifier: String(data.identifier),
+        value: String(data.value),
+        expiresAt:
+          data.expiresAt instanceof Date ? data.expiresAt : new Date(now.getTime() + 60_000),
+        createdAt: now,
+        updatedAt: data.updatedAt instanceof Date ? data.updatedAt : now,
+      };
+      rows.push(created);
+      return created;
+    });
+    db.verification.findMany.mockImplementation(async ({ where }: { where: Row }) =>
+      rows.filter((row) => matches(row, where)),
+    );
+    db.verification.deleteMany.mockImplementation(async ({ where }: { where: Row }) => {
+      let deleted = 0;
+      for (let i = rows.length - 1; i >= 0; i -= 1) {
+        if (matches(rows[i]!, where)) {
+          rows.splice(i, 1);
+          deleted += 1;
+        }
+      }
+      return { count: deleted };
+    });
+    return { rows, acquire, release };
+  }
+
+  it("writes the password and revokes standing credentials + exact pre-existing reset links when revokeOtherSessions is armed", async () => {
     const { markChangePasswordRevokeOtherSessions, withPasswordWriteLock } = await import(
       "./password-write-lock"
     );
+    const sameMs = new Date("2026-12-26T10:00:00.000Z");
+    const store = wireStatefulVerificationStore([
+      {
+        id: "v-stale",
+        identifier: `${RESET_PASSWORD_IDENTIFIER_PREFIX}stale`,
+        value: "u1",
+        expiresAt: new Date(sameMs.getTime() + 60_000),
+        createdAt: sameMs,
+        updatedAt: sameMs,
+      },
+    ]);
     db.$queryRaw.mockResolvedValue([{ locked: true }]);
     db.session.findFirst.mockResolvedValue({ id: "sess-current" });
     db.account.update.mockResolvedValue({ id: "acc-1", userId: "u1", password: "new-hash" });
@@ -203,6 +393,17 @@ describe("atomic change-password credential revocation", () => {
       req,
       async () => {
         markChangePasswordRevokeOtherSessions();
+        // Mint a fresh reset link AFTER acquisition with the EXACT SAME millisecond timestamp.
+        await adapter.create({
+          model: "verification",
+          data: {
+            identifier: `${RESET_PASSWORD_IDENTIFIER_PREFIX}fresh`,
+            value: "u1",
+            expiresAt: new Date(sameMs.getTime() + 60_000),
+            createdAt: sameMs,
+            updatedAt: sameMs,
+          },
+        });
         await adapter.update({
           model: "account",
           where: [{ field: "id", value: "acc-1" }],
@@ -239,34 +440,218 @@ describe("atomic change-password credential revocation", () => {
         OR: [{ userId: "u1", id: { not: "sess-current" } }, { impersonatedBy: "u1" }],
       },
     });
-    // The pending reset links that predate the change go in the SAME transaction.
+    // Exact pre-acquisition link deleted; same-millisecond post-acquisition link survived!
     expect(db.verification.deleteMany).toHaveBeenCalledWith({
       where: {
         value: "u1",
         identifier: { startsWith: RESET_PASSWORD_IDENTIFIER_PREFIX },
-        createdAt: { lte: expect.any(Date) },
+        id: { in: ["v-stale"] },
       },
     });
+    expect(store.rows.map((row) => row.identifier)).toEqual([
+      `${RESET_PASSWORD_IDENTIFIER_PREFIX}fresh`,
+    ]);
   });
 
-  it("a plain change (no sign-out) deletes only its reset links, atomically, keeping sessions and machines", async () => {
+  it.each([false, undefined, true] as const)(
+    "deletes stale links and preserves same-millisecond and clock-skewed post-acquisition links (revokeOtherSessions: %s)",
+    async (revokeOtherSessions) => {
+      const { markChangePasswordRevokeOtherSessions, withPasswordWriteLock } = await import(
+        "./password-write-lock"
+      );
+      const sameMs = new Date("2026-12-26T10:00:00.000Z");
+      const skewedEarlier = new Date("2026-12-26T09:55:00.000Z");
+      const store = wireStatefulVerificationStore([
+        {
+          id: "v-stale",
+          identifier: `${RESET_PASSWORD_IDENTIFIER_PREFIX}stale`,
+          value: "u1",
+          expiresAt: new Date(sameMs.getTime() + 60_000),
+          createdAt: sameMs,
+          updatedAt: sameMs,
+        },
+        {
+          id: "v-other-user",
+          identifier: `${RESET_PASSWORD_IDENTIFIER_PREFIX}other`,
+          value: "u2",
+          expiresAt: new Date(sameMs.getTime() + 60_000),
+          createdAt: sameMs,
+          updatedAt: sameMs,
+        },
+      ]);
+      db.$queryRaw.mockResolvedValue([{ locked: true }]);
+      db.session.findFirst.mockResolvedValue({ id: "sess-current" });
+      db.account.update.mockResolvedValue({ id: "acc-1", userId: "u1" });
+      const req = new Request("https://proxy.example.com/api/auth/change-password", {
+        method: "POST",
+      });
+      await withPasswordWriteLock(
+        "/change-password",
+        req,
+        async () => {
+          if (revokeOtherSessions === true) markChangePasswordRevokeOtherSessions();
+          await adapter.create({
+            model: "verification",
+            data: {
+              identifier: `${RESET_PASSWORD_IDENTIFIER_PREFIX}after-same-ms`,
+              value: "u1",
+              expiresAt: new Date(sameMs.getTime() + 60_000),
+              createdAt: sameMs,
+              updatedAt: sameMs,
+            },
+          });
+          await adapter.create({
+            model: "verification",
+            data: {
+              identifier: `${RESET_PASSWORD_IDENTIFIER_PREFIX}after-skewed`,
+              value: "u1",
+              expiresAt: new Date(sameMs.getTime() + 60_000),
+              createdAt: skewedEarlier,
+              updatedAt: skewedEarlier,
+            },
+          });
+          const updated = await adapter.update<Response>({
+            model: "account",
+            where: [{ field: "id", value: "acc-1" }],
+            update: { [hashField]: writtenHash },
+          });
+          return updated!;
+        },
+        {
+          getSession: async () => ({
+            user: { id: "u1" },
+            session: { id: "sess-current" },
+          }),
+        },
+      );
+      expect(db.account.update).toHaveBeenCalledOnce();
+      expect(store.rows.map((row) => row.identifier)).toEqual([
+        `${RESET_PASSWORD_IDENTIFIER_PREFIX}other`,
+        `${RESET_PASSWORD_IDENTIFIER_PREFIX}after-same-ms`,
+        `${RESET_PASSWORD_IDENTIFIER_PREFIX}after-skewed`,
+      ]);
+      if (revokeOtherSessions !== true) {
+        expect(db.session.deleteMany).not.toHaveBeenCalled();
+        for (const delegate of [
+          db.apiKey,
+          db.agentToken,
+          db.mcpGrant,
+          db.oauthRefreshToken,
+          db.oauthAccessToken,
+        ]) {
+          expect(delegate.updateMany).not.toHaveBeenCalled();
+        }
+        expect(db.queuedNodeCommand.updateMany).not.toHaveBeenCalled();
+      } else {
+        expect(db.session.deleteMany).toHaveBeenCalledOnce();
+      }
+    },
+  );
+
+  it.each([false, undefined, true] as const)(
+    "skips reset-link deletion completely when the pre-acquisition snapshot is empty (revokeOtherSessions: %s)",
+    async (revokeOtherSessions) => {
+      const { markChangePasswordRevokeOtherSessions, withPasswordWriteLock } = await import(
+        "./password-write-lock"
+      );
+      const sameMs = new Date("2026-12-26T10:00:00.000Z");
+      const store = wireStatefulVerificationStore([]);
+      db.$queryRaw.mockResolvedValue([{ locked: true }]);
+      db.session.findFirst.mockResolvedValue({ id: "sess-current" });
+      db.account.update.mockResolvedValue({ id: "acc-1", userId: "u1" });
+      const req = new Request("https://proxy.example.com/api/auth/change-password", {
+        method: "POST",
+      });
+      await withPasswordWriteLock(
+        "/change-password",
+        req,
+        async () => {
+          if (revokeOtherSessions === true) markChangePasswordRevokeOtherSessions();
+          await adapter.create({
+            model: "verification",
+            data: {
+              identifier: `${RESET_PASSWORD_IDENTIFIER_PREFIX}post-empty`,
+              value: "u1",
+              expiresAt: new Date(sameMs.getTime() + 60_000),
+              createdAt: sameMs,
+              updatedAt: sameMs,
+            },
+          });
+          await adapter.update({
+            model: "account",
+            where: [{ field: "id", value: "acc-1" }],
+            update: { [hashField]: writtenHash },
+          });
+          return new Response(null, { status: 200 });
+        },
+        {
+          getSession: async () => ({
+            user: { id: "u1" },
+            session: { id: "sess-current" },
+          }),
+        },
+      );
+      expect(store.rows.map((row) => row.identifier)).toEqual([
+        `${RESET_PASSWORD_IDENTIFIER_PREFIX}post-empty`,
+      ]);
+      // No reset-password deleteMany was issued at all.
+      const resetDeletes = db.verification.deleteMany.mock.calls.filter(([arg]) =>
+        JSON.stringify(arg).includes(RESET_PASSWORD_IDENTIFIER_PREFIX),
+      );
+      expect(resetDeletes).toEqual([]);
+      if (revokeOtherSessions !== true) {
+        expect(runCapacityOrderedTransactionMock).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it("drains a delayed in-flight reset-link insert via the setup fence and deletes it on commit", async () => {
     const { withPasswordWriteLock } = await import("./password-write-lock");
+    const store = wireStatefulVerificationStore([]);
     db.$queryRaw.mockResolvedValue([{ locked: true }]);
     db.session.findFirst.mockResolvedValue({ id: "sess-current" });
     db.account.update.mockResolvedValue({ id: "acc-1", userId: "u1" });
+
+    // Start a forgot-password insert that pauses AFTER acquiring the owner fence,
+    // before writing its row.
+    let releaseInsert!: () => void;
+    let insertReached!: () => void;
+    const insertPaused = new Promise<void>((resolve) => {
+      insertReached = resolve;
+    });
+    const insertGate = new Promise<void>((resolve) => {
+      releaseInsert = resolve;
+    });
+    const baseCreate = db.verification.create.getMockImplementation()!;
+    db.verification.create.mockImplementationOnce(async (arg: { data: Row }) => {
+      insertReached();
+      await insertGate;
+      return baseCreate(arg);
+    });
+
+    const inserting = adapter.create({
+      model: "verification",
+      data: {
+        identifier: `${RESET_PASSWORD_IDENTIFIER_PREFIX}delayed-pre`,
+        value: "u1",
+        expiresAt: new Date(Date.now() + 60_000),
+      },
+    });
+    await insertPaused;
+
     const req = new Request("https://proxy.example.com/api/auth/change-password", {
       method: "POST",
     });
-    await withPasswordWriteLock(
+    const changing = withPasswordWriteLock(
       "/change-password",
       req,
       async () => {
-        const updated = await adapter.update<Response>({
+        await adapter.update({
           model: "account",
           where: [{ field: "id", value: "acc-1" }],
           update: { [hashField]: writtenHash },
         });
-        return updated!;
+        return new Response(null, { status: 200 });
       },
       {
         getSession: async () => ({
@@ -275,65 +660,13 @@ describe("atomic change-password credential revocation", () => {
         }),
       },
     );
-    // The credential write commits.
-    expect(db.account.update).toHaveBeenCalledOnce();
-    // ONLY the fenced reset links go.
-    expect(db.verification.deleteMany).toHaveBeenCalledWith({
-      where: {
-        value: "u1",
-        identifier: { startsWith: RESET_PASSWORD_IDENTIFIER_PREFIX },
-        createdAt: { lte: expect.any(Date) },
-      },
-    });
-    // Every session (including others') and every machine credential stays.
-    expect(db.session.deleteMany).not.toHaveBeenCalled();
-    for (const delegate of [
-      db.apiKey,
-      db.agentToken,
-      db.mcpGrant,
-      db.oauthRefreshToken,
-      db.oauthAccessToken,
-    ]) {
-      expect(delegate.updateMany).not.toHaveBeenCalled();
-    }
-    expect(db.queuedNodeCommand.updateMany).not.toHaveBeenCalled();
-  });
 
-  it("a link minted after the lock was granted survives the change (the fence is the grant time)", async () => {
-    const { withPasswordWriteLock } = await import("./password-write-lock");
-    db.$queryRaw.mockResolvedValue([{ locked: true }]);
-    db.session.findFirst.mockResolvedValue({ id: "sess-current" });
-    db.account.update.mockResolvedValue({ id: "acc-1", userId: "u1" });
-    let grantedAt: Date | undefined;
-    db.verification.deleteMany.mockImplementation(async ({ where }: { where: Row }) => {
-      grantedAt = (where as { createdAt?: { lte?: Date } }).createdAt?.lte;
-      return { count: 0 };
-    });
-    const req = new Request("https://proxy.example.com/api/auth/change-password", {
-      method: "POST",
-    });
-    const before = new Date();
-    await withPasswordWriteLock(
-      "/change-password",
-      req,
-      async () => {
-        const updated = await adapter.update<Response>({
-          model: "account",
-          where: [{ field: "id", value: "acc-1" }],
-          update: { [hashField]: writtenHash },
-        });
-        return updated!;
-      },
-      {
-        getSession: async () => ({
-          user: { id: "u1" },
-          session: { id: "sess-current" },
-        }),
-      },
-    );
-    expect(grantedAt).toBeInstanceOf(Date);
-    expect(grantedAt!.getTime()).toBeGreaterThanOrEqual(before.getTime() - 5);
-    expect(grantedAt!.getTime()).toBeLessThanOrEqual(Date.now());
+    // Let the delayed insert finish and commit under the fence; the snapshot
+    // waiting on the same fence must then see and delete it.
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    releaseInsert();
+    await Promise.all([inserting, changing]);
+    expect(store.rows).toEqual([]);
   });
 
   it("an account update outside a locked change writes the hash without touching reset links", async () => {

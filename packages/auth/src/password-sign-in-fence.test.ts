@@ -291,16 +291,16 @@ const auth = betterAuth({
       if (target)
         await revokeUserCredentials(target.userId, {
           keepSessionToken: target.keepSessionToken,
-          resetLinksCreatedAtLte: writeLock.passwordWriteLockAcquiredAt(),
+          resetLinkIds: writeLock.passwordChangePreExistingResetLinkIds(),
         });
       const plainChange = successfulPasswordChangeTarget({
         path: ctx.path,
         returned: ctx.context.returned,
       });
       if (plainChange && !target) {
-        const acquiredAt = writeLock.passwordWriteLockAcquiredAt();
-        if (acquiredAt)
-          await revokeResetLinksOnPasswordChange(plainChange.userId, { createdAtLte: acquiredAt });
+        const resetLinkIds = writeLock.passwordChangePreExistingResetLinkIds();
+        if (resetLinkIds && resetLinkIds.length > 0)
+          await revokeResetLinksOnPasswordChange(plainChange.userId, { resetLinkIds });
       }
     }),
   },
@@ -813,8 +813,8 @@ describe("password change vs password reset (real Better-Auth handler)", {
     expect(await passwordWorks(ATTACKER_PASSWORD)).toBe(true);
   });
 
-  it.each([undefined, true] as const)(
-    "a change (revokeOtherSessions: %s) deletes the reset link that predated it, in BOTH modes",
+  it.each([false, undefined, true] as const)(
+    "a change (revokeOtherSessions: %s) deletes the reset link that predated it, in all modes",
     async (revokeOtherSessions) => {
       const cookie = await signedIn();
       // A pending forgot-password link minted before the change starts.
@@ -847,8 +847,8 @@ describe("password change vs password reset (real Better-Auth handler)", {
     // Another password write of the same user holds the lock first.
     tables.locks.add(writeLock.passwordWriteLockKey(USER));
     // Forgot-password mints a link while the change polls for its lock: the
-    // link's createdAt is after the (pre-grant) start of the request, but the
-    // change fences on its lock's grant time, which comes later still.
+    // change takes its snapshot right when the lock is granted, so this row is
+    // captured and deleted with the change.
     let minted: string | undefined;
     const mintDuringWait = (async () => {
       await new Promise((resolve) => setTimeout(resolve, 100));
@@ -878,8 +878,6 @@ describe("password change vs password reset (real Better-Auth handler)", {
     tables.locks.delete(writeLock.passwordWriteLockKey(USER));
     const res = await changing;
     expect(res.status).toBe(200);
-    // The link was minted after the request started but BEFORE the lock was
-    // granted, so it is older than the fence and does not survive the change.
     expect(minted).toBeDefined();
     expect((tables.db.verification ?? []).map((row) => row.identifier)).not.toContain(
       `reset-password:${minted}`,
@@ -887,16 +885,28 @@ describe("password change vs password reset (real Better-Auth handler)", {
     expect(await passwordWorks(ATTACKER_PASSWORD)).toBe(true);
   });
 
-  it("a link minted after the change's lock was granted survives that change", async () => {
+  it("a link minted after the change's lock was granted survives that change even with an identical or skewed timestamp", async () => {
     const cookie = await signedIn();
+    const sharedTs = new Date(Date.now() - 60_000);
+    resetSeq += 1;
+    const staleToken = `stale-before-${resetSeq}`;
+    tables.db.verification?.push({
+      id: `v-stale-${resetSeq}`,
+      identifier: `reset-password:${staleToken}`,
+      value: USER,
+      expiresAt: new Date(Date.now() + 3_600_000),
+      createdAt: sharedTs,
+      updatedAt: sharedTs,
+    });
     let minted: string | undefined;
     const request = post(
       "/change-password",
       { currentPassword: OLD_PASSWORD, newPassword: ATTACKER_PASSWORD },
       cookie,
     );
-    // Pause at the password write itself: the lock is granted by then. A link
-    // minted here is newer than the fence, so the change must spare it.
+    // Pause at the password write itself: the lock and snapshot are done by then.
+    // Even if the newly minted link carries an identical (or earlier, skewed)
+    // timestamp, exact-ID revocation spares it while deleting the stale row.
     const writing = pausePoint();
     stage.beforePasswordWrite = writing.wait;
     const changing = writeLock.withPasswordWriteLock(
@@ -913,16 +923,15 @@ describe("password change vs password reset (real Better-Auth handler)", {
       identifier: `reset-password:${minted}`,
       value: USER,
       expiresAt: new Date(Date.now() + 3_600_000),
-      createdAt: new Date(),
-      updatedAt: new Date(),
+      createdAt: sharedTs,
+      updatedAt: sharedTs,
     });
     writing.release();
     const res = await changing;
     expect(res.status).toBe(200);
-    // Minted after the grant, so it is newer than the fence and stays spendable.
-    expect((tables.db.verification ?? []).map((row) => row.identifier)).toContain(
-      `reset-password:${minted}`,
-    );
+    const identifiers = (tables.db.verification ?? []).map((row) => row.identifier);
+    expect(identifiers).not.toContain(`reset-password:${staleToken}`);
+    expect(identifiers).toContain(`reset-password:${minted}`);
   });
 
   it("a reset that arrives while a change verifies the old password waits, then wins", async () => {

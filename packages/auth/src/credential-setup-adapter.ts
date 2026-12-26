@@ -152,12 +152,38 @@ export function createCredentialSetupAdapter(database = prisma) {
           if (row) await admitResetRow(row);
           return inner.consumeOne(args);
         },
-        // An impersonation session is inserted in its own short transaction behind the actor
-        // fence (impersonation-actor-fence.ts). Every other insert is unchanged.
+        // Password-reset verification inserts are serialized behind the user's
+        // credential-setup fence (owner fence) so a concurrent password change's
+        // pre-acquisition snapshot drains any in-flight insert cleanly.
+        // An impersonation session is inserted behind the actor fence
+        // (impersonation-actor-fence.ts). Every other insert is unchanged.
         create: async (args) => {
+          const model = args.model.toLowerCase();
+          if (model === "verification") {
+            const { identifier, value } = args.data;
+            if (
+              typeof identifier === "string" &&
+              identifier.startsWith(RESET_PASSWORD_IDENTIFIER_PREFIX)
+            ) {
+              if (typeof value !== "string" || value.length === 0) {
+                throw new Error("Password reset verification requires a non-empty userId value");
+              }
+              if (tx) {
+                await lockCredentialSetup(tx, value);
+                return inner.create(args);
+              }
+              return withLockSlot(() =>
+                database.$transaction(async (client) => {
+                  await lockCredentialSetup(client, value);
+                  return make(client).create(args);
+                }),
+              );
+            }
+            return inner.create(args);
+          }
           const { userId, impersonatedBy } = args.data;
           if (
-            args.model.toLowerCase() !== "session" ||
+            model !== "session" ||
             typeof impersonatedBy !== "string" ||
             typeof userId !== "string"
           )
@@ -182,9 +208,14 @@ export function createCredentialSetupAdapter(database = prisma) {
             const change = passwordChangeWriteContext();
             if (change) {
               // A change that asked to sign other devices out also revokes the
-              // standing credentials; a plain one only kills its pending reset
-              // links. Both commit with the password write, under the fence.
+              // standing credentials; a plain one only kills its pre-acquisition
+              // reset links (skipping the write and fence when the snapshot is
+              // empty). Both commit with the password write, under the fence.
               const revoke = change.revokeOtherSessions;
+              const resetLinkIds = change.preExistingResetLinkIds;
+              if (!revoke && resetLinkIds.length === 0) {
+                return inner.update<T>(args);
+              }
               if (tx) {
                 await fenceOwners(tx, [change.userId]);
                 const updated = await inner.update<T>(args);
@@ -192,12 +223,10 @@ export function createCredentialSetupAdapter(database = prisma) {
                   await revokeUserCredentialsInTx(tx, change.userId, {
                     keepSessionId: change.sessionId,
                     preserveMachines: true,
-                    resetLinksCreatedAtLte: change.resetLinksCreatedAtLte,
+                    resetLinkIds,
                   });
                 } else {
-                  await deleteResetLinks(tx, change.userId, {
-                    createdAtLte: change.resetLinksCreatedAtLte,
-                  });
+                  await deleteResetLinks(tx, change.userId, { ids: resetLinkIds });
                 }
                 return updated;
               }
@@ -210,12 +239,10 @@ export function createCredentialSetupAdapter(database = prisma) {
                   await revokeUserCredentialsInTx(client, change.userId, {
                     keepSessionId: change.sessionId,
                     preserveMachines: true,
-                    resetLinksCreatedAtLte: change.resetLinksCreatedAtLte,
+                    resetLinkIds,
                   });
                 } else {
-                  await deleteResetLinks(client, change.userId, {
-                    createdAtLte: change.resetLinksCreatedAtLte,
-                  });
+                  await deleteResetLinks(client, change.userId, { ids: resetLinkIds });
                 }
                 return updated;
               });
