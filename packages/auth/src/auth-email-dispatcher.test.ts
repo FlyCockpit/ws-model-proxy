@@ -59,23 +59,42 @@ describe("createAuthEmailDispatcher", () => {
     const first = deferred();
     const second = deferred();
     const third = deferred();
+    let started = 0;
+    let inFlight = 0;
+    let maxInFlight = 0;
     let finished = 0;
     const makeTask = (gate: { promise: Promise<void> }) => async () => {
-      await gate.promise;
-      finished += 1;
+      started += 1;
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      try {
+        await gate.promise;
+        finished += 1;
+      } finally {
+        inFlight -= 1;
+      }
     };
     expect(dispatcher.enqueue(makeTask(first))).toBe(true);
     expect(dispatcher.enqueue(makeTask(second))).toBe(true);
     expect(dispatcher.enqueue(makeTask(third))).toBe(true);
     await runMacrotasks();
-    // All three are queued or active, none settled: the cap is not a start order promise.
+    // Only two tasks may start while both are still pending; task 3 stays queued.
+    expect(started).toBe(2);
+    expect(inFlight).toBe(2);
+    expect(maxInFlight).toBe(2);
     expect(finished).toBe(0);
     first.release();
     await runMacrotasks();
+    // Settling task 1 admits task 3 while task 2 is still in flight.
+    expect(started).toBe(3);
+    expect(inFlight).toBe(2);
+    expect(maxInFlight).toBe(2);
     expect(finished).toBe(1);
     second.release();
     third.release();
     await runMacrotasks();
+    expect(inFlight).toBe(0);
+    expect(maxInFlight).toBe(2);
     expect(finished).toBe(3);
     await dispatcher.drain();
   });

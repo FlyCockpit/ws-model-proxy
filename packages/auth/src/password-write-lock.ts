@@ -81,11 +81,20 @@ type HeldLock = {
   revokeOtherSessions: boolean;
   held: boolean;
   /**
-   * Set once on `/change-password`, immediately after the advisory lock is
-   * granted (and BEFORE the awaited session recheck): the exact IDs of
-   * `reset-password:*` verification rows that existed for `userId` under the
-   * credential-setup fence at acquisition time. Never cleared by the lapse
-   * timer or the finally: a late write keeps its exact snapshot.
+   * Set once on `/change-password`, immediately after acquiring the shared
+   * credential-setup fence (`00:owner:<userId>`) in `snapshotResetLinkIds`
+   * (after `password-write:<userId>` is held, BEFORE the awaited session
+   * recheck and BEFORE `run()` enters): the exact IDs of `reset-password:*`
+   * verification rows committed before that shared fence.
+   *
+   * Because reset-link inserts serialize on `00:owner:<userId>` rather than on
+   * `password-write:<userId>`, that snapshot fence is the single shared
+   * linearization boundary between a password change and concurrent reset-link
+   * creation: links committed before the snapshot fence (including any minted
+   * during the lock wait or before the snapshot takes `00:owner:<userId>`) are
+   * revoked, and links minted after the snapshot releases `00:owner:<userId>`
+   * survive. Never cleared by the lapse timer or the finally: a late write
+   * keeps its exact snapshot.
    */
   preExistingResetLinkIds?: readonly string[];
   expiresAt: number;
@@ -191,11 +200,13 @@ export async function withPasswordWriteLock(
               if (performance.now() >= deadline) return busy();
               await new Promise((resolve) => setTimeout(resolve, POLL_MS));
             }
-            // Snapshot pre-existing reset-link IDs immediately after the
-            // password-write lock is granted (BEFORE the awaited session
-            // recheck), in a short inner transaction under the setup fence.
-            // This drains any in-flight pre-acquisition inserts and releases
-            // the setup fence right away so links minted afterward survive.
+            // Establish the shared linearization boundary with concurrent
+            // reset-link inserts (`00:owner:<userId>`) BEFORE the awaited
+            // session recheck and BEFORE entering `run()` (nothing observes the
+            // lock as held until this snapshot completes). The short inner
+            // transaction drains any in-flight inserts on `00:owner:<userId>`,
+            // records the exact pre-existing reset-link IDs, and immediately
+            // releases `00:owner:<userId>` so links minted afterward survive.
             if (path === CHANGE_PASSWORD_PATH) {
               lock.preExistingResetLinkIds = await snapshotResetLinkIds(target.userId);
             }
@@ -332,13 +343,14 @@ export async function confirmPasswordWriteLocked({
 }
 
 /**
- * The exact IDs of `reset-password:*` verification rows that existed for the
- * user when the current `/change-password` request's password-write lock was
- * granted, or `undefined` outside a locked password change. Unlike
+ * The exact IDs of `reset-password:*` verification rows committed for the user
+ * before the current `/change-password` request's shared `00:owner:<userId>`
+ * snapshot fence (taken before the session recheck and before the handler
+ * runs), or `undefined` outside a locked password change. Unlike
  * {@link passwordWriteLockHeld} it stays answered after the lock lapsed (its
  * handler is still running): a pending-reset sweep deletes only these exact
- * IDs, so every link minted before acquisition (including during the wait) is
- * revoked and any link minted after acquisition stays live, without relying on
+ * IDs, so every link committed before the snapshot fence is revoked and any
+ * link minted after the snapshot fence releases stays live, without relying on
  * wall-clock timestamps.
  */
 export function passwordChangePreExistingResetLinkIds(): readonly string[] | undefined {
@@ -366,11 +378,10 @@ export function markChangePasswordRevokeOtherSessions(): void {
  * The revocation inputs of a `/change-password`, when the current request is
  * one that (still or once) held its password-write lock: both "sign out other
  * devices" (full standing-credential revocation) and a plain change (only its
- * pre-acquisition pending reset links go). `preExistingResetLinkIds` is the
- * exact snapshot taken under the setup fence right when the lock was granted,
- * so every link minted before acquisition — including one minted while the
- * request waited for the lock — is revoked, and any link minted after it stays
- * spendable.
+ * pre-snapshot pending reset links go). `preExistingResetLinkIds` is the exact
+ * snapshot taken under the shared `00:owner:<userId>` setup fence before the
+ * session recheck and handler entry, so every link committed before that fence
+ * is revoked and any link minted after it releases stays spendable.
  */
 export function passwordChangeWriteContext(): {
   userId: string;

@@ -35,7 +35,10 @@ vi.mock("@ws-model-proxy/db/capacity-lock-order", () => ({
   runCapacityOrderedTransaction: runCapacityOrderedTransactionMock,
 }));
 const { configureLockSlots } = await import("@ws-model-proxy/db/lock-slots");
-configureLockSlots(3);
+// Pool of 4 → 3 lock slots so a concurrent reset-link insert (1 slot) and a
+// locked password change (2 slots: outer + 1 reserved nested) can enter their
+// transactions simultaneously and truly contend on the `00:owner` fence.
+configureLockSlots(4);
 const { createCredentialSetupAdapter } = await import("./credential-setup-adapter");
 const { RESET_PASSWORD_IDENTIFIER_PREFIX } = await import("./credential-setup-lock");
 const { releaseSlots, tryAcquireSlots } = await import("./lock-slots");
@@ -105,8 +108,8 @@ describe.each(["update", "updateMany"] as const)("activation %s selectors", (met
       expect(db.user.update).not.toHaveBeenCalled();
       expect(db.user.updateMany).not.toHaveBeenCalled();
       expect(db.verification.deleteMany).not.toHaveBeenCalled();
-      expect(tryAcquireSlots(2)).toBe(true);
-      releaseSlots(2);
+      expect(tryAcquireSlots(3)).toBe(true);
+      releaseSlots(3);
     },
   );
 
@@ -247,8 +250,8 @@ describe("reset-password verification insertion fence", () => {
       expect(db.$transaction).not.toHaveBeenCalled();
       expect(fenceOwnersMock).not.toHaveBeenCalled();
       expect(db.verification.create).not.toHaveBeenCalled();
-      expect(tryAcquireSlots(2)).toBe(true);
-      releaseSlots(2);
+      expect(tryAcquireSlots(3)).toBe(true);
+      releaseSlots(3);
     },
   );
 
@@ -286,7 +289,10 @@ describe("atomic change-password credential revocation", () => {
     let seq = 0;
     const heldFences = new Set<string>();
     const waiters: Array<() => void> = [];
-    const acquire = async (owner: string) => {
+    const acquire = async (owner: string, onWait?: () => void) => {
+      if (heldFences.has(owner)) {
+        onWait?.();
+      }
       while (heldFences.has(owner)) {
         await new Promise<void>((resolve) => {
           waiters.push(resolve);
@@ -298,6 +304,7 @@ describe("atomic change-password credential revocation", () => {
       heldFences.delete(owner);
       for (const wake of waiters.splice(0)) wake();
     };
+    let onFenceContention: ((owner: string) => void) | undefined;
     const matches = (row: VerificationRow, where: Row): boolean =>
       Object.entries(where).every(([field, cond]) => {
         if (field === "OR" && Array.isArray(cond)) {
@@ -332,7 +339,7 @@ describe("atomic change-password credential revocation", () => {
       const owned = txFences.get(tx as object);
       for (const owner of owners) {
         if (owned?.includes(owner)) continue;
-        await acquire(owner);
+        await acquire(owner, () => onFenceContention?.(owner));
         owned?.push(owner);
       }
     });
@@ -364,7 +371,15 @@ describe("atomic change-password credential revocation", () => {
       }
       return { count: deleted };
     });
-    return { rows, acquire, release };
+    return {
+      rows,
+      heldFences,
+      acquire,
+      release,
+      setOnFenceContention(fn: ((owner: string) => void) | undefined) {
+        onFenceContention = fn;
+      },
+    };
   }
 
   it("writes the password and revokes standing credentials + exact pre-existing reset links when revokeOtherSessions is armed", async () => {
@@ -608,7 +623,14 @@ describe("atomic change-password credential revocation", () => {
   it("drains a delayed in-flight reset-link insert via the setup fence and deletes it on commit", async () => {
     const { withPasswordWriteLock } = await import("./password-write-lock");
     const store = wireStatefulVerificationStore([]);
-    db.$queryRaw.mockResolvedValue([{ locked: true }]);
+    let passwordWriteAcquired = false;
+    db.$queryRaw.mockImplementation(async (...call: unknown[]) => {
+      const text = (call[0] as TemplateStringsArray).join("?");
+      if (text.includes("pg_try_advisory_xact_lock") && call[1] === "password-write:u1") {
+        passwordWriteAcquired = true;
+      }
+      return [{ locked: true }];
+    });
     db.session.findFirst.mockResolvedValue({ id: "sess-current" });
     db.account.update.mockResolvedValue({ id: "acc-1", userId: "u1" });
 
@@ -616,11 +638,18 @@ describe("atomic change-password credential revocation", () => {
     // before writing its row.
     let releaseInsert!: () => void;
     let insertReached!: () => void;
+    let snapshotContended!: () => void;
     const insertPaused = new Promise<void>((resolve) => {
       insertReached = resolve;
     });
     const insertGate = new Promise<void>((resolve) => {
       releaseInsert = resolve;
+    });
+    const fenceContention = new Promise<void>((resolve) => {
+      snapshotContended = resolve;
+    });
+    store.setOnFenceContention((owner) => {
+      if (owner === "u1") snapshotContended();
     });
     const baseCreate = db.verification.create.getMockImplementation()!;
     db.verification.create.mockImplementationOnce(async (arg: { data: Row }) => {
@@ -661,12 +690,29 @@ describe("atomic change-password credential revocation", () => {
       },
     );
 
-    // Let the delayed insert finish and commit under the fence; the snapshot
-    // waiting on the same fence must then see and delete it.
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    // Prove `/change-password` did NOT starve on lock slots: it already
+    // acquired `password-write:u1` and is actively blocked on `00:owner:u1`
+    // inside `snapshotResetLinkIds`, before session recheck or password write.
+    await fenceContention;
+    expect(passwordWriteAcquired).toBe(true);
+    expect(store.heldFences.has("u1")).toBe(true);
+    expect(db.session.findFirst).not.toHaveBeenCalled();
+    expect(db.account.update).not.toHaveBeenCalled();
+
+    // Release the delayed insert; once it commits and releases `00:owner:u1`,
+    // the snapshot unblocks, captures the new row's exact ID, and deletes it.
     releaseInsert();
-    await Promise.all([inserting, changing]);
+    const [createdRow] = await Promise.all([inserting, changing]);
     expect(store.rows).toEqual([]);
+    expect(db.verification.deleteMany).toHaveBeenCalledWith({
+      where: {
+        value: "u1",
+        identifier: { startsWith: RESET_PASSWORD_IDENTIFIER_PREFIX },
+        id: { in: [(createdRow as { id: string }).id] },
+      },
+    });
+    expect(tryAcquireSlots(3)).toBe(true);
+    releaseSlots(3);
   });
 
   it("an account update outside a locked change writes the hash without touching reset links", async () => {

@@ -136,13 +136,16 @@ export async function readInviteState(
 /**
  * Snapshots the IDs of every currently committed `reset-password:*`
  * verification row for `userId` under the user's credential-setup lock
- * ({@link lockCredentialSetup}).
+ * ({@link lockCredentialSetup}, `00:owner:<userId>`).
  *
- * When called without an existing transaction (`tx`), opens its own short
- * transaction (using a lock slot so a password-write holder borrows its
- * reserved nested slot) and releases the setup lock as soon as the read
- * commits. That drains any in-flight pre-acquisition reset-link inserts
- * without holding the owner fence across the password-change handler.
+ * This fence is the shared linearization boundary between a password change
+ * and concurrent reset-link creation (`credential-setup-adapter.ts` `create`,
+ * `createSetPasswordLink`), which both serialize on `00:owner:<userId>` rather
+ * than on `password-write:<userId>`. When called without an existing
+ * transaction (`tx`), opens its own short transaction (using a lock slot so a
+ * password-write holder borrows its reserved nested slot) and releases the
+ * setup fence as soon as the read commits: every insert committed before this
+ * fence is captured, and inserts arriving after it releases are not.
  */
 export async function snapshotResetLinkIds(
   userId: string,
@@ -157,7 +160,7 @@ export async function snapshotResetLinkIds(
       },
       select: { id: true },
     });
-    return rows.map((row) => row.id);
+    return Object.freeze(rows.map((row) => row.id));
   };
   if (tx) return read(tx);
   return withLockSlot(() => prisma.$transaction(read));
@@ -165,13 +168,13 @@ export async function snapshotResetLinkIds(
 
 /**
  * Every reset link of the user, spent or not — optionally restricted to an
- * exact snapshot of verification row `ids` (a password change snapshots the
- * pre-existing link IDs under the setup fence right when its password-write
- * lock is granted, so every link minted before acquisition goes and any link
- * minted after acquisition survives, even in the same millisecond).
+ * exact snapshot of verification row `ids` (taken under the shared
+ * `00:owner:<userId>` setup fence before the password-change handler runs, so
+ * every link committed before that fence goes and any link minted after it
+ * releases survives, even in the same millisecond).
  *
  * When `ids` is provided and empty, skips the delete write completely so a
- * link minted after acquisition cannot be touched. Run under
+ * link minted after the snapshot fence cannot be touched. Run under
  * {@link lockCredentialSetup}.
  */
 export async function deleteResetLinks(

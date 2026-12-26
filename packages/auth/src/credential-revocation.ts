@@ -30,7 +30,7 @@ export async function revokeUserCredentialsInTx(
     keepSessionId?: string;
     preserveMachines?: boolean;
     now?: Date;
-    /** Exact pre-acquisition reset-link IDs to delete (from a password change's lock snapshot). */
+    /** Exact pre-snapshot reset-link IDs to delete (from a password change's `00:owner` snapshot fence). */
     resetLinkIds?: readonly string[];
   } = {},
 ): Promise<{ revokedCredentialIds: string[] }> {
@@ -121,10 +121,10 @@ export async function revokeUserCredentialsInTx(
       decidedAt: now,
     },
   });
-  // ONLY when the caller snapshotted them (a password change: the exact
-  // pre-acquisition reset-link IDs). Revoking on recovery/quarantine/admin
-  // sweeps without a snapshot would kill the very reset link /reset-password is
-  // about to spend. An empty snapshot skips the write completely.
+  // ONLY when the caller snapshotted them (a password change's `00:owner`
+  // snapshot fence). Revoking on recovery/quarantine/admin sweeps without a
+  // snapshot would kill the very reset link /reset-password is about to spend.
+  // An empty snapshot skips the write completely.
   if (resetLinkIds !== undefined && resetLinkIds.length > 0) {
     await deleteResetLinks(tx, userId, { ids: resetLinkIds });
   }
@@ -213,12 +213,13 @@ export function passwordChangeRevocationTarget(ctx: {
 
 /**
  * The narrow password-change sweep: ONLY the user's pending reset links from
- * the exact snapshot taken when the change's password-write lock was granted
- * (or every reset link when `resetLinkIds` is omitted on a direct call), under
- * the owner fence, in its own capacity-ordered transaction. A plain change (no
- * "sign out other devices") runs this instead of the full revocation; an empty
- * snapshot skips the write completely, and after a full one it repeats nothing
- * (the links are already gone) and stays idempotent.
+ * the exact snapshot taken under the shared `00:owner:<userId>` setup fence
+ * before the change handler ran (or every reset link when `resetLinkIds` is
+ * omitted on a direct call), under the owner fence, in its own capacity-ordered
+ * transaction. A plain change (no "sign out other devices") runs this instead
+ * of the full revocation; an empty snapshot skips the write completely, and
+ * after a full one it repeats nothing (the links are already gone) and stays
+ * idempotent.
  *
  * Fails loudly: a link that survives its password change can still reset the
  * account to an attacker-chosen password.

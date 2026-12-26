@@ -412,18 +412,22 @@ describe("password-write lock pre-acquisition reset-link snapshot", () => {
 
   it("snapshots BEFORE the awaited session recheck, so a link minted during a delayed recheck is NOT captured", async () => {
     const { passwordChangePreExistingResetLinkIds } = await import("./password-write-lock");
-    const rows = [{ id: "v-before-acquire" }];
-    db.verification.findMany.mockImplementation(async () => rows.map((row) => ({ id: row.id })));
+    const rows = [{ id: "v-before-fence" }];
     const order: string[] = [];
     db.verification.findMany.mockImplementation(async () => {
       order.push("snapshot");
+      // Nothing observes the lock as held until after the snapshot fence completes.
+      expect(passwordWriteLockHeld()).toBe(false);
+      expect(passwordChangePreExistingResetLinkIds()).toBeUndefined();
       return rows.map((row) => ({ id: row.id }));
     });
     db.sessionFindFirst.mockImplementation(async () => {
       order.push("session-recheck-start");
       // The setup fence MUST already be released while session recheck runs,
-      // and a link minted during this delay must NOT enter the snapshot.
+      // the lock is still not exposed as held, and a link minted during this
+      // delay (after the shared `00:owner:u1` fence) must NOT enter the snapshot.
       expect(db.fences.has("00:owner:u1")).toBe(false);
+      expect(passwordWriteLockHeld()).toBe(false);
       rows.push({ id: "v-minted-during-recheck" });
       order.push("session-recheck-end");
       return { id: "s1" };
@@ -433,26 +437,31 @@ describe("password-write lock pre-acquisition reset-link snapshot", () => {
       "/change-password",
       post("/change-password", {}),
       async () => {
+        expect(passwordWriteLockHeld()).toBe(true);
         captured = passwordChangePreExistingResetLinkIds();
         return ok();
       },
       { getSession: async () => ({ user: { id: "u1" }, session: { id: "s1" } }) },
     );
     expect(order).toEqual(["snapshot", "session-recheck-start", "session-recheck-end"]);
-    expect(captured).toEqual(["v-before-acquire"]);
+    expect(captured).toEqual(["v-before-fence"]);
+    expect(Object.isFrozen(captured)).toBe(true);
   });
 
-  it("drains an in-flight pre-acquisition insert holding the setup fence before snapshotting", async () => {
+  it("linearizes at the shared 00:owner fence: captures inserts committed before the fence even after password-write is taken, and spares inserts after", async () => {
     const { passwordChangePreExistingResetLinkIds } = await import("./password-write-lock");
     const rows: Array<{ id: string }> = [];
     db.verification.findMany.mockImplementation(async () => rows.map((row) => ({ id: row.id })));
-    // Simulate an in-flight forgot-password insert already holding 00:owner:u1.
+    // Simulate an in-flight forgot-password insert already holding 00:owner:u1
+    // when `/change-password` acquires `password-write:u1`.
     db.fences.add("00:owner:u1");
     let captured: readonly string[] | undefined;
     const changing = withPasswordWriteLock(
       "/change-password",
       post("/change-password", {}),
       async () => {
+        // Insert after the snapshot fence released: must NOT be in the snapshot.
+        rows.push({ id: "v-after-fence" });
         captured = passwordChangePreExistingResetLinkIds();
         return ok();
       },
@@ -461,11 +470,12 @@ describe("password-write lock pre-acquisition reset-link snapshot", () => {
     // Let the change acquire password-write:u1 and block waiting on 00:owner:u1.
     await new Promise((resolve) => setTimeout(resolve, 25));
     expect(db.locks.has(passwordWriteLockKey("u1"))).toBe(true);
-    rows.push({ id: "v-in-flight" });
+    expect(passwordWriteLockHeld()).toBe(false);
+    rows.push({ id: "v-before-fence-commit" });
     db.fences.delete("00:owner:u1");
     for (const wake of db.fenceWaiters.splice(0)) wake();
     await changing;
-    expect(captured).toEqual(["v-in-flight"]);
+    expect(captured).toEqual(["v-before-fence-commit"]);
   });
 
   it("retains preExistingResetLinkIds after the lock lapsed, so a retrying write keeps its exact snapshot", async () => {
