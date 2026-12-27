@@ -1328,12 +1328,7 @@ export function orderForBatch(
 
 /** `BatchView.stoppedReason`: exactly these. */
 export type BatchStopReason =
-  | "stopped"
-  | "refused"
-  | "failed"
-  | "rolled_back"
-  | "timed_out"
-  | "release_changed";
+  "stopped" | "refused" | "failed" | "rolled_back" | "timed_out" | "release_changed";
 
 function stopReasonOf(phase: AgentUpdatePhase | null): BatchStopReason {
   return phase === "rolled_back" || phase === "timed_out" || phase === "refused" ? phase : "failed";

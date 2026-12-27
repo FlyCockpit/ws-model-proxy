@@ -136,9 +136,7 @@ export async function authenticateApiKey(
 
 export type FallbackModeValue = "OFF" | "OWNER" | "OWNER_AND_SHARES";
 export type ModelApiSurfaceValue =
-  | "openai_chat_completions"
-  | "openai_responses"
-  | "anthropic_messages";
+  "openai_chat_completions" | "openai_responses" | "anthropic_messages";
 
 /** A pool the caller may name as `owner/pool` (was VisibleModelPoolTarget). */
 export type CallablePool = {

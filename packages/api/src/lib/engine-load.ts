@@ -42,14 +42,7 @@ export type CustomEngineLoadMode = "OBSERVE" | "ENFORCE";
 export type EngineLoadSource = "builtin" | "custom";
 
 export type EngineLoadState =
-  | "off"
-  | "none"
-  | "stale"
-  | "clear"
-  | "full_waiting"
-  | "full_kv"
-  | "full_slots"
-  | "full_deferred";
+  "off" | "none" | "stale" | "clear" | "full_waiting" | "full_kv" | "full_slots" | "full_deferred";
 
 export const ENGINE_LOAD_STATES: readonly EngineLoadState[] = [
   "off",

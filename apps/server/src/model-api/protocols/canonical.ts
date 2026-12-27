@@ -41,16 +41,11 @@ export type CanonicalTool = {
   inputSchema: Record<string, unknown>;
 };
 export type CanonicalToolChoice =
-  | { type: "auto" }
-  | { type: "none" }
-  | { type: "required" }
-  | { type: "tool"; name: string };
+  { type: "auto" } | { type: "none" } | { type: "required" } | { type: "tool"; name: string };
 
 /** Anthropic `thinking` after cache metadata is removed. Adaptive is a contract encoding. */
 export type CanonicalThinking =
-  | { type: "disabled" }
-  | { type: "enabled"; budgetTokens: number }
-  | { type: "adaptive" };
+  { type: "disabled" } | { type: "enabled"; budgetTokens: number } | { type: "adaptive" };
 
 export type CanonicalRequest = {
   adapterVersion: typeof ADAPTER_VERSION;

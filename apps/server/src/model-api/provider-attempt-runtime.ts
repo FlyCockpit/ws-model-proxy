@@ -17,12 +17,7 @@ export const PROVIDER_MAX_COOLDOWN_MS = 5 * 60_000;
 const BASE_COOLDOWN_MS = 1_000;
 
 export type ProviderFailureClass =
-  | "TIMEOUT"
-  | "CONFLICT"
-  | "RATE_LIMIT"
-  | "SERVER"
-  | "TRANSPORT"
-  | "PROTOCOL";
+  "TIMEOUT" | "CONFLICT" | "RATE_LIMIT" | "SERVER" | "TRANSPORT" | "PROTOCOL";
 
 export async function allocateProviderFence(input: {
   userId: string;

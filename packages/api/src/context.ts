@@ -263,15 +263,7 @@ export type NodeOperatorServices = {
 
 /** A relay 4.0 file op (`apps/server/src/relay/file-protocol.ts`). */
 export type NodeFileOp =
-  | "read"
-  | "stat"
-  | "list"
-  | "search"
-  | "edit"
-  | "write"
-  | "rename"
-  | "mkdir"
-  | "delete";
+  "read" | "stat" | "list" | "search" | "edit" | "write" | "rename" | "mkdir" | "delete";
 
 /** The agent credential a file op runs under (the one its audit row names). */
 export type NodeFileCredential = { kind: "agent_token" | "oauth_grant"; id: string };

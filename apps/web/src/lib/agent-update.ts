@@ -182,12 +182,7 @@ export function forceOffered(view: {
 }
 
 export type BatchRowStatus =
-  | "waiting"
-  | "untouched"
-  | "updating"
-  | "updated"
-  | "rolled_back"
-  | "failed";
+  "waiting" | "untouched" | "updating" | "updated" | "rolled_back" | "failed";
 
 type BatchLike = {
   state: string;

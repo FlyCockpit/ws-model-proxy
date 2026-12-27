@@ -11,8 +11,7 @@ export const REALTIME_STT_SESSIONS_SERVER_MAX = 256;
 export type RealtimeAdmission = { release(): void };
 
 export type RealtimeAdmissionResult =
-  | { ok: true; admission: RealtimeAdmission }
-  | { ok: false; scope: "token" | "user" | "server" };
+  { ok: true; admission: RealtimeAdmission } | { ok: false; scope: "token" | "user" | "server" };
 
 export class RealtimeSessionCounters {
   private readonly byToken = new Map<string, number>();

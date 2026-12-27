@@ -8,8 +8,7 @@ import type { ApiKeyIdentity } from "../resolve.js";
  * the user can call, and `chat-test:<userId>` as the per-credential key.
  */
 export type RealtimeCredential =
-  | { kind: "token"; token: ApiKeyIdentity }
-  | { kind: "dashboard"; sessionId: string };
+  { kind: "token"; token: ApiKeyIdentity } | { kind: "dashboard"; sessionId: string };
 
 export type RealtimeRequester = {
   userId: string;
@@ -20,13 +19,11 @@ export type RealtimeRequester = {
 
 /** What the registry keeps to recheck a session's credential. */
 export type RealtimeCredentialRef =
-  | { kind: "token"; tokenId: string }
-  | { kind: "dashboard"; sessionId: string };
+  { kind: "token"; tokenId: string } | { kind: "dashboard"; sessionId: string };
 
 /** The callable scope: an API key's pools, or everything the user can call. */
 export type RealtimeTargetAccess =
-  | { kind: "token"; token: ApiKeyIdentity }
-  | { kind: "dashboard"; userId: string };
+  { kind: "token"; token: ApiKeyIdentity } | { kind: "dashboard"; userId: string };
 
 /** The HTTP Chat Test limit key (`requesterFromChatTestUser`). */
 export function chatTestLimitKey(userId: string): string {

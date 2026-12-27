@@ -260,9 +260,7 @@ export type DisableTwoFactorState =
     };
 
 export type DisableTwoFactorError =
-  | { kind: "invalid-password" }
-  | { kind: "rate-limited" }
-  | { kind: "generic" };
+  { kind: "invalid-password" } | { kind: "rate-limited" } | { kind: "generic" };
 
 /**
  * i18n key for the inline error shown at the disable-password box, or null

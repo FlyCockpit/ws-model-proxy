@@ -88,8 +88,7 @@ type PreparedRequestFacts = {
 };
 
 type KeepaliveMode =
-  | { kind: "json"; protocol: "openai" | "anthropic" }
-  | { kind: "sse"; surface: ProtocolSurface };
+  { kind: "json"; protocol: "openai" | "anthropic" } | { kind: "sse"; surface: ProtocolSurface };
 
 /** JSON transcription formats; `text`, `srt` and `vtt` answers must stay byte-exact. */
 const JSON_TRANSCRIPTION_FORMATS = new Set(["json", "verbose_json", "diarized_json"]);

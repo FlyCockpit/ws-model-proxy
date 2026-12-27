@@ -54,9 +54,7 @@ function refusal(status: 400 | 403, code: string, message: string): Response {
 }
 
 type CheckResult =
-  | { kind: "fallthrough" }
-  | { kind: "refuse"; response: Response }
-  | { kind: "ok" };
+  { kind: "fallthrough" } | { kind: "refuse"; response: Response } | { kind: "ok" };
 
 /**
  * The account-independent checks: body shape, Origin/Referer, `redirectTo`. "fallthrough" is

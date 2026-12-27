@@ -205,8 +205,7 @@ export type SttItemResult =
     };
 
 export type SttUpdateResult =
-  | { ok: true }
-  | { ok: false; reason: "ended" | "control_backlog" | "unsupported" | "invalid" };
+  { ok: true } | { ok: false; reason: "ended" | "control_backlog" | "unsupported" | "invalid" };
 
 export type SttCreateResult =
   | { ok: true; session: SttRelaySession }

@@ -31,8 +31,7 @@ export type RetakeInstance = {
 };
 
 export type RetakePlan =
-  | { ok: true; start: PlannedStart }
-  | { ok: false; refusal: PlacementRefusal };
+  { ok: true; start: PlannedStart } | { ok: false; refusal: PlacementRefusal };
 
 export async function planRetake(
   tx: Tx,

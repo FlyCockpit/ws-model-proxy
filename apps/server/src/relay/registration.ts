@@ -272,14 +272,10 @@ function generationFence(generation: number | null): number | null {
 }
 
 export type NodeHeartbeatResult =
-  | "ok"
-  | "stale_generation"
-  | "credential_revoked"
-  | "owner_blocked";
+  "ok" | "stale_generation" | "credential_revoked" | "owner_blocked";
 
 export type NodeStateWriteResult =
-  | { status: "applied"; trustLowerPending: boolean }
-  | { status: "stale" };
+  { status: "applied"; trustLowerPending: boolean } | { status: "stale" };
 
 export type SessionAuthorityProbe = {
   nodeId: string;

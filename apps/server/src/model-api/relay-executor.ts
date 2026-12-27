@@ -78,8 +78,7 @@ type RelayManager = Pick<
 
 /** Exactly one request body; a bodiless request (a GET) sends an empty `body`. */
 type RelayAttemptBody =
-  | { body: Uint8Array; bodySource?: undefined }
-  | { body?: undefined; bodySource: RelayBodySource };
+  { body: Uint8Array; bodySource?: undefined } | { body?: undefined; bodySource: RelayBodySource };
 
 type Deferred<T> = {
   promise: Promise<T>;
@@ -194,10 +193,7 @@ export type RelayAttemptState =
  *   protocol violation) — the body, if any, is truncated.
  */
 export type RelayAttemptSettleCause =
-  | "completed"
-  | "caller_cancelled"
-  | "consumer_cancelled"
-  | "interrupted";
+  "completed" | "caller_cancelled" | "consumer_cancelled" | "interrupted";
 
 /**
  * How the response body ends when an attempt settles from `from`.

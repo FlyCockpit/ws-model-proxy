@@ -48,8 +48,7 @@ export type CompatInput = {
 };
 
 export type CompatResult =
-  | { ok: true; body: Json; report: CompatReport }
-  | { ok: false; refusal: CompatRefusal };
+  { ok: true; body: Json; report: CompatReport } | { ok: false; refusal: CompatRefusal };
 
 /** Calls `visit(parent, key)` for every object holding the last key of `segments`. */
 function forEachHolder(

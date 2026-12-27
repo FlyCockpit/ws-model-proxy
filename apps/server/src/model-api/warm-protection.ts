@@ -50,12 +50,7 @@ export const LLAMA_CPP_WINDOW_FACTOR = 0.5;
 
 /** Prisma `EngineKind` values (what `InferenceCapacity.engineKind` stores). */
 export type ProtectionEngineKind =
-  | "GENERIC"
-  | "LLAMA_CPP"
-  | "VLLM"
-  | "SGLANG"
-  | "OLLAMA"
-  | "LM_STUDIO";
+  "GENERIC" | "LLAMA_CPP" | "VLLM" | "SGLANG" | "OLLAMA" | "LM_STUDIO";
 
 /** The window one member's warm sessions are protected for (seconds, at least 1). */
 export function protectionWindowSecondsFor(

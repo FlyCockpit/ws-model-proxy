@@ -28,10 +28,7 @@ export type NodeEventLimits = { perUser: number; perServer: number };
 export const NODE_EVENTS_LIMITS: NodeEventLimits = { perUser: 16, perServer: 2048 };
 
 export type UnauthorizedReason =
-  | "session_ended"
-  | "access_blocked"
-  | "two_factor_required"
-  | "user_deletion_pending";
+  "session_ended" | "access_blocked" | "two_factor_required" | "user_deletion_pending";
 
 export type SessionVerdict = "ok" | "ended" | "blocked" | "two_factor_required";
 

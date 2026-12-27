@@ -59,8 +59,7 @@ function historyTurns(messages: TestChatMessage[]): TestChatTurn[] {
  * `streaming` status is what the transcript shows for it).
  */
 export type TestChatRequest =
-  | { kind: "idle" }
-  | { kind: "streaming"; answerId: string; controller: AbortController };
+  { kind: "idle" } | { kind: "streaming"; answerId: string; controller: AbortController };
 
 const IDLE: TestChatRequest = { kind: "idle" };
 

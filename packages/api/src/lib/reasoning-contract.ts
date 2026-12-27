@@ -366,9 +366,7 @@ export function hasDetectedReasoningForInput(
 }
 
 export type ChatTestReasoningSurface =
-  | "OPENAI_CHAT_COMPLETIONS"
-  | "OPENAI_RESPONSES"
-  | "ANTHROPIC_MESSAGES";
+  "OPENAI_CHAT_COMPLETIONS" | "OPENAI_RESPONSES" | "ANTHROPIC_MESSAGES";
 
 const defaultBudgets: Record<Exclude<ReasoningLevel, "none">, number> = {
   minimal: 1024,

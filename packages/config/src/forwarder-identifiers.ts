@@ -30,8 +30,7 @@ export const FORWARDER_SLUG_PATTERN = /^[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){1,61}
 export const FORWARDER_POOL_SLUG_PATTERN = /^[a-z0-9](?:[a-z0-9]|[.-](?=[a-z0-9])){1,61}[a-z0-9]$/;
 
 export type ForwarderSlugValidationResult =
-  | { ok: true; value: string }
-  | { ok: false; reason: "format" | "reserved" };
+  { ok: true; value: string } | { ok: false; reason: "format" | "reserved" };
 
 export function validateForwarderSlug(value: string): ForwarderSlugValidationResult {
   if (!FORWARDER_SLUG_PATTERN.test(value)) {
