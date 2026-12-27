@@ -3,6 +3,8 @@ name: PR checks
 on:
   pull_request:
     branches: [main]
+    # Drafts skip every job below, so marking one ready must start them.
+    types: [opened, synchronize, reopened, ready_for_review]
 
 # Cancel superseded runs when a PR is force-pushed.
 concurrency:
