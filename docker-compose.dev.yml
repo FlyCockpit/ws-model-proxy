@@ -1,4 +1,4 @@
-# Local development services — Postgres
+# Local development services — Postgres and the preview/dev test mailbox
 # Credentials match .env.example defaults so no extra config is needed.
 #
 # Usage:
@@ -13,24 +13,29 @@
 # disposable: `ws-model-proxy` is marked by the init script below on a fresh
 # volume, the others by `pnpm db:worktree`. A volume initialized before the
 # mark existed is adopted once by a person: `pnpm db:worktree --adopt`.
+#
+# The project name, container names, host ports and the database
+# password are variables so scripts/preview-start.ts can run its own
+# isolated stack on other ports. The defaults are today's dev values, so plain
+# `pnpm dev:services` behaves exactly as before.
 
-name: ws-model-proxy-dev
+name: ${DEV_SERVICES_NAME:-ws-model-proxy-dev}
 
 services:
   postgres:
     image: postgres:17
-    container_name: ws-model-proxy-dev-postgres
+    container_name: ${DEV_SERVICES_NAME:-ws-model-proxy-dev}-postgres
     environment:
       POSTGRES_DB: ws-model-proxy
       POSTGRES_USER: postgres
       # DEV ONLY — do not use this password in production.
-      POSTGRES_PASSWORD: password
+      POSTGRES_PASSWORD: ${DEV_POSTGRES_PASSWORD:-password}
     ports:
       # Bind to loopback only. A bare "5432:5432" binds 0.0.0.0 and, because
       # Docker writes its own iptables rules ahead of ufw/firewalld, would
       # expose Postgres to the public internet on a VPS — with the dev password
       # below — even behind a closed host firewall. localhost dev is unaffected.
-      - "127.0.0.1:5432:5432"
+      - "127.0.0.1:${DEV_POSTGRES_PORT:-5432}:5432"
     volumes:
       - wsmp_dev_postgres:/var/lib/postgresql/data
       # Marks POSTGRES_DB as a disposable local database on first init.
@@ -42,5 +47,19 @@ services:
       retries: 5
     restart: unless-stopped
 
+  # SMTP test mailbox (dev and the full preview): web UI on DEV_MAILPIT_PORT,
+  # SMTP on DEV_SMTP_PORT. Accepts any login, no TLS — dev and preview data only.
+  mailpit:
+    image: axllent/mailpit:v1.33.0
+    container_name: ${DEV_SERVICES_NAME:-ws-model-proxy-dev}-mailpit
+    environment:
+      MP_SMTP_AUTH_ACCEPT_ANY: "true"
+      MP_SMTP_AUTH_ALLOW_INSECURE: "true"
+    ports:
+      - "127.0.0.1:${DEV_SMTP_PORT:-1025}:1025"
+      - "127.0.0.1:${DEV_MAILPIT_PORT:-8025}:8025"
+    restart: unless-stopped
+
 volumes:
+  # Docker prefixes the project name, so the preview's data is never the dev data.
   wsmp_dev_postgres:

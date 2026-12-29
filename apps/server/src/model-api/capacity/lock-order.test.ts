@@ -227,6 +227,7 @@ const HOT_PATH_WRITERS: Record<string, string> = {
     "D: the 1.0 upgrade's backfills under exclusive table locks",
   "packages/db/prisma/fixtures/0_init.sql":
     "D: migration test fixture rows (0.4.3 usage ledger revisions, before the 1.0 split) in a disposable database",
+  "scripts/lib/preview-seed.ts": "Full preview: sample requests in its own disposable database",
 };
 
 // ---------------------------------------------------------------------------
@@ -336,6 +337,7 @@ const GRAPH_WRITERS: Record<string, string> = {
     "D: the 1.0 upgrade's backfills (bypass marker)",
   "packages/db/prisma/fixtures/0_init.sql": "D: migration test fixture rows (bypass marker)",
   "scripts/backup/test-backup-restore.mjs": "Test driver: synthetic rows in a disposable database",
+  "scripts/lib/preview-seed.ts": "Full preview: sample rows in its own disposable database",
 };
 
 // ---------------------------------------------------------------------------

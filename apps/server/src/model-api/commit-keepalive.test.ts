@@ -16,6 +16,8 @@ import {
 } from "./commit-keepalive.js";
 
 const FAST = { afterMs: 20, intervalMs: 10 };
+/** For answers that must arrive before any keepalive, however busy the machine is. */
+const NEVER_DUE = { afterMs: 60_000, intervalMs: 60_000 };
 const encoder = new TextEncoder();
 
 function sleep(ms: number) {
@@ -65,6 +67,7 @@ describe("commit keepalive", () => {
     const response = await run(
       OPENAI_CHAT_KEEPALIVE,
       slowHandler(() => original, 0),
+      NEVER_DUE,
     );
     expect(response).toBe(original);
     expect(response.status).toBe(503);
@@ -237,6 +240,7 @@ describe("commit keepalive", () => {
         0,
         { stream: true },
       ),
+      { ...FAST, afterMs: NEVER_DUE.afterMs },
     );
     expect(response.headers.get("x-wsmp-keepalive")).toBeNull();
     const textPromise = response.text();
@@ -307,6 +311,7 @@ describe("commit keepalive", () => {
         0,
         { stream: true },
       ),
+      NEVER_DUE,
     );
     expect(early.headers.get("content-encoding")).toBeNull();
     expect(early.headers.get("x-accel-buffering")).toBe("no");
@@ -347,6 +352,7 @@ describe("commit keepalive", () => {
         0,
         { stream: true },
       ),
+      NEVER_DUE,
     );
     const reader = response.body!.getReader();
     expect(new TextDecoder().decode((await reader.read()).value)).toBe('data: {"a":1}\n\n');
