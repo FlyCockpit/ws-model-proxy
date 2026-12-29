@@ -47,8 +47,6 @@ describe("previewEnv", () => {
       ALLOW_NONLOCAL_DB_MIGRATE_APPLY: "prod",
       DEV_SERVICES_NAME: "prod-dev",
       DEV_POSTGRES_PASSWORD: "prod",
-      DEV_POSTGRES_DATA_DIR: "/var/lib/postgresql/data",
-      DEV_POSTGRES_VOLUME_NAME: "ws-model-proxy-dev_wsmp_dev_postgres",
       DEV_POSTGRES_PORT: "5432",
       DEV_SMTP_PORT: "25",
       DEV_MAILPIT_PORT: "8025",
@@ -87,10 +85,6 @@ describe("previewEnv", () => {
     assert.equal(env.VITE_DEV_SERVER_URL, `http://127.0.0.1:${PREVIEW_PORTS.api}`);
     assert.equal(env.ADMIN_EMAIL, "preview-admin@example.com");
     assert.equal(env.SIGNUP_ENABLED, "false");
-    // Postgres 18 needs the volume mounted above the data directory, in the
-    // preview's own volume — the dev defaults stay untouched.
-    assert.equal(env.DEV_POSTGRES_DATA_DIR, "/var/lib/postgresql");
-    assert.equal(env.DEV_POSTGRES_VOLUME_NAME, "ws-model-proxy-preview_postgres");
     assert.equal(env.WSMP_DISABLE_DOTENV, "1");
     assert.equal(env.VITE_MOCK, "");
     assert.equal(env.OPENROUTER_API_KEY, "");

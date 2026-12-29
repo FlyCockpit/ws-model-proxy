@@ -67,12 +67,6 @@ export function previewEnv(preview: {
     // docker-compose.dev.yml; DEV_SERVICES_NAME also names the compose project.
     DEV_SERVICES_NAME: preview.project,
     DEV_POSTGRES_PASSWORD: "password",
-    // Postgres 18 refuses a mount at /var/lib/postgresql/data, so the preview
-    // mounts the volume above it (data lands in a versioned subdirectory) and
-    // names its own volume. Both keys are new to the hostile set below so a
-    // caller's shell cannot point the preview at the dev volume.
-    DEV_POSTGRES_DATA_DIR: "/var/lib/postgresql",
-    DEV_POSTGRES_VOLUME_NAME: "ws-model-proxy-preview_postgres",
     DEV_POSTGRES_PORT: String(PREVIEW_PORTS.postgres),
     DEV_SMTP_PORT: String(PREVIEW_PORTS.mailpitSmtp),
     DEV_MAILPIT_PORT: String(PREVIEW_PORTS.mailpitUi),

@@ -14,9 +14,8 @@
 # volume, the others by `pnpm db:worktree`. A volume initialized before the
 # mark existed is adopted once by a person: `pnpm db:worktree --adopt`.
 #
-# The project name, container names, host ports, the database password and —
-# for the full preview's PostgreSQL 18 — the postgres data directory and the
-# volume name are variables so scripts/preview-start.ts can run its own
+# The project name, container names, host ports and the database
+# password are variables so scripts/preview-start.ts can run its own
 # isolated stack on other ports. The defaults are today's dev values, so plain
 # `pnpm dev:services` behaves exactly as before.
 
@@ -24,7 +23,7 @@ name: ${DEV_SERVICES_NAME:-ws-model-proxy-dev}
 
 services:
   postgres:
-    image: ${DEV_POSTGRES_IMAGE:-postgres:17}
+    image: postgres:17
     container_name: ${DEV_SERVICES_NAME:-ws-model-proxy-dev}-postgres
     environment:
       POSTGRES_DB: ws-model-proxy
@@ -38,14 +37,7 @@ services:
       # below — even behind a closed host firewall. localhost dev is unaffected.
       - "127.0.0.1:${DEV_POSTGRES_PORT:-5432}:5432"
     volumes:
-      # The dev default is the historical layout: postgres:17 data at
-      # /var/lib/postgresql/data in the volume Compose names
-      # ws-model-proxy-dev_wsmp_dev_postgres, so an existing dev volume
-      # reattaches as-is. PostgreSQL 18+ refuses a mount at the data
-      # directory itself, so the full preview overrides the target (and
-      # the volume name) through DEV_POSTGRES_DATA_DIR /
-      # DEV_POSTGRES_VOLUME_NAME — see scripts/lib/preview.ts.
-      - wsmp_dev_postgres:${DEV_POSTGRES_DATA_DIR:-/var/lib/postgresql/data}
+      - wsmp_dev_postgres:/var/lib/postgresql/data
       # Marks POSTGRES_DB as a disposable local database on first init.
       - ./scripts/db/dev-postgres-init:/docker-entrypoint-initdb.d:ro
     healthcheck:
@@ -58,7 +50,7 @@ services:
   # SMTP test mailbox (dev and the full preview): web UI on DEV_MAILPIT_PORT,
   # SMTP on DEV_SMTP_PORT. Accepts any login, no TLS — dev and preview data only.
   mailpit:
-    image: ${DEV_MAILPIT_IMAGE:-axllent/mailpit:v1.33.0}
+    image: axllent/mailpit:v1.33.0
     container_name: ${DEV_SERVICES_NAME:-ws-model-proxy-dev}-mailpit
     environment:
       MP_SMTP_AUTH_ACCEPT_ANY: "true"
@@ -69,10 +61,5 @@ services:
     restart: unless-stopped
 
 volumes:
-  # Compose cannot interpolate mapping keys, so the key stays fixed. The name
-  # is a variable only so the full preview stack gets its own volume; its
-  # default is the name Compose gives this key in the ws-model-proxy-dev
-  # project, so the dev default renders identically to before the preview
-  # existed and an existing dev volume reattaches unchanged.
+  # Docker prefixes the project name, so the preview's data is never the dev data.
   wsmp_dev_postgres:
-    name: ${DEV_POSTGRES_VOLUME_NAME:-ws-model-proxy-dev_wsmp_dev_postgres}
