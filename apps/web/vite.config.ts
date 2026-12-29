@@ -120,6 +120,12 @@ export default defineConfig(({ mode }) => {
     process.env.VITE_DEV_SERVER_URL ?? env.VITE_DEV_SERVER_URL,
   );
 
+  // Full preview (scripts/preview-start.ts): the public address it runs on, so
+  // vite accepts requests for that host and never for anything else. Unset for
+  // plain `pnpm dev`, which keeps vite's default host behavior.
+  const previewOrigin = process.env.PREVIEW_RUNNING_ORIGIN;
+  const allowedPreviewHost = previewOrigin ? new URL(previewOrigin).hostname : undefined;
+
   const pwaPlugins = VitePWA({
     strategies: "injectManifest",
     outDir: "dist/client",
@@ -233,6 +239,19 @@ export default defineConfig(({ mode }) => {
       // (docker-compose.agent.yml sets VITE_DEV_HOST=true). Unset on the host
       // so `pnpm dev` keeps its localhost-only default.
       host: process.env.VITE_DEV_HOST === "true" ? true : undefined,
+      // The full preview serves the app on one address: only the preview's own
+      // host is allowed, and secret files are never served to the browser.
+      ...(allowedPreviewHost ? { allowedHosts: [allowedPreviewHost] } : {}),
+      fs: {
+        deny: [
+          ".env*",
+          ".preview-credentials.json",
+          "*.{crt,pem,key,p12,pfx,cer,der}",
+          ".npmrc",
+          ".yarnrc.yml",
+          "**/.git/**",
+        ],
+      },
       proxy: {
         // Listed before `/api` so the terminal socket is not swallowed by the HTTP proxy.
         "/api/dashboard/terminal/ws": {

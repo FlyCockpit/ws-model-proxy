@@ -59,6 +59,9 @@ backups/
 coverage
 .nyc_output
 
+# Full preview (`pnpm preview:start`): generated sign-in credentials
+/.preview-credentials.json
+
 # Firecrawl local tool scratch
 .firecrawl/
 
