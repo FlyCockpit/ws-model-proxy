@@ -97,7 +97,7 @@
   },
   "devDependencies": {
     "@babel/parser": "^8.1.9",
-    "@biomejs/biome": "^2.6.11",
+    "@biomejs/biome": "^2.6.12",
     "@inquirer/prompts": "^8.8.2",
     "@types/node": "catalog:",
     "@ws-model-proxy/config": "workspace:*",
