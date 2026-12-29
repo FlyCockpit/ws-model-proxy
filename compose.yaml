@@ -2,7 +2,7 @@
 # Supply the required settings through your platform or --env-file.
 services:
   postgres:
-    image: postgres:17
+    image: postgres:19
     environment:
       POSTGRES_DB: ws-model-proxy
       POSTGRES_USER: postgres
