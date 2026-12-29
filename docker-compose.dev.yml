@@ -50,7 +50,7 @@ services:
   # SMTP test mailbox (dev and the full preview): web UI on DEV_MAILPIT_PORT,
   # SMTP on DEV_SMTP_PORT. Accepts any login, no TLS — dev and preview data only.
   mailpit:
-    image: axllent/mailpit:v1.33.0
+    image: axllent/mailpit:v1.35.1
     container_name: ${DEV_SERVICES_NAME:-ws-model-proxy-dev}-mailpit
     environment:
       MP_SMTP_AUTH_ACCEPT_ANY: "true"
