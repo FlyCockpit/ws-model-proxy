@@ -583,23 +583,22 @@ fn a_run_mid_spawn_is_killed_by_its_registration_and_shutdown_waits_for_it() {
     let ticket = begin_spawn_in(shared).expect("admission open");
     let mut child = own_group_sleeper();
     let pid = child.id();
-    let exiting = thread::spawn(move || {
-        let started = Instant::now();
-        kill_all_in(shared);
-        started.elapsed()
-    });
-    // Shutdown is now waiting for this run to register.
-    thread::sleep(Duration::from_millis(300));
+    let exiting = thread::spawn(move || kill_all_in(shared));
+    // Wait for the exit to begin: a busy machine can start the thread late.
+    while !lock_registry(shared).closed {
+        thread::sleep(Duration::from_millis(1));
+    }
+    thread::sleep(Duration::from_millis(100));
+    assert!(
+        !exiting.is_finished(),
+        "shutdown returned before the mid-spawn run registered"
+    );
     assert!(child.try_wait().expect("try_wait").is_none());
     assert!(
         !register_in(ticket, pid, None),
         "registration after the exit began must be refused"
     );
-    let waited = exiting.join().expect("shutdown thread");
-    assert!(
-        waited >= Duration::from_millis(250),
-        "shutdown returned before the mid-spawn run registered: {waited:?}"
-    );
+    exiting.join().expect("shutdown thread");
     // Killed by `register_in` itself: no `finish` ran for this child.
     let deadline = Instant::now() + Duration::from_secs(3);
     while child.try_wait().expect("try_wait").is_none() {
