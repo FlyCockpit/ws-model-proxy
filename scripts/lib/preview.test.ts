@@ -18,6 +18,7 @@ describe("previewEnv", () => {
       NODE_ENV: "production",
       DATABASE_URL: "postgresql://admin@prod.example.com/prod",
       BETTER_AUTH_URL: "https://prod.example.com",
+      BETTER_AUTH_TRUSTED_ORIGINS: "https://prod.example.com",
       BETTER_AUTH_SECRET: "prod",
       BETTER_AUTH_SECRET_PREVIOUS: "prod",
       CORS_ORIGIN: "https://prod.example.com",

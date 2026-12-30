@@ -84,6 +84,8 @@ export function previewEnv(preview: {
 
     // Sign-in and web origins.
     BETTER_AUTH_URL: preview.origin,
+    // A browser on this machine opens the local port, not the public origin.
+    BETTER_AUTH_TRUSTED_ORIGINS: `http://127.0.0.1:${PREVIEW_PORTS.web},http://localhost:${PREVIEW_PORTS.web}`,
     BETTER_AUTH_SECRET: preview.authSecret,
     BETTER_AUTH_SECRET_PREVIOUS: "",
     CORS_ORIGIN: "",
