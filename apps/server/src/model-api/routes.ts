@@ -3922,6 +3922,34 @@ function routeIsServing(
   );
 }
 
+function validTokenWindow(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : null;
+}
+
+function minimumValidTokenWindow(values: readonly unknown[]): number | null {
+  if (values.length === 0) return null;
+  let minimum: number | null = null;
+  for (const value of values) {
+    const valid = validTokenWindow(value);
+    if (valid === null) return null;
+    minimum = minimum === null ? valid : Math.min(minimum, valid);
+  }
+  return minimum;
+}
+
+/**
+ * One advertised size is emitted under both names apps read: the OpenAI-style
+ * `context_window` and the OpenRouter-style `context_length` alias (the same number;
+ * this list already mirrors OpenRouter's `architecture.input_modalities`). Unknown
+ * stays unknown: neither name is emitted.
+ */
+function contextWindowFields(window: number | null | undefined): {
+  context_window?: number;
+  context_length?: number;
+} {
+  return typeof window === "number" ? { context_window: window, context_length: window } : {};
+}
+
 /**
  * OpenAI-compatible model list with additive multimodal advertisement fields
  * (supports_vision, capabilities, architecture.input_modalities, …). See
@@ -3937,6 +3965,8 @@ async function modelListResponse(
   },
 ) {
   const onlineNodeIds = new Set(external?.onlineNodeIds ?? []);
+  /** Effective context windows of serving direct routes; omitted when any is unknown. */
+  const directContextById = new Map<string, number>();
   const directFlagsById = new Map<string, ReturnType<typeof multimodalFlagsFromCapabilities>>();
   const servingDirectIds = new Set<string>();
   await Promise.all(
@@ -3944,6 +3974,16 @@ async function modelListResponse(
       const routes = await testRoutes(test.id, test.ownerUserId);
       if (routes.some((route) => routeIsServing(route, onlineNodeIds)))
         servingDirectIds.add(test.id);
+      const servingRoutes = routes.filter((route) => routeIsServing(route, onlineNodeIds));
+      // Same predicate as above; kept separate so serving detection is unchanged.
+      if (servingRoutes.length > 0) {
+        const contextWindow = minimumValidTokenWindow(
+          servingRoutes.map((route) =>
+            countFirstCeilingTokens(route.instance.physicalMaxContext, null, null),
+          ),
+        );
+        if (contextWindow !== null) directContextById.set(test.id, contextWindow);
+      }
       const model = routes[0]?.model;
       directFlagsById.set(
         test.id,
@@ -3951,6 +3991,8 @@ async function modelListResponse(
       );
     }),
   );
+  /** Smallest effective context ceiling per pool; absent pools omit `context_window`. */
+  const poolContextById = new Map<string, number>();
   const poolFlagsById = new Map<string, ReturnType<typeof multimodalFlagsFromCapabilities>>();
   const servingPoolIds = new Set<string>();
   /** Pools with no local members: their only callable name is `:external`. */
@@ -3989,8 +4031,97 @@ async function modelListResponse(
           })()
         : rows;
       poolFlagsById.set(pool.id, poolModelListFlags(modelListEntries, { preferredSurface }));
+      // The advertised context window is the smallest effective ceiling (physical max, pool
+      // ceiling, minus margin — the rule routing enforces) across the pool's active local
+      // rows. An active member with no live row makes the size unknown, so the field is
+      // omitted below; inactive rows never promise anything either way. A member whose
+      // physical limit is unknown is never covered by the pool ceiling alone: the ceiling
+      // bounds it, it does not tell the caller what the member holds, so any unknown
+      // physical size leaves the whole field out.
+      const activeRows = rows.filter((row) => row.active !== false);
+      const hasUnknownActiveModel = activeModels?.some(
+        (entry) => !activeRows.some((row) => row.model.id === entry.model.id),
+      );
+      const contextWindow =
+        hasUnknownActiveModel ||
+        activeRows.length === 0 ||
+        activeRows.some((row) => validTokenWindow(row.instance.physicalMaxContext) === null)
+          ? null
+          : minimumValidTokenWindow(
+              activeRows.map((row) =>
+                countFirstCeilingTokens(
+                  row.instance.physicalMaxContext,
+                  row.pool.contextCeiling,
+                  row.pool.contextMargin,
+                ),
+              ),
+            );
+      if (contextWindow !== null) poolContextById.set(pool.id, contextWindow);
     }),
   );
+
+  // `:external` sizes come from one batched static-config select over the pools' ACTIVE CLOUD
+  // members (plus the caller's own-key model where applicable) — never from the heavyweight
+  // listing helper, which reads credentials and ties the list to live health. Pool
+  // ceiling/margin do not apply to external dispatch, so the stored sizes advertise as-is.
+  const externalSizesByPool = new Map<
+    string,
+    { context_window?: number; context_length?: number; max_output_tokens?: number }
+  >();
+  /** Per listed pool, the caller's own model, or null for the owner's cloud members (never both). */
+  const externalSources = new Map<string, string | null>();
+  if (external !== undefined) {
+    for (const pool of targets.pools) {
+      if (!servingPoolIds.has(pool.id) && !externalOnlyPoolIds.has(pool.id)) continue;
+      const decision = evaluateExternalEgress({
+        requested: true,
+        requester: external.requester,
+        pool,
+      });
+      if (!decision.granted) continue;
+      const ownModelId = decision.consent.ownKeyProviderModelId ?? null;
+      if (ownModelId !== null || pool.externalMemberCount > 0)
+        externalSources.set(pool.id, ownModelId);
+    }
+  }
+  if (externalSources.size > 0) {
+    const sources = [...externalSources];
+    const memberPoolIds = sources.flatMap(([id, own]) => (own === null ? [id] : []));
+    const ownModelIds = sources.flatMap(([, own]) => (own === null ? [] : [own]));
+    const sizeSelect = { contextWindow: true, maxOutputTokens: true } as const;
+    const [members, ownModels] = await Promise.all([
+      memberPoolIds.length === 0
+        ? []
+        : prisma.poolMember.findMany({
+            where: {
+              poolId: { in: memberPoolIds },
+              kind: "CLOUD",
+              state: "ACTIVE",
+              ProviderModel: { is: { deletedAt: null } },
+            },
+            select: { poolId: true, ProviderModel: { select: sizeSelect } },
+          }),
+      ownModelIds.length === 0
+        ? []
+        : prisma.providerModel.findMany({
+            where: { id: { in: ownModelIds }, deletedAt: null },
+            select: { id: true, ...sizeSelect },
+          }),
+    ]);
+    for (const [poolId, ownModelId] of sources) {
+      const models =
+        ownModelId === null
+          ? members.flatMap((row) =>
+              row.poolId === poolId && row.ProviderModel ? [row.ProviderModel] : [],
+            )
+          : ownModels.filter((model) => model.id === ownModelId);
+      const maxOutputTokens = minimumValidTokenWindow(models.map((model) => model.maxOutputTokens));
+      externalSizesByPool.set(poolId, {
+        ...contextWindowFields(minimumValidTokenWindow(models.map((model) => model.contextWindow))),
+        ...(maxOutputTokens === null ? {} : { max_output_tokens: maxOutputTokens }),
+      });
+    }
+  }
 
   return {
     object: "list" as const,
@@ -4005,6 +4136,7 @@ async function modelListResponse(
             created: 0,
             owned_by: model.ownerUserSlug,
             ...openAiModelListExtensions(flags),
+            ...contextWindowFields(directContextById.get(model.id)),
           },
         ];
       }),
@@ -4019,7 +4151,8 @@ async function modelListResponse(
         });
         // A callable ID one of the caller's aliases is named like is the alias's (listed below).
         if (targets.shadowed.has(pool.modelId)) return [];
-        const plain = servingPoolIds.has(pool.id) ? [entry(pool.modelId)] : [];
+        const sizes = contextWindowFields(poolContextById.get(pool.id));
+        const plain = servingPoolIds.has(pool.id) ? [{ ...entry(pool.modelId), ...sizes }] : [];
         // `owner/pool:external` is listed only when this caller could be served
         // that way, from static configuration (never live health): switch on,
         // the pool's fallback mode covers this requester, and at least one cloud
@@ -4037,7 +4170,13 @@ async function modelListResponse(
             pool,
           }).granted;
         return externalListed
-          ? [...plain, entry(externalModelId(pool.modelId), externalModelListFlags(flags))]
+          ? [
+              ...plain,
+              {
+                ...entry(externalModelId(pool.modelId), externalModelListFlags(flags)),
+                ...(externalSizesByPool.get(pool.id) ?? {}),
+              },
+            ]
           : plain;
       }),
       // The caller's aliases, listed like the pool they name (hard-coded harness names). An
@@ -4055,6 +4194,7 @@ async function modelListResponse(
             created: 0,
             owned_by: pool.ownerUserSlug,
             ...openAiModelListExtensions(flags),
+            ...contextWindowFields(poolContextById.get(pool.id)),
           },
         ];
       }),

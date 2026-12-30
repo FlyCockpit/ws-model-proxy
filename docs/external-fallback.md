@@ -710,6 +710,22 @@ member shares that default), mirrored under `capabilities`; both fields are omit
 reasoning is unsupported or levels are unknown, and are omitted on `owner/pool:external`
 entries because cloud reasoning capabilities belong to the external provider.
 
+Every listed entry may also carry two optional integer token counts (each emitted
+under both names apps read, the OpenAI-style `context_window` and the
+OpenRouter-style `context_length` alias, always the same number or both omitted):
+`context_window` is the size a caller can really use - for a plain pool name the
+smallest effective ceiling across its active local members (the member's physical
+limit, the pool's context ceiling, minus the pool's context margin, the same rule
+routing enforces), and for `owner/pool:external` the stored context window of the
+cloud model(s) this caller would reach (including their own-key model). The field
+is omitted whenever a size is unknown - an active member with no live row, a
+member whose physical limit is unknown (a pool ceiling alone does not cover it), a
+ceiling below zero, or no stored cloud size - rather than guessed. A pool advertises
+the smallest size among its members so no client is promised more than any serving
+member honours. `max_output_tokens` appears only on `:external` entries whose cloud
+model stores a maximum reply size; local models have no such stored limit, so the
+field is left off there.
+
 Attempts that are refused before provider I/O settle their token-count and spend
 reservations at zero. If bytes may have reached the provider and no trustworthy
 usage is available, settlement retains the conservative reserved amount. One
