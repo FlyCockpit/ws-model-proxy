@@ -4068,99 +4068,58 @@ async function modelListResponse(
     string,
     { context_window?: number; context_length?: number; max_output_tokens?: number }
   >();
-  const externalPoolIds = new Set<string>();
+  /** Per listed pool, the caller's own model, or null for the owner's cloud members (never both). */
+  const externalSources = new Map<string, string | null>();
   if (external !== undefined) {
     for (const pool of targets.pools) {
-      const externalListed =
-        (servingPoolIds.has(pool.id) || externalOnlyPoolIds.has(pool.id)) &&
-        (pool.externalMemberCount > 0 ||
-          Boolean(pool.externalEquivalentModel && pool.ownKeyProviderModelId)) &&
-        evaluateExternalEgress({
-          requested: true,
-          requester: external.requester,
-          pool,
-        }).granted;
-      if (externalListed) externalPoolIds.add(pool.id);
+      if (!servingPoolIds.has(pool.id) && !externalOnlyPoolIds.has(pool.id)) continue;
+      const decision = evaluateExternalEgress({
+        requested: true,
+        requester: external.requester,
+        pool,
+      });
+      if (!decision.granted) continue;
+      const ownModelId = decision.consent.ownKeyProviderModelId ?? null;
+      if (ownModelId !== null || pool.externalMemberCount > 0)
+        externalSources.set(pool.id, ownModelId);
     }
   }
-  if (externalPoolIds.size > 0) {
-    const cloudRows =
-      (await prisma.poolMember.findMany({
-        where: {
-          poolId: { in: [...externalPoolIds] },
-          kind: "CLOUD",
-          state: "ACTIVE",
-          providerModelId: { not: null },
-        },
-        select: {
-          poolId: true,
-          ProviderModel: {
-            select: { contextWindow: true, maxOutputTokens: true, deletedAt: true },
-          },
-        },
-      })) ?? [];
-    const ownKeyIds = targets.pools
-      .filter(
-        (pool) =>
-          externalPoolIds.has(pool.id) &&
-          Boolean(pool.externalEquivalentModel && pool.ownKeyProviderModelId),
-      )
-      .map((pool) => pool.ownKeyProviderModelId!);
-    const ownKeyRows =
-      ownKeyIds.length === 0
+  if (externalSources.size > 0) {
+    const sources = [...externalSources];
+    const memberPoolIds = sources.flatMap(([id, own]) => (own === null ? [id] : []));
+    const ownModelIds = sources.flatMap(([, own]) => (own === null ? [] : [own]));
+    const sizeSelect = { contextWindow: true, maxOutputTokens: true } as const;
+    const [members, ownModels] = await Promise.all([
+      memberPoolIds.length === 0
         ? []
-        : ((await prisma.providerModel.findMany({
-            where: { id: { in: ownKeyIds }, deletedAt: null },
-            select: { id: true, contextWindow: true, maxOutputTokens: true },
-          })) ?? []);
-    const candidatesByPool = new Map<
-      string,
-      Array<{ contextWindow: unknown; maxOutputTokens: unknown }>
-    >();
-    const push = (
-      poolId: string,
-      candidate: { contextWindow: unknown; maxOutputTokens: unknown },
-    ) => {
-      const list = candidatesByPool.get(poolId) ?? [];
-      list.push(candidate);
-      candidatesByPool.set(poolId, list);
-    };
-    for (const row of cloudRows) {
-      const model = row.ProviderModel;
-      if (!model || model.deletedAt != null) continue;
-      push(row.poolId, {
-        contextWindow: model.contextWindow,
-        maxOutputTokens: model.maxOutputTokens,
+        : prisma.poolMember.findMany({
+            where: {
+              poolId: { in: memberPoolIds },
+              kind: "CLOUD",
+              state: "ACTIVE",
+              ProviderModel: { is: { deletedAt: null } },
+            },
+            select: { poolId: true, ProviderModel: { select: sizeSelect } },
+          }),
+      ownModelIds.length === 0
+        ? []
+        : prisma.providerModel.findMany({
+            where: { id: { in: ownModelIds }, deletedAt: null },
+            select: { id: true, ...sizeSelect },
+          }),
+    ]);
+    for (const [poolId, ownModelId] of sources) {
+      const models =
+        ownModelId === null
+          ? members.flatMap((row) =>
+              row.poolId === poolId && row.ProviderModel ? [row.ProviderModel] : [],
+            )
+          : ownModels.filter((model) => model.id === ownModelId);
+      const maxOutputTokens = minimumValidTokenWindow(models.map((model) => model.maxOutputTokens));
+      externalSizesByPool.set(poolId, {
+        ...contextWindowFields(minimumValidTokenWindow(models.map((model) => model.contextWindow))),
+        ...(maxOutputTokens === null ? {} : { max_output_tokens: maxOutputTokens }),
       });
-    }
-    for (const pool of targets.pools) {
-      if (!externalPoolIds.has(pool.id)) continue;
-      const ownKeyId = pool.ownKeyProviderModelId;
-      if (!ownKeyId || !pool.externalEquivalentModel) continue;
-      const model = ownKeyRows.find((entry) => entry.id === ownKeyId);
-      if (model) {
-        push(pool.id, {
-          contextWindow: model.contextWindow,
-          maxOutputTokens: model.maxOutputTokens,
-        });
-      }
-    }
-    for (const poolId of externalPoolIds) {
-      const candidates = candidatesByPool.get(poolId) ?? [];
-      const entry: {
-        context_window?: number;
-        context_length?: number;
-        max_output_tokens?: number;
-      } = {};
-      const contextWindow = minimumValidTokenWindow(
-        candidates.map((candidate) => candidate.contextWindow),
-      );
-      Object.assign(entry, contextWindowFields(contextWindow));
-      const maxOutputTokens = minimumValidTokenWindow(
-        candidates.map((candidate) => candidate.maxOutputTokens),
-      );
-      if (maxOutputTokens !== null) entry.max_output_tokens = maxOutputTokens;
-      externalSizesByPool.set(poolId, entry);
     }
   }
 

@@ -946,7 +946,7 @@ describe("model list context sizes for :external entries", () => {
     db.poolMember.findMany.mockResolvedValueOnce([
       {
         poolId: "pool-1",
-        ProviderModel: { contextWindow: 100_000, maxOutputTokens: 4_000, deletedAt: null },
+        ProviderModel: { contextWindow: 100_000, maxOutputTokens: 4_000 },
       },
     ] as never);
     const data = await listModels();
@@ -968,7 +968,7 @@ describe("model list context sizes for :external entries", () => {
     db.poolMember.findMany.mockResolvedValueOnce([
       {
         poolId: "pool-1",
-        ProviderModel: { contextWindow: 100_000, maxOutputTokens: null, deletedAt: null },
+        ProviderModel: { contextWindow: 100_000, maxOutputTokens: null },
       },
     ] as never);
     const data = await listModels();
@@ -989,7 +989,7 @@ describe("model list context sizes for :external entries", () => {
     db.poolMember.findMany.mockResolvedValueOnce([
       {
         poolId: "pool-1",
-        ProviderModel: { contextWindow: null, maxOutputTokens: null, deletedAt: null },
+        ProviderModel: { contextWindow: null, maxOutputTokens: null },
       },
     ] as never);
     const data = await listModels();
@@ -1012,25 +1012,36 @@ describe("model list context sizes for :external entries", () => {
     expect(data[0]).not.toHaveProperty("context_length");
   });
 
-  it("queries only active cloud members and keeps deleted provider models out", async () => {
+  it("advertises a share holder's own model, never the owner's, when their own key serves", async () => {
+    resolve.listCallableTargetsForApiKey.mockResolvedValue({
+      pools: [POOL],
+      tests: [],
+      shadowed: new Set(),
+    });
+    db.providerModel.findMany.mockResolvedValueOnce([
+      { id: "grantee-model", contextWindow: 128_000, maxOutputTokens: 16_000 },
+    ] as never);
+    const data = await listModels();
+    expect(data[0]).toMatchObject({ context_window: 128_000, max_output_tokens: 16_000 });
+    expect(db.poolMember.findMany).not.toHaveBeenCalled();
+  });
+
+  it("asks only for active cloud members whose model is not deleted", async () => {
     resolve.listCallableTargetsForApiKey.mockResolvedValue({
       pools: [OWNER_PAID_POOL],
       tests: [],
       shadowed: new Set(),
     });
-    db.poolMember.findMany.mockResolvedValueOnce([
-      {
-        poolId: "pool-1",
-        ProviderModel: { contextWindow: 50_000, maxOutputTokens: null, deletedAt: new Date() },
-      },
-    ] as never);
-    const data = await listModels();
+    await listModels();
     expect(db.poolMember.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: expect.objectContaining({ kind: "CLOUD", state: "ACTIVE" }),
+        where: {
+          poolId: { in: ["pool-1"] },
+          kind: "CLOUD",
+          state: "ACTIVE",
+          ProviderModel: { is: { deletedAt: null } },
+        },
       }),
     );
-    expect(data[0]).not.toHaveProperty("context_window");
-    expect(data[0]).not.toHaveProperty("context_length");
   });
 });
