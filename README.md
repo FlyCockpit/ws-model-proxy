@@ -339,6 +339,14 @@ the **Models** page and `/v1/models` show it: `owner/pool`, or `owner/pool:exter
 pool's cloud mode covers you. `/v1/models` lists the callable IDs this key may call. The public
 API serves pools only; to try one of your served models directly, use the **Test** page.
 
+Each list entry may include `context_window` (the tokens a conversation can hold:
+for a pool the smallest effective size across its active local members, for an
+`:external` entry the cloud model's stored window) and, for cloud models that store
+one, `max_output_tokens`. The same number is also sent as `context_length` (the
+name OpenRouter's list uses); the two are always equal or both omitted. A field is
+omitted when its size is unknown, never guessed, so clients can show how full a
+conversation is and compact in time.
+
 Dedicated speech-to-text requests use `POST /v1/audio/transcriptions` (and
 translations use `/v1/audio/translations`) with the standard multipart OpenAI
 shape. This is protocol proxying to the transcription runtimes in the pool; it is separate

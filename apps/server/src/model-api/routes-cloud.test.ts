@@ -212,6 +212,8 @@ beforeEach(() => {
   mockReset(db);
   vi.clearAllMocks();
   db.relayRequest.create.mockResolvedValue({ id: "relay-1" } as never);
+  db.poolMember.findMany.mockResolvedValue([] as never);
+  db.providerModel.findMany.mockResolvedValue([] as never);
   db.relayRequest.update.mockResolvedValue({ id: "relay-1" } as never);
   db.relayRequest.updateMany.mockResolvedValue({ count: 1 });
   db.$transaction.mockImplementation(async () => undefined);
@@ -915,4 +917,120 @@ describe("external adaptation outcomes", () => {
       }
     },
   );
+});
+
+describe("model list context sizes for :external entries", () => {
+  const listModels = async () => {
+    const response = await app().request("/models", {
+      headers: { authorization: "Bearer wsmp_key_test" },
+    });
+    expect(response.status).toBe(200);
+    return (
+      (await response.json()) as {
+        data: Array<{
+          id: string;
+          context_window?: number;
+          context_length?: number;
+          max_output_tokens?: number;
+        }>;
+      }
+    ).data;
+  };
+
+  it("emits context_window and max_output_tokens from stored cloud sizes", async () => {
+    resolve.listCallableTargetsForApiKey.mockResolvedValue({
+      pools: [OWNER_PAID_POOL],
+      tests: [],
+      shadowed: new Set(),
+    });
+    db.poolMember.findMany.mockResolvedValueOnce([
+      {
+        poolId: "pool-1",
+        ProviderModel: { contextWindow: 100_000, maxOutputTokens: 4_000, deletedAt: null },
+      },
+    ] as never);
+    const data = await listModels();
+    expect(data).toHaveLength(1);
+    expect(data[0]).toMatchObject({
+      id: "owner/chat:external",
+      context_window: 100_000,
+      context_length: 100_000,
+      max_output_tokens: 4_000,
+    });
+  });
+
+  it("emits context_window only when maxOutputTokens is not stored", async () => {
+    resolve.listCallableTargetsForApiKey.mockResolvedValue({
+      pools: [OWNER_PAID_POOL],
+      tests: [],
+      shadowed: new Set(),
+    });
+    db.poolMember.findMany.mockResolvedValueOnce([
+      {
+        poolId: "pool-1",
+        ProviderModel: { contextWindow: 100_000, maxOutputTokens: null, deletedAt: null },
+      },
+    ] as never);
+    const data = await listModels();
+    expect(data[0]).toMatchObject({
+      id: "owner/chat:external",
+      context_window: 100_000,
+      context_length: 100_000,
+    });
+    expect(data[0]).not.toHaveProperty("max_output_tokens");
+  });
+
+  it("omits both fields when the cloud model sizes are unknown", async () => {
+    resolve.listCallableTargetsForApiKey.mockResolvedValue({
+      pools: [OWNER_PAID_POOL],
+      tests: [],
+      shadowed: new Set(),
+    });
+    db.poolMember.findMany.mockResolvedValueOnce([
+      {
+        poolId: "pool-1",
+        ProviderModel: { contextWindow: null, maxOutputTokens: null, deletedAt: null },
+      },
+    ] as never);
+    const data = await listModels();
+    expect(data[0]).toMatchObject({ id: "owner/chat:external" });
+    expect(data[0]).not.toHaveProperty("context_window");
+    expect(data[0]).not.toHaveProperty("context_length");
+    expect(data[0]).not.toHaveProperty("max_output_tokens");
+  });
+
+  it("omits both fields when there are no active cloud members and no own-key model", async () => {
+    resolve.listCallableTargetsForApiKey.mockResolvedValue({
+      pools: [OWNER_PAID_POOL],
+      tests: [],
+      shadowed: new Set(),
+    });
+    db.poolMember.findMany.mockResolvedValueOnce([] as never);
+    const data = await listModels();
+    expect(data[0]).toMatchObject({ id: "owner/chat:external" });
+    expect(data[0]).not.toHaveProperty("context_window");
+    expect(data[0]).not.toHaveProperty("context_length");
+  });
+
+  it("queries only active cloud members and keeps deleted provider models out", async () => {
+    resolve.listCallableTargetsForApiKey.mockResolvedValue({
+      pools: [OWNER_PAID_POOL],
+      tests: [],
+      shadowed: new Set(),
+    });
+    db.poolMember.findMany.mockResolvedValueOnce([
+      {
+        poolId: "pool-1",
+        ProviderModel: { contextWindow: 50_000, maxOutputTokens: null, deletedAt: new Date() },
+      },
+    ] as never);
+    const data = await listModels();
+    expect(db.poolMember.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ kind: "CLOUD", state: "ACTIVE" }),
+      }),
+    );
+    expect(data[0]).not.toHaveProperty("context_window");
+    expect(data[0]).not.toHaveProperty("context_length");
+  });
 });

@@ -547,7 +547,7 @@ describe("model-name aliases", () => {
         member: { ...base.member, id: "m-1" },
         model: {
           ...base.model,
-          id: "rm-1",
+          id: "model-1",
           reasoning: true,
           reasoningConfig: { supportedLevels: ["high", "low"], defaultLevel: "high" },
         },
@@ -958,4 +958,203 @@ describe("Responses ID capture budget", () => {
       expect(db.responseStickinessRecord.upsert).toHaveBeenCalledOnce();
     },
   );
+});
+
+describe("model list context sizes", () => {
+  async function listed() {
+    const models = await app().request("/models", {
+      headers: { authorization: "Bearer wsmp_key_test" },
+    });
+    expect(models.status).toBe(200);
+    const body = (await models.json()) as {
+      data: Array<{
+        id: string;
+        context_window?: number;
+        context_length?: number;
+        max_output_tokens?: number;
+      }>;
+    };
+    return body.data;
+  }
+
+  function withContext(r: PoolRoute, physical: number) {
+    return {
+      ...r,
+      instance: { ...r.instance, physicalMaxContext: physical },
+    };
+  }
+
+  it("advertises a one-member pool's effective context ceiling", async () => {
+    const base = route();
+    resolve.poolRoutes.mockResolvedValue([withContext(base, 128_000)]);
+    const data = await listed();
+    const entry = data.find((item) => item.id === "owner/chat");
+    expect(entry?.context_window).toBe(128_000);
+    expect(entry?.context_length).toBe(128_000);
+    expect(entry).not.toHaveProperty("max_output_tokens");
+  });
+
+  it("uses the smallest ceiling across mixed-size members", async () => {
+    const base = route();
+    resolve.poolRoutes.mockResolvedValue([
+      withContext(
+        { ...base, member: { ...base.member, id: "m-1" }, model: { ...base.model, id: "rm-1" } },
+        32_000,
+      ),
+      withContext(
+        { ...base, member: { ...base.member, id: "m-2" }, model: { ...base.model, id: "rm-2" } },
+        128_000,
+      ),
+    ]);
+    const entry = (await listed()).find((item) => item.id === "owner/chat");
+    expect(entry?.context_window).toBe(32_000);
+    expect(entry?.context_length).toBe(32_000);
+  });
+
+  it("advertises the pool ceiling minus margin when below the member limit", async () => {
+    const base = route();
+    resolve.poolRoutes.mockResolvedValue([
+      {
+        ...withContext(base, 128_000),
+        pool: { ...base.pool, contextCeiling: 64_000, contextMargin: 1_000 },
+      },
+    ]);
+    const entry = (await listed()).find((item) => item.id === "owner/chat");
+    expect(entry?.context_window).toBe(63_000);
+    expect(entry?.context_length).toBe(63_000);
+  });
+
+  it("omits context_window when the ceiling minus margin is not positive", async () => {
+    const base = route();
+    resolve.poolRoutes.mockResolvedValue([
+      {
+        ...withContext(base, 128_000),
+        pool: { ...base.pool, contextCeiling: 1_000, contextMargin: 1_000 },
+      },
+    ]);
+    const data = await listed();
+    // An inactive-only pool still lists (capability union) but omits the size.
+    const entry = data.find((item) => item.id === "owner/chat");
+    expect(entry).toBeDefined();
+    expect(entry).not.toHaveProperty("context_window");
+  });
+
+  it("omits context_window when a member's physical size is unknown", async () => {
+    resolve.poolRoutes.mockResolvedValue([route()]);
+    const entry = (await listed()).find((item) => item.id === "owner/chat");
+    expect(entry).not.toHaveProperty("context_window");
+    expect(entry).not.toHaveProperty("context_length");
+  });
+
+  it("omits the size when a member's physical size is unknown but a pool ceiling is set", async () => {
+    // The pool ceiling alone must not cover a member whose own limit is unknown:
+    // a ceiling bounds an unknown member, it does not tell the caller what it holds.
+    const base = route();
+    resolve.poolRoutes.mockResolvedValue([
+      {
+        ...route(),
+        pool: { ...base.pool, contextCeiling: 64_000, contextMargin: 1_000 },
+      },
+    ]);
+    const entry = (await listed()).find((item) => item.id === "owner/chat");
+    expect(entry).toBeDefined();
+    expect(entry).not.toHaveProperty("context_window");
+    expect(entry).not.toHaveProperty("context_length");
+  });
+
+  it("omits context_window when an active unstarted member has no live row", async () => {
+    const base = route();
+    resolve.poolRoutes.mockResolvedValue([withContext(base, 128_000)]);
+    resolve.poolActiveLocalModels.mockResolvedValueOnce([
+      { active: true, model: base.model },
+      {
+        active: true,
+        model: { ...base.model, id: "rm-unstarted" },
+      },
+    ]);
+    const entry = (await listed()).find((item) => item.id === "owner/chat");
+    expect(entry).not.toHaveProperty("context_window");
+    expect(entry).not.toHaveProperty("context_length");
+  });
+
+  it("advertises an embedding member with context only", async () => {
+    const base = route();
+    resolve.poolRoutes.mockResolvedValue([
+      {
+        ...withContext(base, 8_192),
+        model: { ...base.model, type: "EMBEDDINGS", capabilities: [] },
+      },
+    ]);
+    const entry = (await listed()).find((item) => item.id === "owner/chat");
+    expect(entry?.context_window).toBe(8_192);
+    expect(entry?.context_length).toBe(8_192);
+    expect(entry).not.toHaveProperty("max_output_tokens");
+  });
+
+  it("carries the pool value onto an alias entry", async () => {
+    const base = route();
+    resolve.poolRoutes.mockResolvedValue([withContext(base, 64_000)]);
+    resolve.listCallableTargetsForApiKey.mockResolvedValue({
+      pools: [POOL],
+      tests: [],
+      aliases: [{ name: "gpt-4o", poolId: "pool-1" }],
+      shadowed: new Set(),
+    });
+    const data = await listed();
+    const alias = data.find((item) => item.id === "gpt-4o");
+    expect(alias?.context_window).toBe(64_000);
+    expect(alias?.context_length).toBe(64_000);
+    const pool = data.find((item) => item.id === "owner/chat");
+    expect(pool?.context_window).toBe(64_000);
+    expect(pool?.context_length).toBe(64_000);
+  });
+
+  it("ignores an inactive member's row when advertising the pool size", async () => {
+    const base = route();
+    resolve.poolRoutes.mockResolvedValue([
+      withContext(base, 128_000),
+      {
+        ...withContext(
+          {
+            ...base,
+            member: { ...base.member, id: "m-off" },
+            model: { ...base.model, id: "rm-off" },
+          },
+          4_096,
+        ),
+        member: { ...base.member, id: "m-off", active: false },
+      },
+    ]);
+    const entry = (await listed()).find((item) => item.id === "owner/chat");
+    expect(entry?.context_window).toBe(128_000);
+  });
+
+  it("advertises a serving direct model's smallest serving route", async () => {
+    resolve.listCallableTargetsForApiKey.mockResolvedValue({
+      pools: [],
+      tests: [
+        {
+          target: "TEST",
+          id: "model-1",
+          modelId: "runtime:runtime-1:engine-model",
+          runtimeId: "runtime-1",
+          upstreamModelId: "engine-model",
+          ownerUserId: "owner",
+          ownerUserSlug: "owner",
+          maxAttachmentBytes: null,
+        },
+      ],
+      aliases: [],
+      shadowed: new Set(),
+    });
+    const base = route();
+    resolve.testRoutes.mockResolvedValue([
+      withContext(base, 200_000),
+      withContext({ ...base, target: { ...base.target, id: "target-2" } }, 100_000),
+    ]);
+    const data = await listed();
+    const entry = data.find((item) => item.id === "runtime:runtime-1:engine-model");
+    expect(entry?.context_window).toBe(100_000);
+    expect(entry?.context_length).toBe(100_000);
+  });
 });
