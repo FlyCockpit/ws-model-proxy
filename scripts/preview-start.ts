@@ -186,7 +186,11 @@ async function main() {
   await startServer(
     "web server",
     "apps/web",
-    ["node_modules/vite/bin/vite.js", "dev", "--strictPort", "--host", "127.0.0.1"],
+    [
+      ...["node_modules/vite/bin/vite.js", "dev", "--strictPort"],
+      // vite.config.ts listens on every address then; a preview platform needs that.
+      ...(process.env.VITE_DEV_HOST === "true" ? [] : ["--host", "127.0.0.1"]),
+    ],
     local(PREVIEW_PORTS.web),
     env,
   );
