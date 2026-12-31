@@ -361,6 +361,7 @@ catalogs:
       version: 4.6.7
 
 overrides:
+  ws@>=8 <8.23.4: '>=8.23.4 <9'
   picomatch@>=4 <4.0.4: '>=4.0.4'
   defu@<6.1.5: '>=6.1.5'
   brace-expansion@>=2 <2.1.7: 2.1.7
@@ -842,7 +843,7 @@ importers:
         version: link:../env
       openai:
         specifier: 'catalog:'
-        version: 7.72.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(undici@8.12.4)(ws@8.23.2)(zod@4.6.7)
+        version: 7.72.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(undici@8.12.4)(zod@4.6.7)
     devDependencies:
       '@types/node':
         specifier: 'catalog:'
@@ -2527,7 +2528,7 @@ packages:
     resolution: {integrity: sha512-mIVI7kJ82Qv49m/Zf4sctaRn+mZaEVJf/IWbsGAszK3Oqek0jg+AKDV1g1uBVx2mFDJ2cmKcP1du1FRAqMmuQg==}
     peerDependencies:
       crossws: '>=0.3.4'
-      ws: '>=8.18.1'
+      ws: '>=8.23.4 <9'
     peerDependenciesMeta:
       crossws:
         optional: true
@@ -6393,7 +6394,7 @@ packages:
       '@smithy/signature-v4': '>=5.4.0 <6'
       google-auth-library: '>=9.15.1 <12'
       undici: 8.12.4
-      ws: ^8.21.0
+      ws: '>=8.23.4 <9'
       zod: 4.6.7
     peerDependenciesMeta:
       '@aws-sdk/credential-provider-node':
@@ -13131,12 +13132,11 @@ snapshots:
 
   ohash@2.0.12: {}
 
-  openai@7.72.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(undici@8.12.4)(ws@8.23.2)(zod@4.6.7):
+  openai@7.72.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(undici@8.12.4)(zod@4.6.7):
     optionalDependencies:
       '@aws-sdk/credential-provider-node': 3.973.2
       '@smithy/signature-v4': 5.7.6
       undici: 8.12.4
-      ws: 8.23.2
       zod: 4.6.7
 
   openapi-types@12.1.3: {}

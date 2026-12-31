@@ -16,6 +16,7 @@ minimumReleaseAgeIgnoreMissingTime: false
 # checker does not parse flow style).
 minimumReleaseAgeExclude: []
 overrides:
+  ws@>=8 <8.23.4: ">=8.23.4 <9" # high-severity DoS advisories of 2026-12-30
   picomatch@>=4 <4.0.4: ">=4.0.4" # CVE-2026-33671 (ReDoS via extglob)
   defu@<6.1.5: ">=6.1.5" # CVE-2026-35209 (prototype pollution)
   "brace-expansion@>=2 <2.1.7": 2.1.7 # denial-of-service fixes (incl. CVE-2026-102276 / CVE-2026-102278)
