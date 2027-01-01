@@ -24,8 +24,51 @@ mod terminal;
 mod trust;
 mod update;
 
+/// Runs `"$@"` as a child of init, with this shell's stdin, output and exit code: the middle
+/// subshell is gone before the command starts.
+#[cfg(target_os = "linux")]
+const DETACHED: &str = r#"d=$(/usr/bin/mktemp -d) && /usr/bin/mkfifo "$d/go" "$d/code" || exit 99
+exec 3<&0
+( ( read -r _ <"$d/go"; "$@" <&3 3<&-; echo $? >"$d/code" ) & )
+echo >"$d/go"; read -r code <"$d/code"; /usr/bin/rm -rf "$d"; exit "$code""#;
+
+/// Whether wsmp refuses local changes here because it cannot trace this test's parents to a
+/// person, as in a sandbox whose agent runs as root (`node::trust::started_by_wsmp`).
+#[cfg(target_os = "linux")]
+fn untraced() -> bool {
+    static UNTRACED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *UNTRACED.get_or_init(|| {
+        let probe = Command::cargo_bin("wsmp")
+            .expect("binary builds")
+            .args(["trust", "full"])
+            .output()
+            .expect("run wsmp");
+        String::from_utf8_lossy(&probe.stderr).contains("parent processes do not lead back")
+    })
+}
+
+fn wsmp() -> Command {
+    #[cfg(target_os = "linux")]
+    if untraced() {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", DETACHED, "sh"])
+            .arg(assert_cmd::cargo::cargo_bin("wsmp"));
+        return cmd;
+    }
+    Command::cargo_bin("wsmp").expect("binary builds")
+}
+
 fn cli(config: &Path, state: &Path) -> Command {
-    let mut cmd = Command::cargo_bin("wsmp").expect("binary builds");
+    with_dirs(wsmp(), config, state)
+}
+
+/// [`cli`] always as a direct child, for a command the test stops with a timeout.
+fn cli_child(config: &Path, state: &Path) -> Command {
+    let cmd = Command::cargo_bin("wsmp").expect("binary builds");
+    with_dirs(cmd, config, state)
+}
+
+fn with_dirs(mut cmd: Command, config: &Path, state: &Path) -> Command {
     cmd.env("WSMP_CONFIG", config);
     cmd.env("WSMP_STATE_DIR", state);
     cmd.env_remove("WSMP_LOG");

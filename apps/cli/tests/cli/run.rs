@@ -1,6 +1,6 @@
 //! The relay run (`wsmp run`) without a server, and the relay protocol helpers.
 
-use crate::{cli, write_config};
+use crate::{cli_child, write_config};
 use predicates::prelude::*;
 use serde_json::{Value, json};
 use std::fs;
@@ -20,7 +20,7 @@ fn run_persists_generated_slug_before_auth_failure() {
 
     // As under the systemd unit: a definitely missing credential exits 4
     // (elsewhere the relay keeps retrying in-process).
-    cli(&config, &state)
+    cli_child(&config, &state)
         .arg("run")
         .env("WSMP_STOP_ON_REJECTED_CREDENTIAL", "1")
         .timeout(std::time::Duration::from_secs(60))
@@ -44,7 +44,7 @@ fn run_without_the_stop_marker_keeps_retrying_a_missing_credential() {
     );
     // A macOS LaunchAgent or detached daemon: exiting would only relaunch.
     // The generous timeout leaves room for slow CI startup before the warning.
-    let output = cli(&config, &state)
+    let output = cli_child(&config, &state)
         .arg("run")
         .env_remove("WSMP_STOP_ON_REJECTED_CREDENTIAL")
         .timeout(std::time::Duration::from_secs(10))
@@ -79,14 +79,14 @@ fn fatal_run_errors_reach_the_selected_log_and_open_failure_falls_back_to_stderr
     let config = dir.path().join("invalid.json");
     std::fs::write(&config, "invalid json").expect("config");
     let log = dir.path().join("relay.log");
-    crate::cli(&config, &dir.path().join("state"))
+    crate::cli_child(&config, &dir.path().join("state"))
         .args(["run", "--log-file"])
         .arg(&log)
         .assert()
         .failure();
     let text = std::fs::read_to_string(&log).expect("log");
     assert!(text.contains("the relay stopped"), "{text}");
-    crate::cli(&config, &dir.path().join("state"))
+    crate::cli_child(&config, &dir.path().join("state"))
         .args(["run", "--log-file"])
         .arg(dir.path())
         .assert()
