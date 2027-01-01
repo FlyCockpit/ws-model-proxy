@@ -403,10 +403,13 @@ mod tests {
         // Immediate exit preserves normal cleanup. Growth/cap rows fail with
         // the old fixed 5 ms loop; expected intervals describe the wakeup
         // budget, measured through the actual Child::wait production loop.
-        for intervals in [
-            &[][..],
-            &[5, 10, 20, 40][..],
-            &[5, 10, 20, 40, 80, 160, 250, 250][..],
+        // The lock has a pass of its own: a probe that collides with a poll
+        // makes the reaper skip one, which doubles the measured interval.
+        for (intervals, probe_lock) in [
+            (&[][..], false),
+            (&[5, 10, 20, 40][..], false),
+            (&[5, 10, 20, 40, 80, 160, 250, 250][..], false),
+            (&[5, 10, 20, 40, 80, 160, 250, 250][..], true),
         ] {
             let polls = Arc::new(Mutex::new(Vec::new()));
             let mut command = Command::new("cmd");
@@ -428,12 +431,12 @@ mod tests {
             let until = Instant::now() + Duration::from_secs(5);
             while !waiter.is_finished() {
                 assert!(Instant::now() < until, "reaper unbounded");
-                drop(
-                    lock_until(&job.child, Instant::now() + Duration::from_millis(100))
-                        .expect("job lock released between polls"),
-                );
-                // Probe rarely: a probe that collides with a poll makes the
-                // reaper skip one, which would distort the measured interval.
+                if probe_lock {
+                    drop(
+                        lock_until(&job.child, Instant::now() + Duration::from_millis(100))
+                            .expect("job lock released between polls"),
+                    );
+                }
                 thread::sleep(Duration::from_millis(25));
             }
             assert!(waiter.join().expect("reaper thread").success());
@@ -446,7 +449,7 @@ mod tests {
                     "poll interval {millis}: {elapsed:?}"
                 );
                 assert!(
-                    elapsed < REAPER_POLL_MAX + Duration::from_millis(250),
+                    probe_lock || elapsed < REAPER_POLL_MAX + Duration::from_millis(250),
                     "backoff exceeded cap: {elapsed:?}"
                 );
             }

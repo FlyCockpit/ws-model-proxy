@@ -5,6 +5,13 @@
 //! — uses one process-wide rustls crypto provider: non-FIPS `aws-lc-rs` with
 //! `prefer-post-quantum`, which offers hybrid `X25519MLKEM768` (`0x11ec`)
 //! first and classical groups (`X25519`, `secp256r1`, `secp384r1`) after it.
+//! `X25519` is pinned second: rustls 0.23.49's default key-share selector
+//! sends the first classical group in the provider's preference order as the
+//! classical fallback share when it is not a component of the hybrid share,
+//! and upstream orders `secp384r1` before `X25519`. Pinning the second
+//! position keeps the fallback share `X25519` (extractable for free from the
+//! hybrid share) for every client, including `reqwest`/`ureq`, which build
+//! their rustls configs internally from this provider.
 //!
 //! `main` installs the provider at startup, and every client builder helper
 //! here calls [`install_crypto_provider`] before constructing a client so
@@ -33,7 +40,19 @@ pub fn install_crypto_provider() -> anyhow::Result<()> {
 
 fn installed_provider() -> anyhow::Result<Arc<rustls::crypto::CryptoProvider>> {
     let result = INSTALLED_PROVIDER.get_or_init(|| {
-        let provider = rustls::crypto::aws_lc_rs::default_provider();
+        let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+        // Pin X25519 second, right after the hybrid group. Selector choice
+        // keys off the first non-post-quantum position, and upstream puts
+        // secp384r1 there; this keeps the classical fallback key share
+        // X25519, matching the documented preference order above.
+        if let Some(index) = provider
+            .kx_groups
+            .iter()
+            .position(|group| group.name() == rustls::NamedGroup::X25519)
+        {
+            let x25519 = provider.kx_groups.remove(index);
+            provider.kx_groups.insert(1, x25519);
+        }
         if provider.fips() {
             return Err("refusing FIPS rustls crypto provider".to_string());
         }
