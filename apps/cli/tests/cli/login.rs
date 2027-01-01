@@ -235,6 +235,23 @@ fn a_fresh_enrollment_clears_a_leftover_lowering_only_when_full_is_chosen() {
     let (value, _) = login(&["--trust", "relay"]);
     assert_eq!(value["trust"], "relay");
     assert!(frozen.exists());
+    // Started from somewhere wsmp cannot trace back to a person (a sandbox's agent, cron), it
+    // refuses to raise before it looks for a relay. `trust full` tells, and changes nothing.
+    let probe = cli(&config, &state)
+        .args(["trust", "full"])
+        .assert()
+        .failure();
+    let refusal = String::from_utf8_lossy(&probe.get_output().stderr).into_owned();
+    if !refusal.contains("needs a person at this machine's terminal") {
+        let (value, stderr) = login(&["--trust", "full"]);
+        assert_eq!(value["trust"], "relay", "{refusal}\n{stderr}");
+        assert!(
+            !stderr.contains("cleared the Relay-only setting"),
+            "{stderr}"
+        );
+        assert!(frozen.exists());
+        return;
+    }
     // Not while a relay runs here: its reload would write `relay` back.
     #[cfg(unix)]
     {
